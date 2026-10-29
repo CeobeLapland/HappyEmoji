@@ -3,6 +3,11 @@ import { basename, join } from 'path'
 import { readFile } from 'fs/promises'
 import type { PickedImage } from '../shared/types'
 
+const debugPort = process.env['HAPPY_DEBUG_PORT']
+if (debugPort) {
+  app.commandLine.appendSwitch('remote-debugging-port', debugPort)
+}
+
 async function pickImages(): Promise<PickedImage[]> {
   const result = await dialog.showOpenDialog({
     title: '选择表情包图片',
