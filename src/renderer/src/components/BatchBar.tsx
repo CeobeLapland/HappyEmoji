@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useLibrary } from '../lib/library'
+import BatchPanel from './BatchPanel'
 
 type Props = {
   selectedIds: string[]
@@ -29,6 +30,7 @@ export default function BatchBar({
   const [tag, setTag] = useState('')
   const [collectionId, setCollectionId] = useState('')
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const [batchOpen, setBatchOpen] = useState(false)
 
   useEffect(() => {
     if (!confirmDelete) return
@@ -86,21 +88,32 @@ export default function BatchBar({
   }
 
   return (
-    <div className="batch-bar">
-      <div className="batch-row">
-        <span className="batch-count">已选 {selectedIds.length} 张</span>
-        <button
-          className="batch-btn"
-          type="button"
-          onClick={onSelectAll}
-          disabled={filteredIds.length === 0}
-        >
-          {allSelected ? '取消全选' : '全选当前'}
-        </button>
-        <button className="batch-btn ghost" type="button" onClick={onDone}>
-          完成
-        </button>
-      </div>
+    <>
+      <div className="batch-bar">
+        <div className="batch-row">
+          <span className="batch-count">已选 {selectedIds.length} 张</span>
+          <button
+            className="batch-btn"
+            type="button"
+            onClick={onSelectAll}
+            disabled={filteredIds.length === 0}
+          >
+            {allSelected ? '取消全选' : '全选当前'}
+          </button>
+          {!inTrash && (
+            <button
+              className="batch-btn"
+              type="button"
+              onClick={() => setBatchOpen(true)}
+              disabled={none}
+            >
+              批量处理
+            </button>
+          )}
+          <button className="batch-btn ghost" type="button" onClick={onDone}>
+            完成
+          </button>
+        </div>
 
       <div className="batch-row">
         {inTrash ? (
@@ -188,6 +201,18 @@ export default function BatchBar({
           </>
         )}
       </div>
-    </div>
+      </div>
+
+      {batchOpen && !inTrash && (
+        <BatchPanel
+          ids={selectedIds}
+          onClose={() => setBatchOpen(false)}
+          onDone={() => {
+            setBatchOpen(false)
+            onDone()
+          }}
+        />
+      )}
+    </>
   )
 }

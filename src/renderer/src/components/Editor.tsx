@@ -18,7 +18,9 @@ import {
   Lock,
   MessageCircle,
   Minus,
+  Pause,
   Pipette,
+  Play,
   Plus,
   Redo2,
   RotateCcw,
@@ -51,6 +53,7 @@ import {
 import {
   aspectCrop,
   buildWorkingCanvas,
+  buildWorkingCanvasFromSource,
   cropHandles,
   DEFAULT_FONT_FAMILY,
   drawCropEditor,
@@ -58,6 +61,7 @@ import {
   FONT_OPTIONS,
   hitTestLayer,
   mosaicWorkToSource,
+  renderAnimatedExport,
   renderExport,
   resizeCrop,
   squareCrop,
@@ -78,6 +82,7 @@ import {
   type TextAlign,
   type TextLayer
 } from '../lib/editor'
+import { decodeGif, type DecodedGif } from '../lib/gif'
 import {
   deleteTextTemplate,
   readTextTemplates,
@@ -157,6 +162,9 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
   const notify = useLibrary((state) => state.notify)
 
   const [bitmap, setBitmap] = useState<ImageBitmap | null>(null)
+  const [gif, setGif] = useState<DecodedGif | null>(null)
+  const [frameIndex, setFrameIndex] = useState(0)
+  const [playing, setPlaying] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [exportError, setExportError] = useState<string | null>(null)
   const [title, setTitle] = useState(asset.name)
@@ -267,11 +275,36 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
     let disposed = false
     let loaded: ImageBitmap | null = null
     setBitmap(null)
+    setGif(null)
+    setFrameIndex(0)
+    setPlaying(false)
     setLoadError(null)
 
     void getOriginal(asset.id)
       .then(async (blob) => {
         if (!blob) throw new Error('missing')
+
+        if (asset.type === 'animated') {
+          const decoded = await decodeGif(blob)
+          if (disposed) return
+          if (decoded && decoded.frames.length > 1) {
+            setGif(decoded)
+            setPlaying(true)
+            return
+          }
+
+          const frame = decoded?.frames[0]?.canvas
+          if (!frame) throw new Error('decode')
+          const next = await createImageBitmap(frame)
+          if (disposed) {
+            next.close()
+            return
+          }
+          loaded = next
+          setBitmap(next)
+          return
+        }
+
         const next = await createImageBitmap(blob)
         if (disposed) {
           next.close()
@@ -288,7 +321,7 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
       disposed = true
       if (loaded) loaded.close()
     }
-  }, [asset.id])
+  }, [asset.id, asset.type])
 
   useEffect(() => {
     let disposed = false
@@ -319,10 +352,39 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
     return () => stage.removeEventListener('wheel', handleWheel)
   }, [tab])
 
-  const work = useMemo(
+  const staticWork = useMemo(
     () => (bitmap ? buildWorkingCanvas(bitmap, rotation, flipH, flipV) : null),
     [bitmap, rotation, flipH, flipV]
   )
+
+  const gifWorks = useMemo(() => {
+    if (!gif) return null
+    return gif.frames.map((frame) => {
+      if (rotation === 0 && !flipH && !flipV) return frame.canvas
+      return buildWorkingCanvasFromSource(
+        frame.canvas,
+        gif.width,
+        gif.height,
+        rotation,
+        flipH,
+        flipV
+      )
+    })
+  }, [gif, rotation, flipH, flipV])
+
+  const work = gifWorks?.[0] ?? staticWork
+  const previewWork = gifWorks
+    ? gifWorks[Math.min(frameIndex, gifWorks.length - 1)] ?? work
+    : work
+
+  useEffect(() => {
+    if (!gif || !playing || gif.frames.length < 2 || tab !== 'view') return
+    const delay = Math.max(20, gif.frames[frameIndex]?.delay ?? 100)
+    const timer = window.setTimeout(() => {
+      setFrameIndex((index) => (index + 1) % gif.frames.length)
+    }, delay)
+    return () => window.clearTimeout(timer)
+  }, [gif, playing, frameIndex, tab])
 
   useEffect(() => {
     if (!work) return
@@ -342,7 +404,7 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
   }, [crop.w, crop.h])
 
   useEffect(() => {
-    if (!bitmap || draftPrompt || !touched) return
+    if ((!bitmap && !gif) || draftPrompt || !touched) return
     const timer = window.setTimeout(() => {
       void saveDraft(asset.id, currentDraft()).catch(() => {})
     }, 800)
@@ -350,6 +412,7 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
   }, [
     asset.id,
     bitmap,
+    gif,
     draftPrompt,
     touched,
     title,
@@ -373,6 +436,9 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
   }, [aspectMode, work])
 
   const cropInfo = { width: Math.round(crop.w), height: Math.round(crop.h) }
+  const gifDuration = gif
+    ? gif.frames.reduce((total, frame) => total + frame.delay, 0) / 1000
+    : 0
   const selectedLayer = layers.find((layer) => layer.id === selectedLayerId) ?? null
   const selectedText = selectedLayer?.kind === 'text' ? selectedLayer : null
   const selectedSticker = selectedLayer?.kind === 'sticker' ? selectedLayer : null
@@ -390,11 +456,11 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
 
   useEffect(() => {
     const canvas = canvasRef.current
-    if (!work || !canvas) return
+    if (!work || !previewWork || !canvas) return
     if (tab === 'crop') {
       drawCropEditor(canvas, work, crop)
     } else {
-      drawEditor(canvas, work, {
+      drawEditor(canvas, previewWork, {
         crop,
         layers,
         mosaic,
@@ -404,7 +470,18 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
         flipV
       })
     }
-  }, [work, crop, layers, mosaic, selectedLayerId, rotation, flipH, flipV, tab])
+  }, [
+    work,
+    previewWork,
+    crop,
+    layers,
+    mosaic,
+    selectedLayerId,
+    rotation,
+    flipH,
+    flipV,
+    tab
+  ])
 
   function currentDraft(): EditorDraftState {
     return {
@@ -1183,20 +1260,28 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
   }
 
   async function renderCurrent(): Promise<{ blob: Blob; name: string }> {
+    const state = {
+      crop,
+      layers,
+      mosaic,
+      selectedLayerId: null,
+      rotation,
+      flipH,
+      flipV
+    }
+
+    if (gif && gifWorks) {
+      const result = await renderAnimatedExport(
+        gifWorks,
+        gif.frames.map((frame) => frame.delay),
+        state,
+        preset
+      )
+      return { blob: result.blob, name: `${title.trim() || asset.name}_编辑` }
+    }
+
     if (!work) throw new Error('画面还没准备好')
-    const result = await renderExport(
-      work,
-      {
-        crop,
-        layers,
-        mosaic,
-        selectedLayerId: null,
-        rotation,
-        flipH,
-        flipV
-      },
-      preset
-    )
+    const result = await renderExport(work, state, preset)
     return { blob: result.blob, name: `${title.trim() || asset.name}_编辑` }
   }
 
@@ -1304,7 +1389,9 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
         />
         <span className="editor-badge">
           {preset === 'wechat'
-            ? '微信表情 240×240'
+            ? gif
+              ? '微信动图 240×240'
+              : '微信表情 240×240'
             : `原图 ${cropInfo.width}×${cropInfo.height}`}
         </span>
         <button
@@ -1399,6 +1486,34 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
                     垂直
                   </button>
                 </div>
+                {gif && (
+                  <>
+                    <div className="editor-tools">
+                      <button
+                        className={`editor-tool ${playing ? 'active' : ''}`}
+                        type="button"
+                        onClick={() => setPlaying((value) => !value)}
+                      >
+                        {playing ? <Pause size={14} /> : <Play size={14} />}
+                        {playing ? '暂停预览' : '播放预览'}
+                      </button>
+                      <button
+                        className="editor-tool"
+                        type="button"
+                        onClick={() => {
+                          setPlaying(false)
+                          setFrameIndex(0)
+                        }}
+                      >
+                        回到首帧
+                      </button>
+                    </div>
+                    <p className="editor-note">
+                      动图共 {gif.frames.length} 帧，约 {gifDuration.toFixed(1)} 秒；当前第{' '}
+                      {frameIndex + 1} 帧。文字、贴纸、画笔和马赛克会应用到每一帧。
+                    </p>
+                  </>
+                )}
                 <label className="editor-slider">
                   <span>
                     缩放 <b>{Math.round(zoom * 100)}%</b>
@@ -2206,8 +2321,12 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
                 </div>
                 <p className="editor-note">
                   {preset === 'wechat'
-                    ? '1:1 · 240×240 · 不超过 500KB。超限时会自动转 JPEG，透明背景会丢失。'
-                    : `保持当前裁剪 ${cropInfo.width}×${cropInfo.height} · PNG`}
+                    ? gif
+                      ? '1:1 · 240×240 · GIF 动图，不超过 500KB；超限会自动降低颜色数与帧率，微信动图建议不超过 3 秒。'
+                      : '1:1 · 240×240 · 不超过 500KB。超限时会自动转 JPEG，透明背景会丢失。'
+                    : gif
+                      ? `保持当前裁剪 ${cropInfo.width}×${cropInfo.height} · GIF 动图`
+                      : `保持当前裁剪 ${cropInfo.width}×${cropInfo.height} · PNG`}
                 </p>
                 {exportError && <div className="editor-error">{exportError}</div>}
                 <button

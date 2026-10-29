@@ -1,3 +1,5 @@
+import { encodeGif } from './gif'
+
 export type TextAlign = 'left' | 'center' | 'right'
 
 export type StickerKind = 'arrow' | 'circle' | 'question' | 'exclamation' | 'bubble'
@@ -127,7 +129,7 @@ export type ExportResult = {
   blob: Blob
   width: number
   height: number
-  format: 'png' | 'jpeg'
+  format: 'png' | 'jpeg' | 'gif'
 }
 
 export type TextBox = {
@@ -164,15 +166,17 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value))
 }
 
-export function buildWorkingCanvas(
-  bitmap: ImageBitmap,
+export function buildWorkingCanvasFromSource(
+  source: CanvasImageSource,
+  sourceWidth: number,
+  sourceHeight: number,
   rotation: number,
   flipH: boolean,
   flipV: boolean
 ): HTMLCanvasElement {
   const swapped = rotation % 180 !== 0
-  const width = swapped ? bitmap.height : bitmap.width
-  const height = swapped ? bitmap.width : bitmap.height
+  const width = swapped ? sourceHeight : sourceWidth
+  const height = swapped ? sourceWidth : sourceHeight
 
   const canvas = document.createElement('canvas')
   canvas.width = width
@@ -184,9 +188,25 @@ export function buildWorkingCanvas(
   ctx.translate(width / 2, height / 2)
   ctx.rotate((rotation * Math.PI) / 180)
   ctx.scale(flipH ? -1 : 1, flipV ? -1 : 1)
-  ctx.drawImage(bitmap, -bitmap.width / 2, -bitmap.height / 2)
+  ctx.drawImage(source, -sourceWidth / 2, -sourceHeight / 2)
 
   return canvas
+}
+
+export function buildWorkingCanvas(
+  bitmap: ImageBitmap,
+  rotation: number,
+  flipH: boolean,
+  flipV: boolean
+): HTMLCanvasElement {
+  return buildWorkingCanvasFromSource(
+    bitmap,
+    bitmap.width,
+    bitmap.height,
+    rotation,
+    flipH,
+    flipV
+  )
 }
 
 export function clampCrop(
@@ -1050,16 +1070,11 @@ function resizeSquare(source: HTMLCanvasElement, size: number): HTMLCanvasElemen
   return canvas
 }
 
-export async function renderExport(
+function drawExportFrame(
   work: HTMLCanvasElement,
   state: EditorRenderState,
-  preset: ExportPreset
-): Promise<ExportResult> {
-  const crop =
-    preset === 'wechat'
-      ? squareCrop(state.crop, work.width, work.height)
-      : clampCrop(state.crop, work.width, work.height)
-
+  crop: Rect
+): HTMLCanvasElement {
   const base = document.createElement('canvas')
   base.width = Math.max(1, Math.round(crop.w))
   base.height = Math.max(1, Math.round(crop.h))
@@ -1079,6 +1094,20 @@ export async function renderExport(
     flipV: state.flipV
   })
 
+  return base
+}
+
+export async function renderExport(
+  work: HTMLCanvasElement,
+  state: EditorRenderState,
+  preset: ExportPreset
+): Promise<ExportResult> {
+  const crop =
+    preset === 'wechat'
+      ? squareCrop(state.crop, work.width, work.height)
+      : clampCrop(state.crop, work.width, work.height)
+
+  const base = drawExportFrame(work, state, crop)
   const out = preset === 'wechat' ? resizeSquare(base, 240) : base
   const png = await canvasToBlob(out, 'image/png')
 
@@ -1108,4 +1137,39 @@ export async function renderExport(
   }
 
   throw new Error('导出后仍超过 500KB，请换一张更简单的图')
+}
+
+export async function renderAnimatedExport(
+  workFrames: HTMLCanvasElement[],
+  delays: number[],
+  state: EditorRenderState,
+  preset: ExportPreset
+): Promise<ExportResult> {
+  const first = workFrames[0]
+  if (!first) throw new Error('没有可导出的动图帧')
+
+  const crop =
+    preset === 'wechat'
+      ? squareCrop(state.crop, first.width, first.height)
+      : clampCrop(state.crop, first.width, first.height)
+
+  const frames = workFrames.map((work, index) => {
+    const base = drawExportFrame(work, state, crop)
+    return {
+      canvas: preset === 'wechat' ? resizeSquare(base, 240) : base,
+      delay: Math.max(20, delays[index] ?? 100)
+    }
+  })
+
+  const blob = await encodeGif(
+    frames,
+    preset === 'wechat' ? WECHAT_MAX_BYTES : undefined
+  )
+
+  return {
+    blob,
+    width: frames[0].canvas.width,
+    height: frames[0].canvas.height,
+    format: 'gif'
+  }
 }

@@ -1,0 +1,175 @@
+import { useEffect, useState } from 'react'
+import { ImageDown, X } from 'lucide-react'
+import { useLibrary } from '../lib/library'
+import type { BatchMode } from '../lib/batch'
+
+type Props = {
+  ids: string[]
+  onClose: () => void
+  onDone: () => void
+}
+
+export default function BatchPanel({ ids, onClose, onDone }: Props) {
+  const assets = useLibrary((state) => state.assets)
+  const batchConvert = useLibrary((state) => state.batchConvert)
+  const batchRename = useLibrary((state) => state.batchRename)
+  const progress = useLibrary((state) => state.batchProgress)
+
+  const [mode, setMode] = useState<BatchMode>('wechat')
+  const [maxSide, setMaxSide] = useState('512')
+  const [trashOriginal, setTrashOriginal] = useState(false)
+  const [prefix, setPrefix] = useState('')
+  const [suffix, setSuffix] = useState('')
+
+  const selected = assets.filter((asset) => ids.includes(asset.id))
+  const staticCount = selected.filter((asset) => asset.type === 'static').length
+  const animatedCount = selected.length - staticCount
+  const busy = progress !== null
+
+  useEffect(() => {
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape' && !progress) onClose()
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [onClose, progress])
+
+  async function runConvert() {
+    if (busy || staticCount === 0) return
+    const side = Math.max(32, Math.min(2048, Number.parseInt(maxSide, 10) || 512))
+    setMaxSide(String(side))
+    await batchConvert(ids, { mode, maxSide: side, trashOriginal })
+    onDone()
+  }
+
+  async function runRename() {
+    if (busy) return
+    if (!prefix.trim() && !suffix.trim()) return
+    await batchRename(ids, prefix, suffix)
+    setPrefix('')
+    setSuffix('')
+  }
+
+  return (
+    <div
+      className="settings-overlay"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget && !busy) onClose()
+      }}
+    >
+      <div className="settings-panel">
+        <div className="settings-head">
+          <div>
+            <h2>批量处理</h2>
+            <p>
+              已选 {ids.length} 张 · 静图 {staticCount} 张
+              {animatedCount > 0 ? ` · 动图 ${animatedCount} 张会跳过` : ''}
+            </p>
+          </div>
+          <button
+            className="icon-button"
+            type="button"
+            onClick={onClose}
+            title="关闭批量处理"
+            disabled={busy}
+          >
+            <X size={16} />
+          </button>
+        </div>
+
+        <section className="settings-section">
+          <h5>图片处理</h5>
+          <div className="batch-mode-grid">
+            <button
+              className={mode === 'wechat' ? 'active' : ''}
+              type="button"
+              onClick={() => setMode('wechat')}
+              disabled={busy}
+            >
+              <strong>微信表情</strong>
+              <span>1:1 · 240×240 · 不超过 500KB</span>
+            </button>
+            <button
+              className={mode === 'resize' ? 'active' : ''}
+              type="button"
+              onClick={() => setMode('resize')}
+              disabled={busy}
+            >
+              <strong>缩放到最长边</strong>
+              <span>保持比例，输出 PNG</span>
+            </button>
+          </div>
+
+          {mode === 'resize' && (
+            <label className="batch-field">
+              最长边
+              <input
+                type="number"
+                min={32}
+                max={2048}
+                value={maxSide}
+                onChange={(event) => setMaxSide(event.target.value)}
+                disabled={busy}
+              />
+              px
+            </label>
+          )}
+
+          <label className="batch-check">
+            <input
+              type="checkbox"
+              checked={trashOriginal}
+              onChange={(event) => setTrashOriginal(event.target.checked)}
+              disabled={busy}
+            />
+            处理完成后把原图移入回收站
+          </label>
+
+          <button
+            className="batch-convert"
+            type="button"
+            onClick={() => void runConvert()}
+            disabled={busy || staticCount === 0}
+          >
+            <ImageDown size={14} />
+            {progress
+              ? `处理中… ${progress.done}/${progress.total}`
+              : `开始转换 ${staticCount} 张`}
+          </button>
+          <p className="settings-note">
+            每次处理生成新表情包，原图默认保留；动图不参与转换；微信规格超 500KB 时自动转 JPEG，透明背景会丢失。
+          </p>
+        </section>
+
+        <section className="settings-section">
+          <h5>批量重命名</h5>
+          <div className="batch-rename-row">
+            <input
+              className="batch-input"
+              value={prefix}
+              onChange={(event) => setPrefix(event.target.value)}
+              placeholder="前缀"
+              disabled={busy}
+            />
+            <input
+              className="batch-input"
+              value={suffix}
+              onChange={(event) => setSuffix(event.target.value)}
+              placeholder="后缀"
+              disabled={busy}
+            />
+            <button
+              className="settings-btn"
+              type="button"
+              onClick={() => void runRename()}
+              disabled={busy || (!prefix.trim() && !suffix.trim())}
+            >
+              应用
+            </button>
+          </div>
+          <p className="settings-note">在原名前后直接追加，不改动原图、标签和合集。</p>
+        </section>
+      </div>
+    </div>
+  )
+}

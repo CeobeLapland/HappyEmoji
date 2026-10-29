@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type { PickedImage } from '@shared/types'
 import { backupFileName, createBackup, restoreBackup } from './backup'
+import { renderBatchImage, type BatchOptions } from './batch'
 import {
   deleteAssetsPermanently,
   deleteCollection as deleteCollectionRecord,
@@ -15,20 +16,30 @@ import {
   setAssetsCollection,
   updateAssets
 } from './db'
-import { displayName, makeThumbnail, mimeOf, sha256Hex } from './image'
+import { detectImageMime, displayName, makeThumbnail, mimeOf, sha256Hex } from './image'
 import type { Asset, Collection } from './types'
 
-type ImportOutcome = 'added' | 'duplicate'
+type ImportOutcome = 'added' | 'duplicate' | 'updated'
 type AssetPatch = Partial<Pick<Asset, 'name' | 'note' | 'tags'>>
 
 async function importOne(file: PickedImage): Promise<ImportOutcome> {
-  const mime = mimeOf(file.name)
+  const data = new Uint8Array(file.data)
+  const mime = detectImageMime(data) ?? mimeOf(file.name)
   if (!mime) throw new Error('不支持的格式')
 
-  const hash = await sha256Hex(file.data)
-  if (await findByHash(hash)) return 'duplicate'
+  const hash = await sha256Hex(data)
+  const existing = await findByHash(hash)
+  if (existing) {
+    const expectedType = mime === 'image/gif' ? 'animated' : 'static'
+    const expectedFormat = mime.replace('image/', '')
+    if (existing.format.toLowerCase() !== expectedFormat || existing.type !== expectedType) {
+      await putAsset({ ...existing, format: expectedFormat, type: expectedType })
+      return 'updated'
+    }
+    return 'duplicate'
+  }
 
-  const original = new Blob([new Uint8Array(file.data)], { type: mime })
+  const original = new Blob([data], { type: mime })
   const decoded = await makeThumbnail(original)
 
   const asset: Asset = {
@@ -58,6 +69,7 @@ type LibraryState = {
   loading: boolean
   importing: boolean
   message: string | null
+  batchProgress: { done: number; total: number } | null
   load: () => Promise<void>
   importImages: () => Promise<void>
   importFiles: (files: PickedImage[]) => Promise<void>
@@ -79,6 +91,8 @@ type LibraryState = {
   batchAddTag: (ids: string[], tag: string) => Promise<void>
   batchSetFavorite: (ids: string[], favorite: boolean) => Promise<void>
   batchTrash: (ids: string[]) => Promise<void>
+  batchConvert: (ids: string[], options: BatchOptions) => Promise<void>
+  batchRename: (ids: string[], prefix: string, suffix: string) => Promise<void>
   emptyTrash: () => Promise<void>
   exportLibrary: () => Promise<void>
   importLibrary: () => Promise<void>
@@ -106,6 +120,7 @@ export const useLibrary = create<LibraryState>((set, get) => {
 
     let added = 0
     let duplicate = 0
+    let updated = 0
     let failed = 0
 
     try {
@@ -113,6 +128,7 @@ export const useLibrary = create<LibraryState>((set, get) => {
         try {
           const outcome = await importOne(file)
           if (outcome === 'added') added += 1
+          else if (outcome === 'updated') updated += 1
           else duplicate += 1
         } catch {
           failed += 1
@@ -121,6 +137,7 @@ export const useLibrary = create<LibraryState>((set, get) => {
 
       await refresh()
       const parts = [`已入库 ${added} 张`]
+      if (updated > 0) parts.push(`修复 ${updated} 张格式信息`)
       if (duplicate > 0) parts.push(`跳过 ${duplicate} 张重复`)
       if (failed > 0) parts.push(`失败 ${failed} 张`)
 
@@ -137,6 +154,7 @@ export const useLibrary = create<LibraryState>((set, get) => {
     loading: true,
     importing: false,
     message: null,
+    batchProgress: null,
 
     load: async () => {
       try {
@@ -189,7 +207,7 @@ export const useLibrary = create<LibraryState>((set, get) => {
       const asset: Asset = {
         id: crypto.randomUUID(),
         name,
-        type: 'static',
+        type: blob.type === 'image/gif' ? 'animated' : 'static',
         format: blob.type.replace('image/', '') || 'png',
         width: decoded.width,
         height: decoded.height,
@@ -407,6 +425,106 @@ export const useLibrary = create<LibraryState>((set, get) => {
         await updateAssets(ids, (asset) => ({ ...asset, deletedAt: now }))
         await refresh()
         set({ message: `已把 ${ids.length} 张移入回收站` })
+      } catch {
+        fail()
+      }
+    },
+
+    batchConvert: async (ids, options) => {
+      if (ids.length === 0 || get().batchProgress) return
+
+      const targets = get().assets.filter((asset) => ids.includes(asset.id))
+      const staticTargets = targets.filter((asset) => asset.type === 'static')
+      const animatedSkipped = targets.length - staticTargets.length
+
+      if (staticTargets.length === 0) {
+        set({ message: '选中的都是动图，暂不支持批量处理' })
+        return
+      }
+
+      set({ batchProgress: { done: 0, total: staticTargets.length } })
+
+      let converted = 0
+      let duplicate = 0
+      let failed = 0
+      const convertedIds: string[] = []
+
+      try {
+        for (let index = 0; index < staticTargets.length; index += 1) {
+          const asset = staticTargets[index]
+          try {
+            const result = await renderBatchImage(asset.id, options)
+            const hash = await sha256Hex(new Uint8Array(await result.blob.arrayBuffer()))
+            const existing = await findByHash(hash)
+
+            if (existing) {
+              duplicate += 1
+            } else {
+              const decoded = await makeThumbnail(result.blob)
+              const suffix =
+                options.mode === 'wechat'
+                  ? '微信'
+                  : String(Math.max(result.width, result.height))
+              const next: Asset = {
+                id: crypto.randomUUID(),
+                name: `${asset.name}_${suffix}`.slice(0, 80),
+                type: 'static',
+                format: result.mime.replace('image/', ''),
+                width: decoded.width,
+                height: decoded.height,
+                bytes: result.blob.size,
+                hash,
+                createdAt: Date.now(),
+                favorite: false,
+                tags: [],
+                note: '',
+                collectionIds: []
+              }
+              await saveAsset(next, result.blob, decoded.thumb)
+              converted += 1
+              convertedIds.push(asset.id)
+            }
+          } catch {
+            failed += 1
+          }
+
+          set({ batchProgress: { done: index + 1, total: staticTargets.length } })
+        }
+
+        if (options.trashOriginal && convertedIds.length > 0) {
+          const now = Date.now()
+          await updateAssets(convertedIds, (asset) => ({ ...asset, deletedAt: now }))
+        }
+
+        await refresh()
+
+        const parts = [`已转换 ${converted} 张`]
+        if (duplicate > 0) parts.push(`跳过 ${duplicate} 张重复`)
+        if (animatedSkipped > 0) parts.push(`动图 ${animatedSkipped} 张未处理`)
+        if (failed > 0) parts.push(`失败 ${failed} 张`)
+        if (options.trashOriginal && convertedIds.length > 0) {
+          parts.push('原图已移入回收站')
+        }
+
+        set({ batchProgress: null, message: parts.join('，') })
+      } catch {
+        set({ batchProgress: null })
+        fail()
+      }
+    },
+
+    batchRename: async (ids, prefix, suffix) => {
+      const head = prefix.trim().slice(0, 20)
+      const tail = suffix.trim().slice(0, 20)
+      if (ids.length === 0 || (!head && !tail)) return
+
+      try {
+        await updateAssets(ids, (asset) => ({
+          ...asset,
+          name: `${head}${asset.name}${tail}`.slice(0, 80)
+        }))
+        await refresh()
+        set({ message: `已为 ${ids.length} 张追加前后缀` })
       } catch {
         fail()
       }

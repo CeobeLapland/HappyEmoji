@@ -11,6 +11,49 @@ export function mimeOf(name: string): string | undefined {
   return ext ? MIME_BY_EXT[ext] : undefined
 }
 
+function asciiAt(data: Uint8Array, offset: number, length: number): string {
+  if (data.length < offset + length) return ''
+  let text = ''
+  for (let index = 0; index < length; index += 1) {
+    text += String.fromCharCode(data[offset + index])
+  }
+  return text
+}
+
+export function detectImageMime(data: Uint8Array): string | undefined {
+  const gifHeader = asciiAt(data, 0, 6)
+  if (gifHeader === 'GIF87a' || gifHeader === 'GIF89a') return 'image/gif'
+
+  if (
+    data.length >= 8 &&
+    data[0] === 0x89 &&
+    data[1] === 0x50 &&
+    data[2] === 0x4e &&
+    data[3] === 0x47 &&
+    data[4] === 0x0d &&
+    data[5] === 0x0a &&
+    data[6] === 0x1a &&
+    data[7] === 0x0a
+  ) {
+    return 'image/png'
+  }
+
+  if (
+    data.length >= 3 &&
+    data[0] === 0xff &&
+    data[1] === 0xd8 &&
+    data[2] === 0xff
+  ) {
+    return 'image/jpeg'
+  }
+
+  if (asciiAt(data, 0, 4) === 'RIFF' && asciiAt(data, 8, 4) === 'WEBP') {
+    return 'image/webp'
+  }
+
+  return undefined
+}
+
 export function displayName(name: string): string {
   const withoutExt = name.replace(/\.[^.]+$/, '')
   return withoutExt.trim() || '未命名'

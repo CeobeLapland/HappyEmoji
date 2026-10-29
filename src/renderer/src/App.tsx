@@ -584,9 +584,12 @@ export default function App() {
   useEffect(() => {
     async function handlePaste(event: ClipboardEvent) {
       if (editingId || settingsOpen) return
-      const files = Array.from(event.clipboardData?.files ?? []).filter((file) =>
-        file.type.startsWith('image/')
-      )
+      const droppedFiles = Array.from(event.clipboardData?.files ?? [])
+      const itemFiles = Array.from(event.clipboardData?.items ?? [])
+        .filter((item) => item.kind === 'file')
+        .map((item) => item.getAsFile())
+        .filter((file): file is File => file !== null)
+      const files = droppedFiles.length > 0 ? droppedFiles : itemFiles
       if (files.length === 0) return
 
       event.preventDefault()
@@ -699,19 +702,58 @@ export default function App() {
     event.preventDefault()
     setDragging(false)
 
-    const files = Array.from(event.dataTransfer.files).filter((file) =>
-      file.type.startsWith('image/')
-    )
-    if (files.length === 0) return
+    const dropped = Array.from(event.dataTransfer.files)
+    const itemFiles = Array.from(event.dataTransfer.items)
+      .filter((item) => item.kind === 'file')
+      .map((item) => item.getAsFile())
+      .filter((file): file is File => file !== null)
+    const files = dropped.length > 0 ? dropped : itemFiles
 
-    setView('library')
-    const picked = await Promise.all(
-      files.map(async (file) => ({
-        name: file.name || `图片-${Date.now()}.png`,
-        data: new Uint8Array(await file.arrayBuffer())
-      }))
-    )
-    await importFiles(picked)
+    if (files.length > 0) {
+      setView('library')
+      const picked = await Promise.all(
+        files.map(async (file) => ({
+          name: file.name || `图片-${Date.now()}.png`,
+          data: new Uint8Array(await file.arrayBuffer())
+        }))
+      )
+      await importFiles(picked)
+      return
+    }
+
+    const html = event.dataTransfer.getData('text/html')
+    const match = html.match(/<img[^>]+src=["']([^"']+)["']/i)
+    const src = match?.[1]
+    if (src && src.startsWith('data:image/')) {
+      const blob = await (await fetch(src)).blob()
+      const mime = blob.type
+      if (
+        mime === 'image/png' ||
+        mime === 'image/jpeg' ||
+        mime === 'image/gif' ||
+        mime === 'image/webp'
+      ) {
+        const ext =
+          mime === 'image/gif'
+            ? 'gif'
+            : mime === 'image/jpeg'
+              ? 'jpg'
+              : mime === 'image/webp'
+                ? 'webp'
+                : 'png'
+        setView('library')
+        await importFiles([
+          {
+            name: `拖拽图片-${Date.now()}.${ext}`,
+            data: new Uint8Array(await blob.arrayBuffer())
+          }
+        ])
+        return
+      }
+    }
+
+    console.info('[HappyEmoji] 拖拽没有可导入的图片', Array.from(event.dataTransfer.types))
+    notify('没有读到图片；微信表情包是私有格式，可截图后 Ctrl+V，或右键另存为图片再导入')
   }
 
   async function importClipboard(): Promise<void> {
@@ -743,10 +785,6 @@ export default function App() {
   function handleEdit(id: string) {
     const asset = assets.find((item) => item.id === id)
     if (!asset) return
-    if (asset.type === 'animated') {
-      notify('P0 暂不支持动图编辑')
-      return
-    }
     setEditingId(id)
   }
 
