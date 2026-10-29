@@ -1,5 +1,11 @@
 export type AssetType = 'static' | 'animated'
 
+export type Collection = {
+  id: string
+  name: string
+  createdAt: number
+}
+
 export type Asset = {
   id: string
   name: string
@@ -13,5 +19,6 @@ export type Asset = {
   favorite: boolean
   tags: string[]
   note: string
+  collectionIds: string[]
   deletedAt?: number
 }

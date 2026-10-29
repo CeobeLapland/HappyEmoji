@@ -6,16 +6,22 @@
 
 | 文件 | 内容 | 维护方式 |
 | --- | --- | --- |
-| [功能文档](docs/HappyEmoji-功能文档.html) | 产品行为、边界、交互原型 | 产品基线，大改时更新，不做双份维护 |
+| [功能文档（MD）](docs/HappyEmoji-功能文档.md) | 可读版功能说明，含真实实现状态 | 随实现更新 |
+| [功能文档（HTML）](docs/HappyEmoji-功能文档.html) | 产品行为、边界、可点击原型 | 视觉与交互基线 |
 | [TECH.md](docs/TECH.md) | 技术选型、架构、数据模型、已知坑 | 随代码更新 |
 | [ROADMAP.md](docs/ROADMAP.md) | 阶段任务与验收标准 | 每完成一项勾一项 |
+| [HANDOFF.md](docs/HANDOFF.md) | 交接状态、代码地图、下一步 | 阶段切换时更新 |
 
 ## 现在做到哪了
 
 - [x] 需求文档与可点击原型
 - [x] 项目骨架
 - [x] 图库闭环：导入、浏览、详情、标签、搜索、回收站
-- [ ] 编辑器：裁剪、文字、导出微信规格
+- [x] 编辑器：裁剪、文字、导出微信规格
+- [x] 桌面体验：批量操作、合集、回收站清空
+- [x] 整库备份与恢复：导出 zip、合并导入
+- [x] Windows 安装包：NSIS，产物在 release/
+- [ ] 列表虚拟滚动
 - [ ] Android 壳与分享接收
 
 ## 跑起来
@@ -32,7 +38,13 @@ npm run typecheck   # 主进程与界面分别做类型检查
 npm run build       # 构建
 ```
 
-Windows 安装包打包尚未配置，见 ROADMAP 阶段 3。
+打包 Windows 安装包：
+
+```bash
+npm run package:win
+```
+
+产物在 `release/HappyEmoji-Setup-0.0.1.exe`。安装包未签名，Windows 可能提示 SmartScreen 警告。
 
 ## 目录
 

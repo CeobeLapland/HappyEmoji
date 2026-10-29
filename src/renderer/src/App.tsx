@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type DragEvent } from 'react'
 import {
   FolderOpen,
   Image as ImageIcon,
+  Pencil,
   RotateCcw,
   Search,
   Settings,
@@ -10,6 +11,10 @@ import {
   Trash2,
   X
 } from 'lucide-react'
+import BatchBar from './components/BatchBar'
+import Editor from './components/Editor'
+import SettingsPanel from './components/SettingsPanel'
+import SidebarCollections from './components/SidebarCollections'
 import { getOriginal, getThumb } from './lib/db'
 import { useLibrary } from './lib/library'
 import type { Asset } from './lib/types'
@@ -96,21 +101,38 @@ type DetailPanelProps = {
   asset: Asset
   inTrash: boolean
   onClose: () => void
+  onEdit: (id: string) => void
   onDelete: (id: string) => void
   onRestore: (id: string) => void
 }
 
-function DetailPanel({ asset, inTrash, onClose, onDelete, onRestore }: DetailPanelProps) {
+function DetailPanel({
+  asset,
+  inTrash,
+  onClose,
+  onEdit,
+  onDelete,
+  onRestore
+}: DetailPanelProps) {
   const toggleFavorite = useLibrary((state) => state.toggleFavorite)
   const updateAsset = useLibrary((state) => state.updateAsset)
   const addTag = useLibrary((state) => state.addTag)
   const removeTag = useLibrary((state) => state.removeTag)
+  const collections = useLibrary((state) => state.collections)
+  const addAssetsToCollection = useLibrary((state) => state.addAssetsToCollection)
+  const removeAssetFromCollection = useLibrary((state) => state.removeAssetFromCollection)
 
   const [note, setNote] = useState(asset.note ?? '')
   const [tagDraft, setTagDraft] = useState('')
   const [confirmDelete, setConfirmDelete] = useState(false)
   const previewUrl = useOriginalUrl(asset.id)
   const tags = asset.tags ?? []
+  const assetCollections = collections.filter((collection) =>
+    (asset.collectionIds ?? []).includes(collection.id)
+  )
+  const availableCollections = collections.filter(
+    (collection) => !(asset.collectionIds ?? []).includes(collection.id)
+  )
 
   useEffect(() => {
     setNote(asset.note ?? '')
@@ -214,6 +236,46 @@ function DetailPanel({ asset, inTrash, onClose, onDelete, onRestore }: DetailPan
       </section>
 
       <section className="detail-section">
+        <h5>合集</h5>
+        <div className="tag-list">
+          {assetCollections.length === 0 && <span className="tag-empty">还没有加入合集</span>}
+          {assetCollections.map((collection) => (
+            <span className="tag-chip" key={collection.id}>
+              {collection.name}
+              <button
+                type="button"
+                onClick={() => void removeAssetFromCollection(asset.id, collection.id)}
+                title={`移出合集 ${collection.name}`}
+                disabled={inTrash}
+              >
+                ×
+              </button>
+            </span>
+          ))}
+        </div>
+        {!inTrash && availableCollections.length > 0 && (
+          <select
+            className="collection-select"
+            value=""
+            onChange={(event) => {
+              if (!event.target.value) return
+              void addAssetsToCollection([asset.id], event.target.value)
+            }}
+          >
+            <option value="">加入合集…</option>
+            {availableCollections.map((collection) => (
+              <option key={collection.id} value={collection.id}>
+                {collection.name}
+              </option>
+            ))}
+          </select>
+        )}
+        {!inTrash && collections.length === 0 && (
+          <p className="detail-hint">去左侧「合集」新建一个。</p>
+        )}
+      </section>
+
+      <section className="detail-section">
         <h5>备注</h5>
         <textarea
           className="note-input"
@@ -224,6 +286,15 @@ function DetailPanel({ asset, inTrash, onClose, onDelete, onRestore }: DetailPan
           disabled={inTrash}
         />
       </section>
+
+      {!inTrash && (
+        <div className="detail-actions">
+          <button className="action" type="button" onClick={() => onEdit(asset.id)}>
+            <Pencil size={14} />
+            编辑
+          </button>
+        </div>
+      )}
 
       <div className="detail-actions">
         {inTrash ? (
@@ -262,6 +333,7 @@ function DetailPanel({ asset, inTrash, onClose, onDelete, onRestore }: DetailPan
 export default function App() {
   const assets = useLibrary((state) => state.assets)
   const trash = useLibrary((state) => state.trash)
+  const collections = useLibrary((state) => state.collections)
   const loading = useLibrary((state) => state.loading)
   const importing = useLibrary((state) => state.importing)
   const message = useLibrary((state) => state.message)
@@ -270,6 +342,8 @@ export default function App() {
   const importFiles = useLibrary((state) => state.importFiles)
   const trashAsset = useLibrary((state) => state.trashAsset)
   const restoreAsset = useLibrary((state) => state.restoreAsset)
+  const emptyTrash = useLibrary((state) => state.emptyTrash)
+  const notify = useLibrary((state) => state.notify)
   const clearMessage = useLibrary((state) => state.clearMessage)
 
   const [view, setView] = useState<'library' | 'trash'>('library')
@@ -277,6 +351,12 @@ export default function App() {
   const [query, setQuery] = useState('')
   const [favoriteOnly, setFavoriteOnly] = useState(false)
   const [dragging, setDragging] = useState(false)
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [collectionFilter, setCollectionFilter] = useState<string | null>(null)
+  const [selectMode, setSelectMode] = useState(false)
+  const [selectedIds, setSelectedIds] = useState<string[]>([])
+  const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false)
 
   useEffect(() => {
     void load()
@@ -289,15 +369,22 @@ export default function App() {
   }, [message, clearMessage])
 
   useEffect(() => {
+    if (!confirmEmptyTrash) return
+    const timer = window.setTimeout(() => setConfirmEmptyTrash(false), 3000)
+    return () => window.clearTimeout(timer)
+  }, [confirmEmptyTrash])
+
+  useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === 'Escape') setSelectedId(null)
+      if (event.key === 'Escape' && !editingId) setSelectedId(null)
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [])
+  }, [editingId])
 
   useEffect(() => {
     async function handlePaste(event: ClipboardEvent) {
+      if (editingId || settingsOpen) return
       const files = Array.from(event.clipboardData?.files ?? []).filter((file) =>
         file.type.startsWith('image/')
       )
@@ -319,16 +406,24 @@ export default function App() {
 
     window.addEventListener('paste', handlePaste)
     return () => window.removeEventListener('paste', handlePaste)
-  }, [importFiles])
+  }, [importFiles, editingId, settingsOpen])
 
   const all = view === 'library' ? assets : trash
   const isSearching = query.trim().length > 0
-  const hasFilter = isSearching || favoriteOnly
+  const hasFilter = isSearching || favoriteOnly || collectionFilter !== null
+  const activeCollection = collections.find((item) => item.id === collectionFilter) ?? null
 
   const filtered = useMemo(() => {
     const keyword = query.trim().toLowerCase()
     return all.filter((asset) => {
       if (view === 'library' && favoriteOnly && !asset.favorite) return false
+      if (
+        view === 'library' &&
+        collectionFilter &&
+        !(asset.collectionIds ?? []).includes(collectionFilter)
+      ) {
+        return false
+      }
       if (!keyword) return true
       const tags = asset.tags ?? []
       return (
@@ -337,20 +432,52 @@ export default function App() {
         tags.some((tag) => tag.toLowerCase().includes(keyword))
       )
     })
-  }, [all, view, favoriteOnly, query])
+  }, [all, view, favoriteOnly, collectionFilter, query])
 
   const selected = useMemo(
     () => all.find((asset) => asset.id === selectedId) ?? null,
     [all, selectedId]
   )
 
+  const editingAsset = useMemo(
+    () => assets.find((asset) => asset.id === editingId) ?? null,
+    [assets, editingId]
+  )
+
+  const selectedAssets = useMemo(
+    () => assets.filter((asset) => selectedIds.includes(asset.id)),
+    [assets, selectedIds]
+  )
+  const allSelectedFavorite =
+    selectedAssets.length > 0 && selectedAssets.every((asset) => asset.favorite)
+
   function switchView(next: 'library' | 'trash') {
     setView(next)
     setSelectedId(null)
+    setCollectionFilter(null)
+    setSelectMode(false)
+    setSelectedIds([])
     if (next === 'trash') setFavoriteOnly(false)
   }
 
+  function selectCollection(id: string | null) {
+    setView('library')
+    setSelectedId(null)
+    setCollectionFilter(id)
+    setQuery('')
+    setFavoriteOnly(false)
+    setSelectMode(false)
+    setSelectedIds([])
+  }
+
+  function toggleSelect(id: string) {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    )
+  }
+
   function handleDragOver(event: DragEvent<HTMLElement>) {
+    if (editingId || settingsOpen) return
     event.preventDefault()
     event.dataTransfer.dropEffect = 'copy'
     setDragging(true)
@@ -363,6 +490,7 @@ export default function App() {
   }
 
   async function handleDrop(event: DragEvent<HTMLElement>) {
+    if (editingId || settingsOpen) return
     event.preventDefault()
     setDragging(false)
 
@@ -391,6 +519,24 @@ export default function App() {
     void restoreAsset(id)
   }
 
+  function handleEdit(id: string) {
+    const asset = assets.find((item) => item.id === id)
+    if (!asset) return
+    if (asset.type === 'animated') {
+      notify('P0 暂不支持动图编辑')
+      return
+    }
+    setEditingId(id)
+  }
+
+  function handleSaved(id: string) {
+    setEditingId(null)
+    setView('library')
+    setSelectedId(id)
+    setQuery('')
+    setFavoriteOnly(false)
+  }
+
   return (
     <div
       className="app"
@@ -417,10 +563,7 @@ export default function App() {
             图库
             <span className="nav-count">{assets.length}</span>
           </button>
-          <button className="nav-item" type="button" disabled title="下一阶段接入">
-            <FolderOpen size={16} />
-            合集
-          </button>
+          <SidebarCollections activeId={collectionFilter} onSelect={selectCollection} />
           <button
             className={`nav-item ${view === 'trash' ? 'active' : ''}`}
             type="button"
@@ -433,7 +576,11 @@ export default function App() {
         </nav>
 
         <div className="sidebar-foot">
-          <button className="nav-item" type="button" disabled title="下一阶段接入">
+          <button
+            className="nav-item"
+            type="button"
+            onClick={() => setSettingsOpen(true)}
+          >
             <Settings size={16} />
             设置
           </button>
@@ -470,35 +617,89 @@ export default function App() {
             <div className="hint">正在读取图库…</div>
           ) : (
             <>
-              <div className="grid-head">
-                <span>
-                  {view === 'trash' ? '回收站' : '图库'} · {filtered.length} 张
-                </span>
-                <div className="head-actions">
-                  {view === 'library' && (
-                    <button
-                      className={`filter-btn ${favoriteOnly ? 'active' : ''}`}
-                      type="button"
-                      onClick={() => setFavoriteOnly((value) => !value)}
-                    >
-                      <Star size={11} fill={favoriteOnly ? 'currentColor' : 'none'} />
-                      只看收藏
-                    </button>
-                  )}
-                  {(isSearching || favoriteOnly) && (
-                    <button
-                      className="filter-btn"
-                      type="button"
-                      onClick={() => {
-                        setQuery('')
-                        setFavoriteOnly(false)
-                      }}
-                    >
-                      清除筛选
-                    </button>
-                  )}
+              {selectMode && view === 'library' ? (
+                <BatchBar
+                  selectedIds={selectedIds}
+                  filteredIds={filtered.map((asset) => asset.id)}
+                  allFavorite={allSelectedFavorite}
+                  onSelectAll={() => {
+                    const ids = filtered.map((asset) => asset.id)
+                    setSelectedIds(selectedIds.length === ids.length ? [] : ids)
+                  }}
+                  onDone={() => {
+                    setSelectMode(false)
+                    setSelectedIds([])
+                  }}
+                />
+              ) : (
+                <div className="grid-head">
+                  <span>
+                    {view === 'trash'
+                      ? '回收站'
+                      : activeCollection
+                        ? `合集 · ${activeCollection.name}`
+                        : '图库'}{' '}
+                    · {filtered.length} 张
+                  </span>
+                  <div className="head-actions">
+                    {view === 'library' && (
+                      <>
+                        <button
+                          className={`filter-btn ${favoriteOnly ? 'active' : ''}`}
+                          type="button"
+                          onClick={() => setFavoriteOnly((value) => !value)}
+                        >
+                          <Star size={11} fill={favoriteOnly ? 'currentColor' : 'none'} />
+                          只看收藏
+                        </button>
+                        <button
+                          className="filter-btn"
+                          type="button"
+                          onClick={() => {
+                            setSelectMode(true)
+                            setSelectedId(null)
+                            setSelectedIds([])
+                          }}
+                          disabled={filtered.length === 0}
+                        >
+                          选择
+                        </button>
+                      </>
+                    )}
+                    {view === 'trash' && (
+                      <button
+                        className={`filter-btn danger ${confirmEmptyTrash ? 'confirming' : ''}`}
+                        type="button"
+                        onClick={() => {
+                          if (!confirmEmptyTrash) {
+                            setConfirmEmptyTrash(true)
+                            return
+                          }
+                          setSelectedId(null)
+                          setConfirmEmptyTrash(false)
+                          void emptyTrash()
+                        }}
+                        disabled={trash.length === 0}
+                      >
+                        {confirmEmptyTrash ? `确认清空 ${trash.length} 张` : '清空回收站'}
+                      </button>
+                    )}
+                    {hasFilter && (
+                      <button
+                        className="filter-btn"
+                        type="button"
+                        onClick={() => {
+                          setQuery('')
+                          setFavoriteOnly(false)
+                          setCollectionFilter(null)
+                        }}
+                      >
+                        清除筛选
+                      </button>
+                    )}
+                  </div>
                 </div>
-              </div>
+              )}
 
               {filtered.length === 0 ? (
                 <div className="empty">
@@ -524,28 +725,41 @@ export default function App() {
                           : '点右上角「导入图片」，或者把图片拖进窗口。'}
                   </p>
                   {!hasFilter && view === 'library' && !importing && (
-                    <span className="stage">阶段 1 · 图库</span>
+                    <span className="stage">阶段 3 · 图库</span>
                   )}
                 </div>
               ) : (
                 <div className="grid">
-                  {filtered.map((asset) => (
-                    <button
-                      className={`card ${selectedId === asset.id ? 'selected' : ''}`}
-                      key={asset.id}
-                      type="button"
-                      title={asset.name}
-                      onClick={() => setSelectedId(asset.id)}
-                    >
-                      <Thumb id={asset.id} />
-                      <span className="card-name">{asset.name}</span>
-                      {view === 'trash' ? (
-                        <span className="card-badge">回收站</span>
-                      ) : asset.type === 'animated' ? (
-                        <span className="card-badge">GIF</span>
-                      ) : null}
-                    </button>
-                  ))}
+                  {filtered.map((asset) => {
+                    const checked = selectedIds.includes(asset.id)
+                    return (
+                      <button
+                        className={`card ${
+                          (selectMode ? checked : selectedId === asset.id) ? 'selected' : ''
+                        } ${selectMode ? 'selecting' : ''}`}
+                        key={asset.id}
+                        type="button"
+                        title={asset.name}
+                        onClick={() => {
+                          if (selectMode) toggleSelect(asset.id)
+                          else setSelectedId(asset.id)
+                        }}
+                      >
+                        <Thumb id={asset.id} />
+                        <span className="card-name">{asset.name}</span>
+                        {view === 'trash' ? (
+                          <span className="card-badge">回收站</span>
+                        ) : asset.type === 'animated' ? (
+                          <span className="card-badge">GIF</span>
+                        ) : null}
+                        {selectMode && (
+                          <span className={`card-check ${checked ? 'on' : ''}`}>
+                            {checked ? '✓' : ''}
+                          </span>
+                        )}
+                      </button>
+                    )
+                  })}
                 </div>
               )}
             </>
@@ -558,6 +772,7 @@ export default function App() {
           asset={selected}
           inTrash={view === 'trash'}
           onClose={() => setSelectedId(null)}
+          onEdit={handleEdit}
           onDelete={handleDelete}
           onRestore={handleRestore}
         />
@@ -584,6 +799,16 @@ export default function App() {
           {message}
         </div>
       )}
+
+      {editingAsset && (
+        <Editor
+          asset={editingAsset}
+          onClose={() => setEditingId(null)}
+          onSaved={handleSaved}
+        />
+      )}
+
+      {settingsOpen && <SettingsPanel onClose={() => setSettingsOpen(false)} />}
     </div>
   )
 }

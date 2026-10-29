@@ -1,6 +1,6 @@
 import { app, shell, BrowserWindow, ipcMain, dialog } from 'electron'
 import { basename, join } from 'path'
-import { readFile } from 'fs/promises'
+import { readFile, writeFile } from 'fs/promises'
 import type { PickedImage } from '../shared/types'
 
 const debugPort = process.env['HAPPY_DEBUG_PORT']
@@ -25,6 +25,33 @@ async function pickImages(): Promise<PickedImage[]> {
       data: new Uint8Array(await readFile(filePath))
     }))
   )
+}
+
+async function saveLibrary(
+  _event: unknown,
+  data: Uint8Array,
+  fileName: string
+): Promise<boolean> {
+  const result = await dialog.showSaveDialog({
+    title: '导出 HappyEmoji 整库',
+    defaultPath: join(app.getPath('documents'), fileName),
+    filters: [{ name: 'HappyEmoji 备份', extensions: ['zip'] }]
+  })
+
+  if (result.canceled || !result.filePath) return false
+  await writeFile(result.filePath, Buffer.from(data))
+  return true
+}
+
+async function openLibrary(): Promise<Uint8Array | null> {
+  const result = await dialog.showOpenDialog({
+    title: '选择 HappyEmoji 备份',
+    properties: ['openFile'],
+    filters: [{ name: 'HappyEmoji 备份', extensions: ['zip'] }]
+  })
+
+  if (result.canceled || result.filePaths.length === 0) return null
+  return new Uint8Array(await readFile(result.filePaths[0]))
 }
 
 function createWindow(): void {
@@ -62,6 +89,8 @@ function createWindow(): void {
 
 app.whenReady().then(() => {
   ipcMain.handle('dialog:pick-images', pickImages)
+  ipcMain.handle('dialog:save-library', saveLibrary)
+  ipcMain.handle('dialog:open-library', openLibrary)
   createWindow()
 
   app.on('activate', () => {

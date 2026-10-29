@@ -1,15 +1,22 @@
 import { create } from 'zustand'
 import type { PickedImage } from '@shared/types'
+import { backupFileName, createBackup, restoreBackup } from './backup'
 import {
+  deleteAssetsPermanently,
+  deleteCollection as deleteCollectionRecord,
   findByHash,
   getAsset,
   listAssets,
+  listCollections,
   listDeletedAssets,
   putAsset,
-  saveAsset
+  saveAsset,
+  saveCollection,
+  setAssetsCollection,
+  updateAssets
 } from './db'
 import { displayName, makeThumbnail, mimeOf, sha256Hex } from './image'
-import type { Asset } from './types'
+import type { Asset, Collection } from './types'
 
 type ImportOutcome = 'added' | 'duplicate'
 type AssetPatch = Partial<Pick<Asset, 'name' | 'note' | 'tags'>>
@@ -36,7 +43,8 @@ async function importOne(file: PickedImage): Promise<ImportOutcome> {
     createdAt: Date.now(),
     favorite: false,
     tags: [],
-    note: ''
+    note: '',
+    collectionIds: []
   }
 
   await saveAsset(asset, original, decoded.thumb)
@@ -46,25 +54,42 @@ async function importOne(file: PickedImage): Promise<ImportOutcome> {
 type LibraryState = {
   assets: Asset[]
   trash: Asset[]
+  collections: Collection[]
   loading: boolean
   importing: boolean
   message: string | null
   load: () => Promise<void>
   importImages: () => Promise<void>
   importFiles: (files: PickedImage[]) => Promise<void>
+  saveExport: (blob: Blob, name: string) => Promise<string>
+  notify: (message: string) => void
   toggleFavorite: (id: string) => Promise<void>
   trashAsset: (id: string) => Promise<void>
   restoreAsset: (id: string) => Promise<void>
   updateAsset: (id: string, patch: AssetPatch) => Promise<void>
   addTag: (id: string, tag: string) => Promise<void>
   removeTag: (id: string, tag: string) => Promise<void>
+  createCollection: (name: string) => Promise<string | null>
+  deleteCollection: (id: string) => Promise<void>
+  addAssetsToCollection: (ids: string[], collectionId: string) => Promise<void>
+  removeAssetFromCollection: (id: string, collectionId: string) => Promise<void>
+  batchAddTag: (ids: string[], tag: string) => Promise<void>
+  batchSetFavorite: (ids: string[], favorite: boolean) => Promise<void>
+  batchTrash: (ids: string[]) => Promise<void>
+  emptyTrash: () => Promise<void>
+  exportLibrary: () => Promise<void>
+  importLibrary: () => Promise<void>
   clearMessage: () => void
 }
 
 export const useLibrary = create<LibraryState>((set, get) => {
   const refresh = async (): Promise<void> => {
-    const [assets, trash] = await Promise.all([listAssets(), listDeletedAssets()])
-    set({ assets, trash })
+    const [assets, trash, collections] = await Promise.all([
+      listAssets(),
+      listDeletedAssets(),
+      listCollections()
+    ])
+    set({ assets, trash, collections })
   }
 
   const fail = (): void => {
@@ -105,6 +130,7 @@ export const useLibrary = create<LibraryState>((set, get) => {
   return {
     assets: [],
     trash: [],
+    collections: [],
     loading: true,
     importing: false,
     message: null,
@@ -138,6 +164,48 @@ export const useLibrary = create<LibraryState>((set, get) => {
       if (get().importing) return
       await runImport(files)
     },
+
+    saveExport: async (blob, name) => {
+      const hash = await sha256Hex(new Uint8Array(await blob.arrayBuffer()))
+      const existing = await findByHash(hash)
+
+      if (existing) {
+        if (existing.deletedAt !== undefined) {
+          const restored = { ...existing }
+          delete restored.deletedAt
+          await putAsset(restored)
+          await refresh()
+          set({ message: '已有相同图片，已从回收站恢复' })
+        } else {
+          set({ message: '已有相同图片，已为你选中' })
+        }
+        return existing.id
+      }
+
+      const decoded = await makeThumbnail(blob)
+      const asset: Asset = {
+        id: crypto.randomUUID(),
+        name,
+        type: 'static',
+        format: blob.type.replace('image/', '') || 'png',
+        width: decoded.width,
+        height: decoded.height,
+        bytes: blob.size,
+        hash,
+        createdAt: Date.now(),
+        favorite: false,
+        tags: [],
+        note: '',
+        collectionIds: []
+      }
+
+      await saveAsset(asset, blob, decoded.thumb)
+      await refresh()
+      set({ message: '已保存为新表情包' })
+      return asset.id
+    },
+
+    notify: (message) => set({ message }),
 
     toggleFavorite: async (id) => {
       try {
@@ -211,6 +279,134 @@ export const useLibrary = create<LibraryState>((set, get) => {
         await refresh()
       } catch {
         fail()
+      }
+    },
+
+    createCollection: async (name) => {
+      const value = name.trim()
+      if (!value) return null
+      try {
+        const collection: Collection = {
+          id: crypto.randomUUID(),
+          name: value,
+          createdAt: Date.now()
+        }
+        await saveCollection(collection)
+        await refresh()
+        set({ message: `已新建合集「${value}」` })
+        return collection.id
+      } catch {
+        fail()
+        return null
+      }
+    },
+
+    deleteCollection: async (id) => {
+      try {
+        await deleteCollectionRecord(id)
+        await refresh()
+        set({ message: '已删除合集' })
+      } catch {
+        fail()
+      }
+    },
+
+    addAssetsToCollection: async (ids, collectionId) => {
+      if (ids.length === 0) return
+      try {
+        await setAssetsCollection(ids, collectionId, true)
+        await refresh()
+        set({ message: `已把 ${ids.length} 张加入合集` })
+      } catch {
+        fail()
+      }
+    },
+
+    removeAssetFromCollection: async (id, collectionId) => {
+      try {
+        await setAssetsCollection([id], collectionId, false)
+        await refresh()
+        set({ message: '已移出合集' })
+      } catch {
+        fail()
+      }
+    },
+
+    batchAddTag: async (ids, tag) => {
+      const value = tag.trim()
+      if (!value || ids.length === 0) return
+      try {
+        await updateAssets(ids, (asset) => {
+          const tags = asset.tags ?? []
+          if (tags.includes(value)) return asset
+          return { ...asset, tags: [...tags, value] }
+        })
+        await refresh()
+        set({ message: `已给 ${ids.length} 张加上标签「${value}」` })
+      } catch {
+        fail()
+      }
+    },
+
+    batchSetFavorite: async (ids, favorite) => {
+      if (ids.length === 0) return
+      try {
+        await updateAssets(ids, (asset) => ({ ...asset, favorite }))
+        await refresh()
+        set({ message: favorite ? '已收藏所选' : '已取消收藏' })
+      } catch {
+        fail()
+      }
+    },
+
+    batchTrash: async (ids) => {
+      if (ids.length === 0) return
+      try {
+        const now = Date.now()
+        await updateAssets(ids, (asset) => ({ ...asset, deletedAt: now }))
+        await refresh()
+        set({ message: `已把 ${ids.length} 张移入回收站` })
+      } catch {
+        fail()
+      }
+    },
+
+    emptyTrash: async () => {
+      const ids = get().trash.map((asset) => asset.id)
+      if (ids.length === 0) return
+      try {
+        await deleteAssetsPermanently(ids)
+        await refresh()
+        set({ message: '回收站已清空' })
+      } catch {
+        fail()
+      }
+    },
+
+    exportLibrary: async () => {
+      try {
+        set({ message: '正在打包整库…' })
+        const data = await createBackup()
+        const saved = await window.happy.saveLibrary(data, backupFileName())
+        set({ message: saved ? '整库已导出' : '已取消导出' })
+      } catch {
+        set({ message: '导出失败，请重试' })
+      }
+    },
+
+    importLibrary: async () => {
+      try {
+        const data = await window.happy.openLibrary()
+        if (!data) return
+        set({ message: '正在导入备份…' })
+        const result = await restoreBackup(data)
+        await refresh()
+        const parts = [`新增 ${result.added} 张`, `跳过 ${result.skipped} 张重复`]
+        if (result.failed > 0) parts.push(`失败 ${result.failed} 张`)
+        if (result.collections > 0) parts.push(`新建 ${result.collections} 个合集`)
+        set({ message: `导入完成：${parts.join('，')}` })
+      } catch {
+        set({ message: '导入失败，备份可能已损坏' })
       }
     },
 

@@ -1,0 +1,146 @@
+import { useEffect, useState } from 'react'
+import { useLibrary } from '../lib/library'
+
+type Props = {
+  selectedIds: string[]
+  filteredIds: string[]
+  allFavorite: boolean
+  onSelectAll: () => void
+  onDone: () => void
+}
+
+export default function BatchBar({
+  selectedIds,
+  filteredIds,
+  allFavorite,
+  onSelectAll,
+  onDone
+}: Props) {
+  const collections = useLibrary((state) => state.collections)
+  const batchAddTag = useLibrary((state) => state.batchAddTag)
+  const batchSetFavorite = useLibrary((state) => state.batchSetFavorite)
+  const batchTrash = useLibrary((state) => state.batchTrash)
+  const addAssetsToCollection = useLibrary((state) => state.addAssetsToCollection)
+
+  const [tag, setTag] = useState('')
+  const [collectionId, setCollectionId] = useState('')
+  const [confirmDelete, setConfirmDelete] = useState(false)
+
+  useEffect(() => {
+    if (!confirmDelete) return
+    const timer = window.setTimeout(() => setConfirmDelete(false), 3000)
+    return () => window.clearTimeout(timer)
+  }, [confirmDelete])
+
+  const none = selectedIds.length === 0
+  const allSelected = filteredIds.length > 0 && selectedIds.length === filteredIds.length
+
+  async function addTag() {
+    const value = tag.trim()
+    if (!value || none) return
+    await batchAddTag(selectedIds, value)
+    setTag('')
+  }
+
+  async function toggleFavorite() {
+    if (none) return
+    await batchSetFavorite(selectedIds, !allFavorite)
+  }
+
+  async function addToCollection() {
+    if (!collectionId || none) return
+    await addAssetsToCollection(selectedIds, collectionId)
+    setCollectionId('')
+  }
+
+  async function handleDelete() {
+    if (none) return
+    if (!confirmDelete) {
+      setConfirmDelete(true)
+      return
+    }
+    await batchTrash(selectedIds)
+    setConfirmDelete(false)
+    onDone()
+  }
+
+  return (
+    <div className="batch-bar">
+      <div className="batch-row">
+        <span className="batch-count">已选 {selectedIds.length} 张</span>
+        <button
+          className="batch-btn"
+          type="button"
+          onClick={onSelectAll}
+          disabled={filteredIds.length === 0}
+        >
+          {allSelected ? '取消全选' : '全选当前'}
+        </button>
+        <button className="batch-btn ghost" type="button" onClick={onDone}>
+          完成
+        </button>
+      </div>
+
+      <div className="batch-row">
+        <input
+          className="batch-input"
+          value={tag}
+          onChange={(event) => setTag(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') {
+              event.preventDefault()
+              void addTag()
+            }
+          }}
+          placeholder="给这批加标签"
+          disabled={none}
+        />
+        <button
+          className="batch-btn"
+          type="button"
+          onClick={() => void addTag()}
+          disabled={none || !tag.trim()}
+        >
+          加标签
+        </button>
+        <button
+          className="batch-btn"
+          type="button"
+          onClick={() => void toggleFavorite()}
+          disabled={none}
+        >
+          {allFavorite ? '取消收藏' : '收藏'}
+        </button>
+        <select
+          className="batch-select"
+          value={collectionId}
+          onChange={(event) => setCollectionId(event.target.value)}
+          disabled={none || collections.length === 0}
+        >
+          <option value="">{collections.length > 0 ? '选择合集' : '还没有合集'}</option>
+          {collections.map((collection) => (
+            <option key={collection.id} value={collection.id}>
+              {collection.name}
+            </option>
+          ))}
+        </select>
+        <button
+          className="batch-btn"
+          type="button"
+          onClick={() => void addToCollection()}
+          disabled={none || !collectionId}
+        >
+          加入
+        </button>
+        <button
+          className={`batch-btn danger ${confirmDelete ? 'confirming' : ''}`}
+          type="button"
+          onClick={() => void handleDelete()}
+          disabled={none}
+        >
+          {confirmDelete ? '确认删除' : '删除'}
+        </button>
+      </div>
+    </div>
+  )
+}

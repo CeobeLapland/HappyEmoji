@@ -1,0 +1,26 @@
+appId: com.happyemoji.app
+productName: HappyEmoji
+artifactName: HappyEmoji-Setup-${version}.${ext}
+
+directories:
+  output: release
+
+files:
+  - out/**/*
+  - package.json
+
+asar: true
+
+win:
+  icon: build/icon.png
+  target:
+    - target: nsis
+      arch:
+        - x64
+
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: HappyEmoji
