@@ -4,23 +4,55 @@ import { GRID_GAP } from '../lib/grid'
 import type { Asset } from '../lib/types'
 
 const OVERSCAN_ROWS = 2
+const THUMB_CACHE_LIMIT = 240
+
+const thumbCache = new Map<string, string>()
+
+function touchThumb(id: string): string | undefined {
+  const url = thumbCache.get(id)
+  if (!url) return undefined
+  thumbCache.delete(id)
+  thumbCache.set(id, url)
+  return url
+}
+
+function rememberThumb(id: string, url: string): void {
+  thumbCache.set(id, url)
+  while (thumbCache.size > THUMB_CACHE_LIMIT) {
+    const oldestKey = thumbCache.keys().next().value
+    if (oldestKey === undefined) break
+    const stale = thumbCache.get(oldestKey)
+    thumbCache.delete(oldestKey)
+    if (stale) URL.revokeObjectURL(stale)
+  }
+}
 
 function Thumb({ id }: { id: string }) {
-  const [url, setUrl] = useState<string | null>(null)
+  const [url, setUrl] = useState<string | null>(() => touchThumb(id) ?? null)
 
   useEffect(() => {
+    const cached = touchThumb(id)
+    if (cached) {
+      setUrl(cached)
+      return
+    }
+
     let disposed = false
-    let objectUrl: string | null = null
 
     void getThumb(id).then((blob) => {
       if (disposed || !blob) return
-      objectUrl = URL.createObjectURL(blob)
+      const existing = touchThumb(id)
+      if (existing) {
+        setUrl(existing)
+        return
+      }
+      const objectUrl = URL.createObjectURL(blob)
+      rememberThumb(id, objectUrl)
       setUrl(objectUrl)
     })
 
     return () => {
       disposed = true
-      if (objectUrl) URL.revokeObjectURL(objectUrl)
     }
   }, [id])
 

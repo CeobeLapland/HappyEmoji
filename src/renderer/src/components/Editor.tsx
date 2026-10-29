@@ -4,9 +4,11 @@ import {
   ArrowDown,
   ArrowRight,
   ArrowUp,
+  ArrowUpRight,
   Brush,
   Circle,
   Copy,
+  Eraser,
   Eye,
   EyeOff,
   FlipHorizontal2,
@@ -14,12 +16,15 @@ import {
   HelpCircle,
   Lock,
   MessageCircle,
+  Minus,
+  Pipette,
   Plus,
   Redo2,
   RotateCcw,
   RotateCw,
   Save,
   Share2,
+  Square,
   Trash2,
   Type,
   Undo2,
@@ -49,6 +54,9 @@ import {
   squareCrop,
   STICKER_KINDS,
   STICKER_LABELS,
+  type BrushLayer,
+  type BrushStroke,
+  type BrushTool,
   type CropHandleName,
   type ExportPreset,
   type Layer,
@@ -67,7 +75,7 @@ type EditorProps = {
 }
 
 type AspectMode = 'free' | 'original' | 'square' | '4:3' | '16:9'
-type Tab = 'view' | 'crop' | 'text' | 'sticker' | 'mosaic' | 'layers' | 'export'
+type Tab = 'view' | 'crop' | 'text' | 'sticker' | 'brush' | 'mosaic' | 'layers' | 'export'
 
 const ASPECT_OPTIONS: { label: string; mode: AspectMode }[] = [
   { label: '自由', mode: 'free' },
@@ -95,6 +103,28 @@ const STICKER_ICONS = {
   bubble: MessageCircle
 }
 
+const BRUSH_TOOLS = [
+  { tool: 'free', label: '画笔', icon: Brush },
+  { tool: 'line', label: '直线', icon: Minus },
+  { tool: 'rect', label: '矩形', icon: Square },
+  { tool: 'ellipse', label: '椭圆', icon: Circle },
+  { tool: 'arrow', label: '箭头', icon: ArrowUpRight },
+  { tool: 'erase', label: '橡皮', icon: Eraser }
+] as { tool: BrushTool; label: string; icon: typeof Brush }[]
+
+const BRUSH_SWATCHES = [
+  '#ffffff',
+  '#111111',
+  '#ff5a3c',
+  '#ff9f1c',
+  '#ffd400',
+  '#2ec27e',
+  '#2f8cff',
+  '#8b5cf6',
+  '#ff7ab6',
+  '#8a8a8a'
+]
+
 type EditorSnapshot = {
   title: string
   rotation: number
@@ -110,6 +140,7 @@ type EditorSnapshot = {
 
 function layerLabel(layer: Layer): string {
   if (layer.kind === 'text') return layer.text.trim() || '空文字'
+  if (layer.kind === 'brush') return `画笔 · ${layer.strokes.length} 笔`
   return STICKER_LABELS[layer.sticker]
 }
 
@@ -140,6 +171,11 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
   const [mosaic, setMosaic] = useState<MosaicState>({ strokes: [], blockSize: 0.025 })
   const [mosaicActive, setMosaicActive] = useState(false)
   const [brushSize, setBrushSize] = useState(0.06)
+  const [brushTool, setBrushTool] = useState<BrushTool>('free')
+  const [paintColor, setPaintColor] = useState('#ff5a3c')
+  const [paintSize, setPaintSize] = useState(0.05)
+  const [paintOpacity, setPaintOpacity] = useState(1)
+  const [eyedropper, setEyedropper] = useState(false)
   const [preset, setPreset] = useState<ExportPreset>('original')
   const [saving, setSaving] = useState(false)
   const [sending, setSending] = useState<'copy' | 'save' | 'share' | null>(null)
@@ -169,6 +205,7 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
   } | null>(null)
   const mosaicDragRef = useRef(false)
   const mosaicLastRef = useRef<{ x: number; y: number } | null>(null)
+  const brushDragRef = useRef<{ layerId: string; strokeIndex: number } | null>(null)
 
   useEffect(() => {
     function isEditable(target: EventTarget | null): boolean {
@@ -271,6 +308,14 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
   const selectedText = selectedLayer?.kind === 'text' ? selectedLayer : null
   const selectedSticker = selectedLayer?.kind === 'sticker' ? selectedLayer : null
   const textLayers = layers.filter((layer) => layer.kind === 'text')
+  const activeBrushLayer = useMemo((): BrushLayer | null => {
+    if (selectedLayer?.kind === 'brush') return selectedLayer
+    for (let index = layers.length - 1; index >= 0; index -= 1) {
+      const layer = layers[index]
+      if (layer.kind === 'brush') return layer
+    }
+    return null
+  }, [layers, selectedLayer])
   const canUndo = historyRef.current.past.length > 0
   const canRedo = historyRef.current.future.length > 0
 
@@ -381,6 +426,10 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
       setCropBackup({ crop, aspectMode })
     }
     if (next !== 'mosaic') setMosaicActive(false)
+    if (next === 'brush' && selectedLayer && selectedLayer.kind !== 'brush') {
+      setSelectedLayerId(null)
+    }
+    if (next !== 'brush') setEyedropper(false)
     setTab(next)
   }
 
@@ -641,6 +690,34 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
     setMosaic((prev) => ({ ...prev, blockSize: value }))
   }
 
+  function clearBrush(): void {
+    if (!activeBrushLayer || activeBrushLayer.strokes.length === 0) return
+    pushHistory()
+    setLayers((prev) =>
+      prev.map((layer) =>
+        layer.id === activeBrushLayer.id && layer.kind === 'brush'
+          ? { ...layer, strokes: [] }
+          : layer
+      )
+    )
+  }
+
+  function addBrushLayer(): void {
+    pushHistory()
+    const layer: BrushLayer = {
+      id: crypto.randomUUID(),
+      kind: 'brush',
+      strokes: [],
+      x: 0.5,
+      y: 0.5,
+      rotation: 0,
+      visible: true,
+      locked: false
+    }
+    setLayers((prev) => [...prev, layer])
+    setSelectedLayerId(layer.id)
+  }
+
   function pointFromEvent(event: PointerEvent<HTMLCanvasElement>) {
     const canvas = event.currentTarget
     const rect = canvas.getBoundingClientRect()
@@ -673,8 +750,110 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
     setMosaic((prev) => ({ ...prev, strokes: [...prev.strokes, source] }))
   }
 
+  function canvasToWorkPoint(
+    point: { x: number; y: number },
+    canvas: HTMLCanvasElement
+  ): { x: number; y: number } | null {
+    if (!work) return null
+    return {
+      x: (crop.x + (point.x / canvas.width) * crop.w) / work.width,
+      y: (crop.y + (point.y / canvas.height) * crop.h) / work.height
+    }
+  }
+
+  function pickColorAt(
+    point: { x: number; y: number },
+    canvas: HTMLCanvasElement
+  ): string | null {
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return null
+
+    const x = Math.floor(clamp(point.x, 0, canvas.width - 1))
+    const y = Math.floor(clamp(point.y, 0, canvas.height - 1))
+    const data = ctx.getImageData(x, y, 1, 1).data
+    if (data[3] === 0) return null
+
+    return `#${[data[0], data[1], data[2]]
+      .map((value) => value.toString(16).padStart(2, '0'))
+      .join('')}`
+  }
+
+  function startBrushStroke(
+    point: { x: number; y: number },
+    canvas: HTMLCanvasElement,
+    pointerId: number
+  ): void {
+    if (!work) return
+
+    const workPoint = canvasToWorkPoint(point, canvas)
+    if (!workPoint) return
+
+    const target = activeBrushLayer
+    if (target?.locked) {
+      notify('画笔图层已锁定，去「图层」页解锁')
+      return
+    }
+
+    pushHistory()
+    const { x, y } = mosaicWorkToSource({ ...workPoint, r: 0 }, rotation, flipH, flipV)
+    const stroke: BrushStroke = {
+      tool: brushTool,
+      color: paintColor,
+      size: paintSize,
+      opacity: paintOpacity,
+      points: [{ x, y }, { x, y }]
+    }
+
+    if (target) {
+      brushDragRef.current = { layerId: target.id, strokeIndex: target.strokes.length }
+      setLayers((prev) =>
+        prev.map((layer) =>
+          layer.id === target.id && layer.kind === 'brush'
+            ? { ...layer, strokes: [...layer.strokes, stroke] }
+            : layer
+        )
+      )
+    } else {
+      const layer: BrushLayer = {
+        id: crypto.randomUUID(),
+        kind: 'brush',
+        strokes: [stroke],
+        x: 0.5,
+        y: 0.5,
+        rotation: 0,
+        visible: true,
+        locked: false
+      }
+      brushDragRef.current = { layerId: layer.id, strokeIndex: 0 }
+      setLayers((prev) => [...prev, layer])
+      setSelectedLayerId(layer.id)
+    }
+
+    canvas.setPointerCapture(pointerId)
+  }
+
   function handlePointerDown(event: PointerEvent<HTMLCanvasElement>) {
     const canvas = event.currentTarget
+
+    if (tab === 'brush') {
+      if (!work || event.button !== 0) return
+      const point = pointFromEvent(event)
+
+      if (event.altKey || eyedropper) {
+        const picked = pickColorAt(point, canvas)
+        if (!picked) {
+          notify('这里没有颜色，换个位置试试')
+          return
+        }
+        setPaintColor(picked)
+        setEyedropper(false)
+        notify(`已取色 ${picked.toUpperCase()}`)
+        return
+      }
+
+      startBrushStroke(point, canvas, event.pointerId)
+      return
+    }
 
     if (tab === 'crop') {
       if (!work) return
@@ -758,6 +937,45 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
   function handlePointerMove(event: PointerEvent<HTMLCanvasElement>) {
     const canvas = event.currentTarget
 
+    if (tab === 'brush' && brushDragRef.current !== null && work) {
+      const drag = brushDragRef.current
+      const layer = layers.find((item) => item.id === drag.layerId)
+      if (!layer || layer.kind !== 'brush') return
+
+      const stroke = layer.strokes[drag.strokeIndex]
+      if (!stroke) return
+
+      const workPoint = canvasToWorkPoint(pointFromEvent(event), canvas)
+      if (!workPoint) return
+      const { x, y } = mosaicWorkToSource({ ...workPoint, r: 0 }, rotation, flipH, flipV)
+
+      if (stroke.tool === 'free' || stroke.tool === 'erase') {
+        const last = stroke.points[stroke.points.length - 1]
+        const distance = Math.hypot((x - last.x) * work.width, (y - last.y) * work.height)
+        if (distance < stroke.size * Math.min(work.width, work.height) * 0.15) return
+      }
+
+      setLayers((prev) =>
+        prev.map((item) => {
+          if (item.id !== drag.layerId || item.kind !== 'brush') return item
+          return {
+            ...item,
+            strokes: item.strokes.map((entry, index) => {
+              if (index !== drag.strokeIndex) return entry
+              return {
+                ...entry,
+                points:
+                  entry.tool === 'free' || entry.tool === 'erase'
+                    ? [...entry.points, { x, y }]
+                    : [entry.points[0], { x, y }]
+              }
+            })
+          }
+        })
+      )
+      return
+    }
+
     if (mosaicDragRef.current && tab === 'mosaic') {
       paintMosaicPoint(pointFromEvent(event), canvas)
       return
@@ -799,6 +1017,7 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
     cropDragRef.current = null
     mosaicDragRef.current = false
     mosaicLastRef.current = null
+    brushDragRef.current = null
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId)
     }
@@ -946,7 +1165,7 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
               <canvas
                 ref={canvasRef}
                 className={`editor-canvas ${tab === 'crop' ? 'cropping' : ''} ${
-                  tab === 'mosaic' && mosaicActive ? 'painting' : ''
+                  tab === 'brush' || (tab === 'mosaic' && mosaicActive) ? 'painting' : ''
                 }`}
                 onPointerDown={handlePointerDown}
                 onPointerMove={handlePointerMove}
@@ -966,6 +1185,7 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
                 { key: 'crop', label: '裁剪' },
                 { key: 'text', label: '文字' },
                 { key: 'sticker', label: '贴纸' },
+                { key: 'brush', label: '画笔' },
                 { key: 'mosaic', label: '马赛克' },
                 { key: 'layers', label: '图层' },
                 { key: 'export', label: '导出' }
@@ -1403,6 +1623,117 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
             </>
           )}
 
+          {tab === 'brush' && (
+            <section className="editor-section">
+              <h5>画笔</h5>
+              <div className="brush-tool-grid">
+                {BRUSH_TOOLS.map(({ tool, label, icon: Icon }) => (
+                  <button
+                    key={tool}
+                    className={`brush-tool ${!eyedropper && brushTool === tool ? 'active' : ''}`}
+                    type="button"
+                    onClick={() => {
+                      setEyedropper(false)
+                      setBrushTool(tool)
+                    }}
+                  >
+                    <Icon size={15} />
+                    <span>{label}</span>
+                  </button>
+                ))}
+              </div>
+
+              <button className="editor-add" type="button" onClick={addBrushLayer}>
+                <Plus size={14} />
+                新建画笔图层
+              </button>
+              <p className="editor-note">
+                {activeBrushLayer
+                  ? `当前画在「${layerLabel(activeBrushLayer)}」${
+                      activeBrushLayer.locked ? '，这层已锁定' : ''
+                    }。`
+                  : '落笔会自动新建一个画笔图层。'}
+              </p>
+
+              <div className="editor-colors">
+                <label>
+                  颜色
+                  <input
+                    type="color"
+                    value={paintColor}
+                    onChange={(event) => setPaintColor(event.target.value)}
+                  />
+                </label>
+              </div>
+              <div className="brush-swatches">
+                {BRUSH_SWATCHES.map((color) => (
+                  <button
+                    key={color}
+                    className={paintColor.toLowerCase() === color ? 'active' : ''}
+                    type="button"
+                    style={{ background: color }}
+                    title={color}
+                    aria-label={`使用颜色 ${color}`}
+                    onClick={() => {
+                      setEyedropper(false)
+                      setPaintColor(color)
+                    }}
+                  />
+                ))}
+              </div>
+
+              <button
+                className={`editor-add ${eyedropper ? 'active' : ''}`}
+                type="button"
+                onClick={() => setEyedropper((value) => !value)}
+              >
+                <Pipette size={14} />
+                {eyedropper ? '点画布取色' : '从画面取色'}
+              </button>
+
+              <label className="editor-slider">
+                <span>
+                  粗细 <b>{Math.round(paintSize * 100)}%</b>
+                </span>
+                <input
+                  type="range"
+                  min={0.005}
+                  max={0.16}
+                  step={0.005}
+                  value={paintSize}
+                  onChange={(event) => setPaintSize(Number(event.target.value))}
+                />
+              </label>
+              <label className="editor-slider">
+                <span>
+                  不透明度 <b>{Math.round(paintOpacity * 100)}%</b>
+                </span>
+                <input
+                  type="range"
+                  min={0.1}
+                  max={1}
+                  step={0.05}
+                  value={paintOpacity}
+                  onChange={(event) => setPaintOpacity(Number(event.target.value))}
+                />
+              </label>
+              <div className="editor-tools">
+                <button
+                  className="editor-tool"
+                  type="button"
+                  onClick={clearBrush}
+                  disabled={(activeBrushLayer?.strokes.length ?? 0) === 0}
+                >
+                  清空本层画笔
+                </button>
+              </div>
+              <p className="editor-note">
+                画笔图层和文字、贴纸一样在「图层」页管理，可调顺序和显隐；
+                橡皮只擦画笔图层，不会擦掉原图。按住 Alt 在画布上也能取色。
+              </p>
+            </section>
+          )}
+
           {tab === 'mosaic' && (
             <section className="editor-section">
               <h5>局部马赛克</h5>
@@ -1467,7 +1798,11 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
                   {[...layers].reverse().map((layer) => {
                     const index = layers.findIndex((item) => item.id === layer.id)
                     const Icon =
-                      layer.kind === 'text' ? Type : STICKER_ICONS[layer.sticker]
+                      layer.kind === 'text'
+                        ? Type
+                        : layer.kind === 'brush'
+                          ? Brush
+                          : STICKER_ICONS[layer.sticker]
                     return (
                       <div
                         className={`layer-row ${selectedLayerId === layer.id ? 'active' : ''}`}
@@ -1619,7 +1954,7 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
         >
           <div className="editor-confirm">
             <h4>放弃这次编辑？</h4>
-            <p>关闭后，文字、贴纸和马赛克的修改都会丢失。</p>
+            <p>关闭后，文字、贴纸、画笔和马赛克的修改都会丢失。</p>
             <div className="editor-confirm-actions">
               <button
                 className="editor-tool"

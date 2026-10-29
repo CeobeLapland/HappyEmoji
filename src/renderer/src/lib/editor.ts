@@ -40,8 +40,6 @@ export type StickerLayer = LayerBase & {
   strokeWidth: number
 }
 
-export type Layer = TextLayer | StickerLayer
-
 export type MosaicStroke = {
   x: number
   y: number
@@ -52,6 +50,32 @@ export type MosaicState = {
   strokes: MosaicStroke[]
   blockSize: number
 }
+
+export type BrushTool = 'free' | 'line' | 'rect' | 'ellipse' | 'arrow' | 'erase'
+
+export type BrushPoint = {
+  x: number
+  y: number
+}
+
+export type BrushStroke = {
+  tool: BrushTool
+  color: string
+  size: number
+  opacity: number
+  points: BrushPoint[]
+}
+
+export type BrushState = {
+  strokes: BrushStroke[]
+}
+
+export type BrushLayer = LayerBase & {
+  kind: 'brush'
+  strokes: BrushStroke[]
+}
+
+export type Layer = TextLayer | StickerLayer | BrushLayer
 
 export type Rect = {
   x: number
@@ -478,6 +502,8 @@ function drawLayerSelection(
   width: number,
   height: number
 ): void {
+  if (layer.kind === 'brush') return
+
   const pad = Math.max(4, height * 0.008)
 
   ctx.save()
@@ -503,22 +529,46 @@ function drawLayerSelection(
   ctx.restore()
 }
 
+export type LayerView = {
+  crop: Rect
+  workWidth: number
+  workHeight: number
+  rotation: number
+  flipH: boolean
+  flipV: boolean
+}
+
 export function drawLayers(
   ctx: CanvasRenderingContext2D,
   layers: Layer[],
   width: number,
   height: number,
-  selectedId: string | null
+  selectedId: string | null,
+  view: LayerView
 ): void {
   for (const layer of layers) {
     if (!layer.visible) continue
-    if (layer.kind === 'text') drawTextLayer(ctx, layer, width, height)
-    else drawStickerLayer(ctx, layer, width, height)
+    if (layer.kind === 'text') {
+      drawTextLayer(ctx, layer, width, height)
+    } else if (layer.kind === 'sticker') {
+      drawStickerLayer(ctx, layer, width, height)
+    } else {
+      drawBrush(
+        ctx.canvas,
+        { strokes: layer.strokes },
+        view.crop,
+        view.workWidth,
+        view.workHeight,
+        view.rotation,
+        view.flipH,
+        view.flipV
+      )
+    }
   }
 
   if (!selectedId) return
   const selected = layers.find((layer) => layer.id === selectedId)
-  if (!selected || !selected.visible) return
+  if (!selected || !selected.visible || selected.kind === 'brush') return
 
   drawLayerSelection(ctx, selected, width, height)
 }
@@ -602,6 +652,143 @@ export function drawMosaic(
   ctx.restore()
 }
 
+function brushPointToTarget(
+  point: BrushPoint,
+  crop: Rect,
+  workWidth: number,
+  workHeight: number,
+  scaleX: number,
+  scaleY: number,
+  rotation: number,
+  flipH: boolean,
+  flipV: boolean
+): BrushPoint {
+  const mapped = mosaicSourceToWork({ ...point, r: 0 }, rotation, flipH, flipV)
+  return {
+    x: (mapped.x * workWidth - crop.x) * scaleX,
+    y: (mapped.y * workHeight - crop.y) * scaleY
+  }
+}
+
+export function drawBrush(
+  target: HTMLCanvasElement,
+  brush: BrushState,
+  crop: Rect,
+  workWidth: number,
+  workHeight: number,
+  rotation: number,
+  flipH: boolean,
+  flipV: boolean
+): void {
+  if (brush.strokes.length === 0) return
+
+  const layer = document.createElement('canvas')
+  layer.width = target.width
+  layer.height = target.height
+  const ctx = layer.getContext('2d')
+  if (!ctx) return
+
+  const scaleX = target.width / crop.w
+  const scaleY = target.height / crop.h
+  const lineScale = (scaleX + scaleY) / 2
+  const minWork = Math.min(workWidth, workHeight)
+
+  const mapPoint = (point: BrushPoint) =>
+    brushPointToTarget(
+      point,
+      crop,
+      workWidth,
+      workHeight,
+      scaleX,
+      scaleY,
+      rotation,
+      flipH,
+      flipV
+    )
+
+  ctx.lineCap = 'round'
+  ctx.lineJoin = 'round'
+
+  for (const stroke of brush.strokes) {
+    if (stroke.points.length === 0) continue
+
+    ctx.globalAlpha = clamp(stroke.opacity, 0, 1)
+    ctx.globalCompositeOperation = stroke.tool === 'erase' ? 'destination-out' : 'source-over'
+    ctx.strokeStyle = stroke.color
+    ctx.fillStyle = stroke.color
+    ctx.lineWidth = Math.max(1, stroke.size * minWork * lineScale)
+
+    const points = stroke.points.map(mapPoint)
+    const first = points[0]
+    const last = points[points.length - 1]
+
+    if (stroke.tool === 'free' || stroke.tool === 'erase') {
+      ctx.beginPath()
+      ctx.moveTo(first.x, first.y)
+      if (points.length === 1) {
+        ctx.lineTo(first.x + 0.01, first.y)
+      } else {
+        for (let index = 1; index < points.length; index += 1) {
+          ctx.lineTo(points[index].x, points[index].y)
+        }
+      }
+      ctx.stroke()
+    } else if (stroke.tool === 'line' || stroke.tool === 'arrow') {
+      ctx.beginPath()
+      ctx.moveTo(first.x, first.y)
+      ctx.lineTo(last.x, last.y)
+      ctx.stroke()
+
+      if (stroke.tool === 'arrow') {
+        const length = Math.hypot(last.x - first.x, last.y - first.y)
+        if (length > 1) {
+          const angle = Math.atan2(last.y - first.y, last.x - first.x)
+          const head = Math.min(ctx.lineWidth * 4, length * 0.45)
+          const spread = Math.PI / 7
+          ctx.beginPath()
+          ctx.moveTo(last.x, last.y)
+          ctx.lineTo(
+            last.x - head * Math.cos(angle - spread),
+            last.y - head * Math.sin(angle - spread)
+          )
+          ctx.moveTo(last.x, last.y)
+          ctx.lineTo(
+            last.x - head * Math.cos(angle + spread),
+            last.y - head * Math.sin(angle + spread)
+          )
+          ctx.stroke()
+        }
+      }
+    } else if (stroke.tool === 'rect') {
+      ctx.strokeRect(
+        Math.min(first.x, last.x),
+        Math.min(first.y, last.y),
+        Math.abs(last.x - first.x),
+        Math.abs(last.y - first.y)
+      )
+    } else if (stroke.tool === 'ellipse') {
+      ctx.beginPath()
+      ctx.ellipse(
+        (first.x + last.x) / 2,
+        (first.y + last.y) / 2,
+        Math.abs(last.x - first.x) / 2,
+        Math.abs(last.y - first.y) / 2,
+        0,
+        0,
+        Math.PI * 2
+      )
+      ctx.stroke()
+    }
+  }
+
+  ctx.globalAlpha = 1
+  ctx.globalCompositeOperation = 'source-over'
+
+  const targetCtx = target.getContext('2d')
+  if (!targetCtx) return
+  targetCtx.drawImage(layer, 0, 0)
+}
+
 export function hitTestLayer(
   ctx: CanvasRenderingContext2D,
   layers: Layer[],
@@ -614,7 +801,7 @@ export function hitTestLayer(
 
   for (let index = layers.length - 1; index >= 0; index -= 1) {
     const layer = layers[index]
-    if (!layer.visible) continue
+    if (!layer.visible || layer.kind === 'brush') continue
 
     const dx = x - layer.x * width
     const dy = y - layer.y * height
@@ -670,7 +857,14 @@ export function drawEditor(
   ctx.imageSmoothingQuality = 'high'
   ctx.drawImage(work, crop.x, crop.y, crop.w, crop.h, 0, 0, width, height)
   drawMosaic(canvas, work, crop, state.mosaic, state.rotation, state.flipH, state.flipV)
-  drawLayers(ctx, state.layers, width, height, state.selectedLayerId)
+  drawLayers(ctx, state.layers, width, height, state.selectedLayerId, {
+    crop,
+    workWidth: work.width,
+    workHeight: work.height,
+    rotation: state.rotation,
+    flipH: state.flipH,
+    flipV: state.flipV
+  })
 
   return { crop, width, height }
 }
@@ -782,7 +976,14 @@ export async function renderExport(
   ctx.imageSmoothingQuality = 'high'
   ctx.drawImage(work, crop.x, crop.y, crop.w, crop.h, 0, 0, base.width, base.height)
   drawMosaic(base, work, crop, state.mosaic, state.rotation, state.flipH, state.flipV)
-  drawLayers(ctx, state.layers, base.width, base.height, null)
+  drawLayers(ctx, state.layers, base.width, base.height, null, {
+    crop,
+    workWidth: work.width,
+    workHeight: work.height,
+    rotation: state.rotation,
+    flipH: state.flipH,
+    flipV: state.flipV
+  })
 
   const out = preset === 'wechat' ? resizeSquare(base, 240) : base
   const png = await canvasToBlob(out, 'image/png')

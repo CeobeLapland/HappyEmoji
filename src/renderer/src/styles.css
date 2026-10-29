@@ -1388,7 +1388,8 @@ button {
   gap: 6px;
 }
 
-.sticker-btn {
+.sticker-btn,
+.brush-tool {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1403,9 +1404,47 @@ button {
   cursor: pointer;
 }
 
-.sticker-btn:hover {
+.sticker-btn:hover,
+.brush-tool:hover {
   border-color: var(--accent);
   color: var(--accent);
+}
+
+.brush-tool.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.brush-tool-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.brush-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0 10px;
+}
+
+.brush-swatches button {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.brush-swatches button:hover {
+  border-color: var(--accent);
+}
+
+.brush-swatches button.active {
+  box-shadow: 0 0 0 2px var(--accent);
 }
 
 .layer-list {
