@@ -5,6 +5,7 @@ type Props = {
   selectedIds: string[]
   filteredIds: string[]
   allFavorite: boolean
+  inTrash?: boolean
   onSelectAll: () => void
   onDone: () => void
 }
@@ -13,6 +14,7 @@ export default function BatchBar({
   selectedIds,
   filteredIds,
   allFavorite,
+  inTrash = false,
   onSelectAll,
   onDone
 }: Props) {
@@ -20,6 +22,8 @@ export default function BatchBar({
   const batchAddTag = useLibrary((state) => state.batchAddTag)
   const batchSetFavorite = useLibrary((state) => state.batchSetFavorite)
   const batchTrash = useLibrary((state) => state.batchTrash)
+  const restoreAssets = useLibrary((state) => state.restoreAssets)
+  const deleteAssets = useLibrary((state) => state.deleteAssets)
   const addAssetsToCollection = useLibrary((state) => state.addAssetsToCollection)
 
   const [tag, setTag] = useState('')
@@ -64,6 +68,23 @@ export default function BatchBar({
     onDone()
   }
 
+  async function handleRestore() {
+    if (none) return
+    await restoreAssets(selectedIds)
+    onDone()
+  }
+
+  async function handlePurge() {
+    if (none) return
+    if (!confirmDelete) {
+      setConfirmDelete(true)
+      return
+    }
+    await deleteAssets(selectedIds)
+    setConfirmDelete(false)
+    onDone()
+  }
+
   return (
     <div className="batch-bar">
       <div className="batch-row">
@@ -82,64 +103,90 @@ export default function BatchBar({
       </div>
 
       <div className="batch-row">
-        <input
-          className="batch-input"
-          value={tag}
-          onChange={(event) => setTag(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter') {
-              event.preventDefault()
-              void addTag()
-            }
-          }}
-          placeholder="给这批加标签"
-          disabled={none}
-        />
-        <button
-          className="batch-btn"
-          type="button"
-          onClick={() => void addTag()}
-          disabled={none || !tag.trim()}
-        >
-          加标签
-        </button>
-        <button
-          className="batch-btn"
-          type="button"
-          onClick={() => void toggleFavorite()}
-          disabled={none}
-        >
-          {allFavorite ? '取消收藏' : '收藏'}
-        </button>
-        <select
-          className="batch-select"
-          value={collectionId}
-          onChange={(event) => setCollectionId(event.target.value)}
-          disabled={none || collections.length === 0}
-        >
-          <option value="">{collections.length > 0 ? '选择合集' : '还没有合集'}</option>
-          {collections.map((collection) => (
-            <option key={collection.id} value={collection.id}>
-              {collection.name}
-            </option>
-          ))}
-        </select>
-        <button
-          className="batch-btn"
-          type="button"
-          onClick={() => void addToCollection()}
-          disabled={none || !collectionId}
-        >
-          加入
-        </button>
-        <button
-          className={`batch-btn danger ${confirmDelete ? 'confirming' : ''}`}
-          type="button"
-          onClick={() => void handleDelete()}
-          disabled={none}
-        >
-          {confirmDelete ? '确认删除' : '删除'}
-        </button>
+        {inTrash ? (
+          <>
+            <button
+              className="batch-btn solid"
+              type="button"
+              onClick={() => void handleRestore()}
+              disabled={none}
+            >
+              恢复所选
+            </button>
+            <button
+              className={`batch-btn danger ${confirmDelete ? 'confirming' : ''}`}
+              type="button"
+              onClick={() => void handlePurge()}
+              disabled={none}
+            >
+              {confirmDelete ? '确认永久删除' : '永久删除'}
+            </button>
+            <span className="batch-hint">永久删除无法恢复，请确认后再点一次。</span>
+          </>
+        ) : (
+          <>
+            <input
+              className="batch-input"
+              value={tag}
+              onChange={(event) => setTag(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  void addTag()
+                }
+              }}
+              placeholder="给这批加标签"
+              disabled={none}
+            />
+            <button
+              className="batch-btn"
+              type="button"
+              onClick={() => void addTag()}
+              disabled={none || !tag.trim()}
+            >
+              加标签
+            </button>
+            <button
+              className="batch-btn"
+              type="button"
+              onClick={() => void toggleFavorite()}
+              disabled={none}
+            >
+              {allFavorite ? '取消收藏' : '收藏'}
+            </button>
+            <select
+              className="batch-select"
+              value={collectionId}
+              onChange={(event) => setCollectionId(event.target.value)}
+              disabled={none || collections.length === 0}
+            >
+              <option value="">
+                {collections.length > 0 ? '选择合集' : '还没有合集'}
+              </option>
+              {collections.map((collection) => (
+                <option key={collection.id} value={collection.id}>
+                  {collection.name}
+                </option>
+              ))}
+            </select>
+            <button
+              className="batch-btn"
+              type="button"
+              onClick={() => void addToCollection()}
+              disabled={none || !collectionId}
+            >
+              加入
+            </button>
+            <button
+              className={`batch-btn danger ${confirmDelete ? 'confirming' : ''}`}
+              type="button"
+              onClick={() => void handleDelete()}
+              disabled={none}
+            >
+              {confirmDelete ? '确认删除' : '删除'}
+            </button>
+          </>
+        )}
       </div>
     </div>
   )

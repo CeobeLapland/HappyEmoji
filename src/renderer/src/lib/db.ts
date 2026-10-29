@@ -1,10 +1,17 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb'
+import type { EditorDraftState } from './editor'
 import type { Asset, Collection } from './types'
 
 type AssetBlobs = {
   id: string
   original: Blob
   thumb: Blob
+}
+
+export type EditorDraft = {
+  assetId: string
+  updatedAt: number
+  state: EditorDraftState
 }
 
 interface HappyDB extends DBSchema {
@@ -28,13 +35,17 @@ interface HappyDB extends DBSchema {
       'by-created': number
     }
   }
+  drafts: {
+    key: string
+    value: EditorDraft
+  }
 }
 
 let dbPromise: Promise<IDBPDatabase<HappyDB>> | undefined
 
 export function getDb(): Promise<IDBPDatabase<HappyDB>> {
   if (!dbPromise) {
-    dbPromise = openDB<HappyDB>('happyemoji', 2, {
+    dbPromise = openDB<HappyDB>('happyemoji', 3, {
       upgrade(db, oldVersion) {
         if (oldVersion < 1) {
           const assets = db.createObjectStore('assets', { keyPath: 'id' })
@@ -46,6 +57,9 @@ export function getDb(): Promise<IDBPDatabase<HappyDB>> {
         if (oldVersion < 2) {
           const collections = db.createObjectStore('collections', { keyPath: 'id' })
           collections.createIndex('by-created', 'createdAt')
+        }
+        if (oldVersion < 3) {
+          db.createObjectStore('drafts', { keyPath: 'assetId' })
         }
       }
     })
@@ -155,6 +169,21 @@ export async function setAssetsCollection(
         : current.filter((item) => item !== collectionId)
     }
   })
+}
+
+export async function getDraft(assetId: string): Promise<EditorDraft | undefined> {
+  const db = await getDb()
+  return db.get('drafts', assetId)
+}
+
+export async function saveDraft(assetId: string, state: EditorDraftState): Promise<void> {
+  const db = await getDb()
+  await db.put('drafts', { assetId, updatedAt: Date.now(), state })
+}
+
+export async function deleteDraft(assetId: string): Promise<void> {
+  const db = await getDb()
+  await db.delete('drafts', assetId)
 }
 
 export async function deleteAssetsPermanently(ids: string[]): Promise<void> {

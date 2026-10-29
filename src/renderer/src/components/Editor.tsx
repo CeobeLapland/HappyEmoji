@@ -13,6 +13,7 @@ import {
   EyeOff,
   FlipHorizontal2,
   FlipVertical2,
+  Hand,
   HelpCircle,
   Lock,
   MessageCircle,
@@ -31,7 +32,13 @@ import {
   Unlock,
   X
 } from 'lucide-react'
-import { getOriginal } from '../lib/db'
+import {
+  deleteDraft,
+  getDraft,
+  getOriginal,
+  saveDraft,
+  type EditorDraft
+} from '../lib/db'
 import { useLibrary } from '../lib/library'
 import type { Asset } from '../lib/types'
 import {
@@ -45,8 +52,10 @@ import {
   aspectCrop,
   buildWorkingCanvas,
   cropHandles,
+  DEFAULT_FONT_FAMILY,
   drawCropEditor,
   drawEditor,
+  FONT_OPTIONS,
   hitTestLayer,
   mosaicWorkToSource,
   renderExport,
@@ -54,10 +63,12 @@ import {
   squareCrop,
   STICKER_KINDS,
   STICKER_LABELS,
+  type AspectMode,
   type BrushLayer,
   type BrushStroke,
   type BrushTool,
   type CropHandleName,
+  type EditorDraftState,
   type ExportPreset,
   type Layer,
   type MosaicState,
@@ -67,6 +78,13 @@ import {
   type TextAlign,
   type TextLayer
 } from '../lib/editor'
+import {
+  deleteTextTemplate,
+  readTextTemplates,
+  saveTextTemplate,
+  type TextTemplate,
+  type TextTemplateLayer
+} from '../lib/templates'
 
 type EditorProps = {
   asset: Asset
@@ -74,7 +92,6 @@ type EditorProps = {
   onSaved: (id: string) => void
 }
 
-type AspectMode = 'free' | 'original' | 'square' | '4:3' | '16:9'
 type Tab = 'view' | 'crop' | 'text' | 'sticker' | 'brush' | 'mosaic' | 'layers' | 'export'
 
 const ASPECT_OPTIONS: { label: string; mode: AspectMode }[] = [
@@ -125,16 +142,7 @@ const BRUSH_SWATCHES = [
   '#8a8a8a'
 ]
 
-type EditorSnapshot = {
-  title: string
-  rotation: number
-  flipH: boolean
-  flipV: boolean
-  crop: Rect
-  aspectMode: AspectMode
-  preset: ExportPreset
-  layers: Layer[]
-  mosaic: MosaicState
+type EditorSnapshot = EditorDraftState & {
   selectedLayerId: string | null
 }
 
@@ -182,6 +190,11 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
   const [tab, setTab] = useState<Tab>('view')
   const [touched, setTouched] = useState(false)
   const [confirmClose, setConfirmClose] = useState(false)
+  const [templates, setTemplates] = useState<TextTemplate[]>(readTextTemplates)
+  const [draftPrompt, setDraftPrompt] = useState<EditorDraft | null>(null)
+  const [zoom, setZoom] = useState(1)
+  const [pan, setPan] = useState({ x: 0, y: 0 })
+  const [panMode, setPanMode] = useState(false)
 
   const historyRef = useRef<{ past: EditorSnapshot[]; future: EditorSnapshot[] }>({
     past: [],
@@ -193,9 +206,13 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
   const undoRef = useRef<() => void>(() => {})
   const redoRef = useRef<() => void>(() => {})
   const requestCloseRef = useRef<() => void>(() => {})
-  const uiRef = useRef({ confirmClose: false })
+  const uiRef = useRef({ confirmClose: false, draftPrompt: false })
 
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const stageRef = useRef<HTMLDivElement>(null)
+  const panDragRef = useRef<{ startX: number; startY: number; panX: number; panY: number } | null>(
+    null
+  )
   const dragRef = useRef<{ id: string; offsetX: number; offsetY: number } | null>(null)
   const cropDragRef = useRef<{
     handle: CropHandleName
@@ -218,6 +235,7 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
 
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === 'Escape') {
+        if (uiRef.current.draftPrompt) return
         if (uiRef.current.confirmClose) {
           setConfirmClose(false)
           return
@@ -272,6 +290,35 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
     }
   }, [asset.id])
 
+  useEffect(() => {
+    let disposed = false
+    setDraftPrompt(null)
+
+    void getDraft(asset.id)
+      .then((draft) => {
+        if (!disposed && draft) setDraftPrompt(draft)
+      })
+      .catch(() => {})
+
+    return () => {
+      disposed = true
+    }
+  }, [asset.id])
+
+  useEffect(() => {
+    const stage = stageRef.current
+    if (!stage || tab !== 'view') return
+
+    function handleWheel(event: WheelEvent) {
+      if (!event.ctrlKey && !event.metaKey) return
+      event.preventDefault()
+      setZoom((value) => clamp(value * (event.deltaY < 0 ? 1.1 : 0.9), 0.5, 3))
+    }
+
+    stage.addEventListener('wheel', handleWheel, { passive: false })
+    return () => stage.removeEventListener('wheel', handleWheel)
+  }, [tab])
+
   const work = useMemo(
     () => (bitmap ? buildWorkingCanvas(bitmap, rotation, flipH, flipV) : null),
     [bitmap, rotation, flipH, flipV]
@@ -293,6 +340,28 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
     setCropWInput(String(Math.round(crop.w)))
     setCropHInput(String(Math.round(crop.h)))
   }, [crop.w, crop.h])
+
+  useEffect(() => {
+    if (!bitmap || draftPrompt || !touched) return
+    const timer = window.setTimeout(() => {
+      void saveDraft(asset.id, currentDraft()).catch(() => {})
+    }, 800)
+    return () => window.clearTimeout(timer)
+  }, [
+    asset.id,
+    bitmap,
+    draftPrompt,
+    touched,
+    title,
+    rotation,
+    flipH,
+    flipV,
+    crop,
+    aspectMode,
+    preset,
+    layers,
+    mosaic
+  ])
 
   const cropAspect = useMemo(() => {
     if (!work) return null
@@ -337,7 +406,7 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
     }
   }, [work, crop, layers, mosaic, selectedLayerId, rotation, flipH, flipV, tab])
 
-  function currentSnapshot(): EditorSnapshot {
+  function currentDraft(): EditorDraftState {
     return {
       title,
       rotation,
@@ -347,12 +416,15 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
       aspectMode,
       preset,
       layers: structuredClone(layers),
-      mosaic: structuredClone(mosaic),
-      selectedLayerId
+      mosaic: structuredClone(mosaic)
     }
   }
 
-  function applySnapshot(snapshot: EditorSnapshot): void {
+  function currentSnapshot(): EditorSnapshot {
+    return { ...currentDraft(), selectedLayerId }
+  }
+
+  function applySnapshot(snapshot: EditorSnapshot | EditorDraftState): void {
     const viewChanged =
       snapshot.rotation !== rotation || snapshot.flipH !== flipH || snapshot.flipV !== flipV
 
@@ -366,7 +438,7 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
     setPreset(snapshot.preset)
     setLayers(structuredClone(snapshot.layers))
     setMosaic(structuredClone(snapshot.mosaic))
-    setSelectedLayerId(snapshot.selectedLayerId)
+    setSelectedLayerId(snapshot.selectedLayerId ?? null)
     setCropBackup(null)
   }
 
@@ -420,17 +492,25 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
   redoRef.current = redo
   requestCloseRef.current = requestClose
   uiRef.current.confirmClose = confirmClose
+  uiRef.current.draftPrompt = draftPrompt !== null
 
   function selectTab(next: Tab): void {
     if (next === 'crop' && tab !== 'crop') {
       setCropBackup({ crop, aspectMode })
     }
     if (next !== 'mosaic') setMosaicActive(false)
+    if (next !== 'view') setPanMode(false)
     if (next === 'brush' && selectedLayer && selectedLayer.kind !== 'brush') {
       setSelectedLayerId(null)
     }
     if (next !== 'brush') setEyedropper(false)
     setTab(next)
+  }
+
+  function fitCanvas(): void {
+    setZoom(1)
+    setPan({ x: 0, y: 0 })
+    setPanMode(false)
   }
 
   function rotateBy(delta: number): void {
@@ -577,6 +657,10 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
       strokeColor: '#000000',
       strokeWidth: 0.01,
       align: 'center',
+      fontFamily: DEFAULT_FONT_FAMILY,
+      lineHeight: 1.25,
+      background: '',
+      wrapWidth: 0.86,
       rotation: 0,
       visible: true,
       locked: false
@@ -584,6 +668,60 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
     setLayers((prev) => [...prev, layer])
     setSelectedLayerId(layer.id)
     setTab('text')
+  }
+
+  function saveSelectedAsTemplate(): void {
+    if (!selectedText) return
+
+    const style: TextTemplateLayer = {
+      kind: 'text',
+      text: selectedText.text,
+      x: selectedText.x,
+      y: selectedText.y,
+      size: selectedText.size,
+      color: selectedText.color,
+      strokeColor: selectedText.strokeColor,
+      strokeWidth: selectedText.strokeWidth,
+      align: selectedText.align,
+      fontFamily: selectedText.fontFamily,
+      lineHeight: selectedText.lineHeight,
+      background: selectedText.background,
+      wrapWidth: selectedText.wrapWidth,
+      rotation: selectedText.rotation
+    }
+    const name = selectedText.text.trim().slice(0, 12) || `文字模板 ${templates.length + 1}`
+    setTemplates(saveTextTemplate(style, name))
+    notify(`已存为模板「${name}」`)
+  }
+
+  function applyTextTemplate(template: TextTemplate): void {
+    pushHistory()
+    const layer: TextLayer = {
+      ...template.layer,
+      id: crypto.randomUUID(),
+      visible: true,
+      locked: false
+    }
+    setLayers((prev) => [...prev, layer])
+    setSelectedLayerId(layer.id)
+    setTab('text')
+  }
+
+  function removeTextTemplate(template: TextTemplate): void {
+    setTemplates(deleteTextTemplate(template.id))
+  }
+
+  function restoreDraft(draft: EditorDraft): void {
+    applySnapshot(draft.state)
+    if (!work) skipWorkResetRef.current = true
+    setTouched(true)
+    setDraftPrompt(null)
+    notify('已恢复上次的编辑草稿')
+  }
+
+  function discardDraft(draft: EditorDraft): void {
+    void deleteDraft(draft.assetId).catch(() => {})
+    setDraftPrompt(null)
   }
 
   function addSticker(kind: StickerKind): void {
@@ -835,6 +973,17 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
   function handlePointerDown(event: PointerEvent<HTMLCanvasElement>) {
     const canvas = event.currentTarget
 
+    if (tab === 'view' && panMode) {
+      panDragRef.current = {
+        startX: event.clientX,
+        startY: event.clientY,
+        panX: pan.x,
+        panY: pan.y
+      }
+      canvas.setPointerCapture(event.pointerId)
+      return
+    }
+
     if (tab === 'brush') {
       if (!work || event.button !== 0) return
       const point = pointFromEvent(event)
@@ -937,6 +1086,15 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
   function handlePointerMove(event: PointerEvent<HTMLCanvasElement>) {
     const canvas = event.currentTarget
 
+    const panDrag = panDragRef.current
+    if (panDrag && tab === 'view') {
+      setPan({
+        x: panDrag.panX + (event.clientX - panDrag.startX),
+        y: panDrag.panY + (event.clientY - panDrag.startY)
+      })
+      return
+    }
+
     if (tab === 'brush' && brushDragRef.current !== null && work) {
       const drag = brushDragRef.current
       const layer = layers.find((item) => item.id === drag.layerId)
@@ -1018,6 +1176,7 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
     mosaicDragRef.current = false
     mosaicLastRef.current = null
     brushDragRef.current = null
+    panDragRef.current = null
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId)
     }
@@ -1053,6 +1212,7 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
     try {
       const result = await renderCurrent()
       const newId = await saveExport(result.blob, result.name)
+      await deleteDraft(asset.id).catch(() => {})
       onSaved(newId)
     } catch (error) {
       reportError(error, '导出失败，请重试')
@@ -1158,15 +1318,20 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
       </header>
 
       <div className="editor-body">
-        <div className="editor-stage">
+        <div className="editor-stage" ref={stageRef}>
           {loadError ? <div className="editor-error">{loadError}</div> : null}
           {!loadError && work ? (
-            <div className="editor-canvas-wrap">
+            <div
+              className="editor-canvas-wrap"
+              style={{
+                transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`
+              }}
+            >
               <canvas
                 ref={canvasRef}
                 className={`editor-canvas ${tab === 'crop' ? 'cropping' : ''} ${
                   tab === 'brush' || (tab === 'mosaic' && mosaicActive) ? 'painting' : ''
-                }`}
+                } ${tab === 'view' && panMode ? 'panning' : ''}`}
                 onPointerDown={handlePointerDown}
                 onPointerMove={handlePointerMove}
                 onPointerUp={handlePointerUp}
@@ -1234,11 +1399,38 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
                     垂直
                   </button>
                 </div>
+                <label className="editor-slider">
+                  <span>
+                    缩放 <b>{Math.round(zoom * 100)}%</b>
+                  </span>
+                  <input
+                    type="range"
+                    min={50}
+                    max={300}
+                    step={5}
+                    value={Math.round(zoom * 100)}
+                    onChange={(event) => setZoom(Number(event.target.value) / 100)}
+                  />
+                </label>
+                <div className="editor-tools">
+                  <button
+                    className={`editor-tool ${panMode ? 'active' : ''}`}
+                    type="button"
+                    onClick={() => setPanMode((value) => !value)}
+                  >
+                    <Hand size={14} />
+                    抓手
+                  </button>
+                  <button className="editor-tool" type="button" onClick={fitCanvas}>
+                    适应画布
+                  </button>
+                </div>
                 <button className="editor-link" type="button" onClick={resetView}>
                   重置画面
                 </button>
                 <p className="editor-note">
-                  当前裁剪 {cropInfo.width}×{cropInfo.height}。旋转或翻转会重置裁剪。
+                  当前裁剪 {cropInfo.width}×{cropInfo.height}。Ctrl + 滚轮缩放；抓手模式下拖动平移。
+                  旋转或翻转会重置裁剪。
                 </p>
               </section>
 
@@ -1328,8 +1520,9 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
           )}
 
           {tab === 'text' && (
-            <section className="editor-section">
-              <h5>文字</h5>
+            <>
+              <section className="editor-section">
+                <h5>文字</h5>
               <button className="editor-add" type="button" onClick={addText}>
                 <Plus size={14} />
                 添加文字
@@ -1374,6 +1567,25 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
                     rows={3}
                     placeholder="输入文字，支持换行"
                   />
+                  <label className="editor-field">
+                    <span>字体</span>
+                    <select
+                      className="editor-select"
+                      value={selectedText.fontFamily}
+                      onChange={(event) =>
+                        updateText(
+                          { fontFamily: event.target.value },
+                          `text-font-${selectedText.id}`
+                        )
+                      }
+                    >
+                      {FONT_OPTIONS.map((option) => (
+                        <option key={option.label} value={option.value}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
                   <label className="editor-slider">
                     <span>
                       字号 <b>{Math.round(selectedText.size * 100)}%</b>
@@ -1388,6 +1600,42 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
                         updateText(
                           { size: Number(event.target.value) },
                           `text-size-${selectedText.id}`
+                        )
+                      }
+                    />
+                  </label>
+                  <label className="editor-slider">
+                    <span>
+                      行距 <b>{selectedText.lineHeight.toFixed(2)}</b>
+                    </span>
+                    <input
+                      type="range"
+                      min={1}
+                      max={2}
+                      step={0.05}
+                      value={selectedText.lineHeight}
+                      onChange={(event) =>
+                        updateText(
+                          { lineHeight: Number(event.target.value) },
+                          `text-line-height-${selectedText.id}`
+                        )
+                      }
+                    />
+                  </label>
+                  <label className="editor-slider">
+                    <span>
+                      换行宽度 <b>{Math.round(selectedText.wrapWidth * 100)}%</b>
+                    </span>
+                    <input
+                      type="range"
+                      min={0.2}
+                      max={1}
+                      step={0.02}
+                      value={selectedText.wrapWidth}
+                      onChange={(event) =>
+                        updateText(
+                          { wrapWidth: Number(event.target.value) },
+                          `text-wrap-${selectedText.id}`
                         )
                       }
                     />
@@ -1455,7 +1703,31 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
                         }
                       />
                     </label>
+                    <label>
+                      背景
+                      <input
+                        type="color"
+                        value={selectedText.background || '#111111'}
+                        onChange={(event) =>
+                          updateText(
+                            { background: event.target.value },
+                            `text-bg-${selectedText.id}`
+                          )
+                        }
+                      />
+                    </label>
                   </div>
+                  {selectedText.background && (
+                    <button
+                      className="editor-link"
+                      type="button"
+                      onClick={() =>
+                        updateText({ background: '' }, `text-bg-${selectedText.id}`)
+                      }
+                    >
+                      去掉背景色块
+                    </button>
+                  )}
                   <div className="editor-options">
                     {(['left', 'center', 'right'] as TextAlign[]).map((align) => (
                       <button
@@ -1496,7 +1768,50 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
                   添加一段文字后，可在画布上拖动，也可以在这里改字号、旋转和描边。
                 </p>
               )}
-            </section>
+              </section>
+
+              <section className="editor-section">
+                <h5>文字模板</h5>
+                <button
+                  className="editor-add"
+                  type="button"
+                  onClick={saveSelectedAsTemplate}
+                  disabled={!selectedText}
+                >
+                  <Save size={14} />
+                  存为模板
+                </button>
+                {templates.length === 0 ? (
+                  <p className="editor-note">
+                    选中一段文字后存为模板，下次可以一键套用样式和位置。
+                  </p>
+                ) : (
+                  <div className="text-layer-list">
+                    {templates.map((template) => (
+                      <div className="text-layer" key={template.id}>
+                        <button
+                          className="text-layer-main"
+                          type="button"
+                          onClick={() => applyTextTemplate(template)}
+                          title="应用这个模板"
+                        >
+                          <Type size={12} />
+                          <span>{template.name}</span>
+                        </button>
+                        <button
+                          className="text-layer-del"
+                          type="button"
+                          onClick={() => removeTextTemplate(template)}
+                          title="删除模板"
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            </>
           )}
 
           {tab === 'sticker' && (
@@ -1945,6 +2260,33 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
         </aside>
       </div>
 
+      {draftPrompt && (
+        <div className="editor-confirm-backdrop">
+          <div className="editor-confirm">
+            <h4>发现上次未完成的编辑</h4>
+            <p>
+              保存于 {new Date(draftPrompt.updatedAt).toLocaleString('zh-CN')}。要接着改，还是从原图重新开始？
+            </p>
+            <div className="editor-confirm-actions">
+              <button
+                className="editor-tool"
+                type="button"
+                onClick={() => discardDraft(draftPrompt)}
+              >
+                从头开始
+              </button>
+              <button
+                className="primary"
+                type="button"
+                onClick={() => restoreDraft(draftPrompt)}
+              >
+                恢复草稿
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {confirmClose && (
         <div
           className="editor-confirm-backdrop"
@@ -1963,7 +2305,14 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
               >
                 继续编辑
               </button>
-              <button className="primary" type="button" onClick={onClose}>
+              <button
+                className="primary"
+                type="button"
+                onClick={() => {
+                  void deleteDraft(asset.id).catch(() => {})
+                  onClose()
+                }}
+              >
                 放弃并关闭
               </button>
             </div>

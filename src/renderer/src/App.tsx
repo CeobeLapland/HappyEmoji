@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState, type DragEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import {
+  ClipboardPaste,
   Copy,
   FolderOpen,
   Image as ImageIcon,
@@ -113,6 +114,8 @@ function DetailPanel({
 }: DetailPanelProps) {
   const toggleFavorite = useLibrary((state) => state.toggleFavorite)
   const updateAsset = useLibrary((state) => state.updateAsset)
+  const renameAsset = useLibrary((state) => state.renameAsset)
+  const deleteAssets = useLibrary((state) => state.deleteAssets)
   const addTag = useLibrary((state) => state.addTag)
   const removeTag = useLibrary((state) => state.removeTag)
   const collections = useLibrary((state) => state.collections)
@@ -120,9 +123,12 @@ function DetailPanel({
   const removeAssetFromCollection = useLibrary((state) => state.removeAssetFromCollection)
   const notify = useLibrary((state) => state.notify)
 
+  const [name, setName] = useState(asset.name)
+  const cancelNameRef = useRef(false)
   const [note, setNote] = useState(asset.note ?? '')
   const [tagDraft, setTagDraft] = useState('')
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const [confirmPurge, setConfirmPurge] = useState(false)
   const [sendBusy, setSendBusy] = useState<'copy' | 'save' | 'share' | null>(null)
   const previewUrl = useOriginalUrl(asset.id)
   const tags = asset.tags ?? []
@@ -134,17 +140,45 @@ function DetailPanel({
   )
 
   useEffect(() => {
+    setName(asset.name)
     setNote(asset.note ?? '')
     setTagDraft('')
     setConfirmDelete(false)
+    setConfirmPurge(false)
     setSendBusy(null)
   }, [asset.id])
+
+  useEffect(() => {
+    setName(asset.name)
+  }, [asset.name])
 
   useEffect(() => {
     if (!confirmDelete) return
     const timer = window.setTimeout(() => setConfirmDelete(false), 3000)
     return () => window.clearTimeout(timer)
   }, [confirmDelete])
+
+  useEffect(() => {
+    if (!confirmPurge) return
+    const timer = window.setTimeout(() => setConfirmPurge(false), 3000)
+    return () => window.clearTimeout(timer)
+  }, [confirmPurge])
+
+  function commitName() {
+    if (cancelNameRef.current) {
+      cancelNameRef.current = false
+      setName(asset.name)
+      return
+    }
+
+    const value = name.trim().slice(0, 80)
+    if (!value) {
+      setName(asset.name)
+      return
+    }
+    if (value !== asset.name) void renameAsset(asset.id, value)
+    setName(value)
+  }
 
   useEffect(() => {
     if (note === (asset.note ?? '')) return
@@ -231,7 +265,29 @@ function DetailPanel({
         )}
       </div>
 
-      <div className="detail-name">{asset.name}</div>
+      <div className="detail-name-row">
+        <input
+          className="detail-name-input"
+          value={name}
+          onChange={(event) => setName(event.target.value)}
+          onBlur={commitName}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') {
+              event.preventDefault()
+              event.currentTarget.blur()
+            } else if (event.key === 'Escape') {
+              cancelNameRef.current = true
+              setName(asset.name)
+              event.currentTarget.blur()
+            }
+          }}
+          placeholder="给这张表情包起个名字"
+          aria-label="表情包名称"
+          title="点击修改名称"
+          disabled={inTrash}
+        />
+        {!inTrash && <Pencil size={12} className="detail-name-icon" />}
+      </div>
       <div className="detail-sub">{inTrash ? '在回收站中' : '本地表情包'}</div>
 
       <dl className="detail-meta">
@@ -385,10 +441,26 @@ function DetailPanel({
 
       <div className="detail-actions">
         {inTrash ? (
-          <button className="action solid" type="button" onClick={() => onRestore(asset.id)}>
-            <RotateCcw size={14} />
-            恢复
-          </button>
+          <>
+            <button className="action solid" type="button" onClick={() => onRestore(asset.id)}>
+              <RotateCcw size={14} />
+              恢复
+            </button>
+            <button
+              className={`action danger ${confirmPurge ? 'confirming' : ''}`}
+              type="button"
+              onClick={() => {
+                if (!confirmPurge) {
+                  setConfirmPurge(true)
+                  return
+                }
+                void deleteAssets([asset.id])
+              }}
+            >
+              <Trash2 size={14} />
+              {confirmPurge ? '确认永久删除' : '永久删除'}
+            </button>
+          </>
         ) : (
           <>
             <button
@@ -453,6 +525,26 @@ export default function App() {
   }, [load])
 
   useEffect(() => {
+    const enabled = window.localStorage.getItem('happyemoji:clipboard-watch') === '1'
+    void window.happy?.setClipboardWatch?.(enabled)
+  }, [])
+
+  useEffect(() => {
+    const disposeImage = window.happy?.onClipboardImage?.((image) => {
+      if (!editingId) setView('library')
+      void importFiles([image])
+    })
+    const disposeEmpty = window.happy?.onClipboardEmpty?.(() => {
+      notify('剪贴板里没有图片，复制一张再来')
+    })
+
+    return () => {
+      disposeImage?.()
+      disposeEmpty?.()
+    }
+  }, [editingId, importFiles, notify])
+
+  useEffect(() => {
     rememberTileSize(tileSize)
   }, [tileSize])
 
@@ -474,7 +566,16 @@ export default function App() {
 
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === 'Escape' && !editingId) setSelectedId(null)
+      if (event.key !== 'Escape' || editingId) return
+      const target = event.target
+      if (
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement
+      ) {
+        return
+      }
+      setSelectedId(null)
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
@@ -613,6 +714,22 @@ export default function App() {
     await importFiles(picked)
   }
 
+  async function importClipboard(): Promise<void> {
+    if (!window.happy?.readClipboardImage) {
+      notify('当前环境不支持读取剪贴板')
+      return
+    }
+
+    const image = await window.happy.readClipboardImage()
+    if (!image) {
+      notify('剪贴板里没有图片，复制一张再来')
+      return
+    }
+
+    if (!editingId) setView('library')
+    await importFiles([image])
+  }
+
   function handleDelete(id: string) {
     setSelectedId(null)
     void trashAsset(id)
@@ -703,6 +820,15 @@ export default function App() {
             />
           </div>
           <button
+            className="icon-button"
+            type="button"
+            onClick={() => void importClipboard()}
+            title="从剪贴板导入（Ctrl+Shift+E）"
+            aria-label="从剪贴板导入"
+          >
+            <ClipboardPaste size={16} />
+          </button>
+          <button
             className="primary"
             type="button"
             onClick={() => {
@@ -721,11 +847,12 @@ export default function App() {
             <div className="hint">正在读取图库…</div>
           ) : (
             <>
-              {selectMode && view === 'library' ? (
+              {selectMode && (view === 'library' || view === 'trash') ? (
                 <BatchBar
                   selectedIds={selectedIds}
                   filteredIds={filtered.map((asset) => asset.id)}
                   allFavorite={allSelectedFavorite}
+                  inTrash={view === 'trash'}
                   onSelectAll={() => {
                     const ids = filtered.map((asset) => asset.id)
                     setSelectedIds(selectedIds.length === ids.length ? [] : ids)
@@ -801,22 +928,36 @@ export default function App() {
                       </>
                     )}
                     {view === 'trash' && (
-                      <button
-                        className={`filter-btn danger ${confirmEmptyTrash ? 'confirming' : ''}`}
-                        type="button"
-                        onClick={() => {
-                          if (!confirmEmptyTrash) {
-                            setConfirmEmptyTrash(true)
-                            return
-                          }
-                          setSelectedId(null)
-                          setConfirmEmptyTrash(false)
-                          void emptyTrash()
-                        }}
-                        disabled={trash.length === 0}
-                      >
-                        {confirmEmptyTrash ? `确认清空 ${trash.length} 张` : '清空回收站'}
-                      </button>
+                      <>
+                        <button
+                          className="filter-btn"
+                          type="button"
+                          onClick={() => {
+                            setSelectMode(true)
+                            setSelectedId(null)
+                            setSelectedIds([])
+                          }}
+                          disabled={trash.length === 0}
+                        >
+                          选择
+                        </button>
+                        <button
+                          className={`filter-btn danger ${confirmEmptyTrash ? 'confirming' : ''}`}
+                          type="button"
+                          onClick={() => {
+                            if (!confirmEmptyTrash) {
+                              setConfirmEmptyTrash(true)
+                              return
+                            }
+                            setSelectedId(null)
+                            setConfirmEmptyTrash(false)
+                            void emptyTrash()
+                          }}
+                          disabled={trash.length === 0}
+                        >
+                          {confirmEmptyTrash ? `确认清空 ${trash.length} 张` : '清空回收站'}
+                        </button>
+                      </>
                     )}
                     {hasFilter && (
                       <button

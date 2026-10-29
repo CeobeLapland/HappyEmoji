@@ -9,6 +9,10 @@ declare global {
       saveImage: (data: Uint8Array, fileName: string, mime: string) => Promise<string | null>
       copyImage: (data: Uint8Array, mime: string) => Promise<void>
       copyFile: (data: Uint8Array, fileName: string, mime: string) => Promise<void>
+      readClipboardImage: () => Promise<PickedImage | null>
+      setClipboardWatch: (enabled: boolean) => Promise<void>
+      onClipboardImage: (callback: (image: PickedImage) => void) => () => void
+      onClipboardEmpty: (callback: () => void) => () => void
     }
   }
 }

@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 import type { PickedImage } from '../shared/types'
 
 const api = {
@@ -12,7 +12,21 @@ const api = {
   copyImage: (data: Uint8Array, mime: string): Promise<void> =>
     ipcRenderer.invoke('clipboard:copy-image', data, mime),
   copyFile: (data: Uint8Array, fileName: string, mime: string): Promise<void> =>
-    ipcRenderer.invoke('clipboard:copy-file', data, fileName, mime)
+    ipcRenderer.invoke('clipboard:copy-file', data, fileName, mime),
+  readClipboardImage: (): Promise<PickedImage | null> =>
+    ipcRenderer.invoke('clipboard:read-image'),
+  setClipboardWatch: (enabled: boolean): Promise<void> =>
+    ipcRenderer.invoke('clipboard:watch', enabled),
+  onClipboardImage: (callback: (image: PickedImage) => void): (() => void) => {
+    const listener = (_event: IpcRendererEvent, image: PickedImage) => callback(image)
+    ipcRenderer.on('clipboard:image', listener)
+    return () => ipcRenderer.removeListener('clipboard:image', listener)
+  },
+  onClipboardEmpty: (callback: () => void): (() => void) => {
+    const listener = () => callback()
+    ipcRenderer.on('clipboard:empty', listener)
+    return () => ipcRenderer.removeListener('clipboard:empty', listener)
+  }
 }
 
 contextBridge.exposeInMainWorld('happy', api)

@@ -1,4 +1,14 @@
-import { app, shell, BrowserWindow, ipcMain, dialog, clipboard, ClipboardItem } from 'electron'
+import {
+  app,
+  shell,
+  BrowserWindow,
+  ipcMain,
+  dialog,
+  clipboard,
+  ClipboardItem,
+  globalShortcut
+} from 'electron'
+import { createHash } from 'crypto'
 import { basename, join } from 'path'
 import { mkdir, readFile, writeFile } from 'fs/promises'
 import { pathToFileURL } from 'url'
@@ -78,11 +88,113 @@ function safeImageFileName(fileName: string, extension: string): string {
   return `${(base || '表情包').slice(0, 100)}.${extension}`
 }
 
+const CLIPBOARD_HOTKEY = 'CommandOrControl+Shift+E'
+
+let mainWindow: BrowserWindow | null = null
+let watchRunning = false
+let watchTimer: ReturnType<typeof setTimeout> | null = null
+let lastClipboardHash = ''
+
+const CLIPBOARD_IMAGE_TYPES: Record<string, string> = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/jpg': 'jpg',
+  'image/gif': 'gif',
+  'image/webp': 'webp'
+}
+
+async function readClipboardImage(): Promise<PickedImage | null> {
+  try {
+    const items = await clipboard.read()
+    for (const item of items) {
+      const type = item.types.find((entry) => entry in CLIPBOARD_IMAGE_TYPES)
+      if (!type) continue
+
+      const value = await item.getType(type)
+      if (!(value instanceof Blob)) continue
+
+      const data = new Uint8Array(await value.arrayBuffer())
+      if (data.length === 0) continue
+
+      return {
+        name: `剪贴板-${Date.now()}.${CLIPBOARD_IMAGE_TYPES[type]}`,
+        data
+      }
+    }
+  } catch {
+    return null
+  }
+
+  return null
+}
+
+function hashImage(data: Uint8Array): string {
+  return createHash('sha256').update(Buffer.from(data)).digest('hex')
+}
+
+function stopClipboardWatch(): void {
+  watchRunning = false
+  if (watchTimer) clearTimeout(watchTimer)
+  watchTimer = null
+}
+
+function scheduleClipboardWatch(): void {
+  if (!watchRunning) return
+  watchTimer = setTimeout(async () => {
+    watchTimer = null
+    if (watchRunning && mainWindow) {
+      const image = await readClipboardImage()
+      if (image) {
+        const hash = hashImage(image.data)
+        if (hash !== lastClipboardHash) {
+          lastClipboardHash = hash
+          mainWindow.webContents.send('clipboard:image', image)
+        }
+      }
+    }
+    scheduleClipboardWatch()
+  }, 1000)
+}
+
+async function startClipboardWatch(): Promise<void> {
+  stopClipboardWatch()
+  watchRunning = true
+  const current = await readClipboardImage()
+  lastClipboardHash = current ? hashImage(current.data) : ''
+  scheduleClipboardWatch()
+}
+
+async function markClipboardBaseline(): Promise<void> {
+  if (!watchRunning) return
+  const current = await readClipboardImage()
+  lastClipboardHash = current ? hashImage(current.data) : ''
+}
+
+function focusMainWindow(): BrowserWindow | null {
+  if (!mainWindow) return null
+  if (mainWindow.isMinimized()) mainWindow.restore()
+  mainWindow.show()
+  mainWindow.focus()
+  return mainWindow
+}
+
+async function captureClipboardImage(): Promise<void> {
+  const image = await readClipboardImage()
+  const window = focusMainWindow()
+  if (!image) {
+    window?.webContents.send('clipboard:empty')
+    return
+  }
+  lastClipboardHash = hashImage(image.data)
+  window?.webContents.send('clipboard:image', image)
+}
+
 async function copyImage(_event: unknown, data: Uint8Array, mime: string): Promise<void> {
   const type = mime === 'image/jpeg' ? 'image/jpeg' : 'image/png'
   await clipboard.write([
     new ClipboardItem({ [type]: new Blob([Buffer.from(data)], { type }) })
   ])
+  await markClipboardBaseline()
 }
 
 async function copyImageFile(
@@ -100,6 +212,7 @@ async function copyImageFile(
   await clipboard.write([
     new ClipboardItem({ 'text/uri-list': pathToFileURL(target).href })
   ])
+  await markClipboardBaseline()
 }
 
 async function saveImage(
@@ -138,7 +251,11 @@ function createWindow(): void {
     }
   })
 
+  mainWindow = window
   window.on('ready-to-show', () => window.show())
+  window.on('closed', () => {
+    if (mainWindow === window) mainWindow = null
+  })
 
   window.webContents.setWindowOpenHandler(({ url }) => {
     shell.openExternal(url)
@@ -160,11 +277,33 @@ app.whenReady().then(() => {
   ipcMain.handle('dialog:save-image', saveImage)
   ipcMain.handle('clipboard:copy-image', copyImage)
   ipcMain.handle('clipboard:copy-file', copyImageFile)
+  ipcMain.handle('clipboard:read-image', async () => {
+    const image = await readClipboardImage()
+    if (image) lastClipboardHash = hashImage(image.data)
+    return image
+  })
+  ipcMain.handle('clipboard:watch', (_event, enabled: boolean) => {
+    if (enabled) void startClipboardWatch()
+    else stopClipboardWatch()
+  })
   createWindow()
+
+  if (
+    !globalShortcut.register(CLIPBOARD_HOTKEY, () => {
+      void captureClipboardImage()
+    })
+  ) {
+    console.warn(`全局热键 ${CLIPBOARD_HOTKEY} 注册失败，可能被其他应用占用`)
+  }
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
   })
+})
+
+app.on('will-quit', () => {
+  globalShortcut.unregisterAll()
+  stopClipboardWatch()
 })
 
 app.on('window-all-closed', () => {

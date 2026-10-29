@@ -29,6 +29,10 @@ export type TextLayer = LayerBase & {
   strokeColor: string
   strokeWidth: number
   align: TextAlign
+  fontFamily: string
+  lineHeight: number
+  background: string
+  wrapWidth: number
 }
 
 export type StickerLayer = LayerBase & {
@@ -104,6 +108,21 @@ export type EditorRenderState = {
 
 export type ExportPreset = 'wechat' | 'original'
 
+export type AspectMode = 'free' | 'original' | 'square' | '4:3' | '16:9'
+
+export type EditorDraftState = {
+  title: string
+  rotation: number
+  flipH: boolean
+  flipV: boolean
+  crop: Rect
+  aspectMode: AspectMode
+  preset: ExportPreset
+  layers: Layer[]
+  mosaic: MosaicState
+  selectedLayerId?: string | null
+}
+
 export type ExportResult = {
   blob: Blob
   width: number
@@ -120,7 +139,24 @@ export type TextBox = {
   lines: string[]
 }
 
-const FONT_FAMILY = '"Microsoft YaHei", "PingFang SC", "Hiragino Sans GB", sans-serif'
+export const FONT_OPTIONS = [
+  {
+    label: '微软雅黑',
+    value: '"Microsoft YaHei", "PingFang SC", "Hiragino Sans GB", sans-serif'
+  },
+  { label: '黑体', value: '"SimHei", "Microsoft YaHei", sans-serif' },
+  { label: '宋体', value: '"SimSun", "Songti SC", serif' },
+  { label: '楷体', value: '"KaiTi", "STKaiti", serif' },
+  { label: 'Arial', value: 'Arial, "Microsoft YaHei", sans-serif' },
+  {
+    label: 'Impact',
+    value: 'Impact, "Arial Black", "Microsoft YaHei", sans-serif'
+  }
+]
+
+export const DEFAULT_FONT_FAMILY = FONT_OPTIONS[0].value
+
+const FONT_FAMILY = DEFAULT_FONT_FAMILY
 const WECHAT_MAX_BYTES = 500 * 1024
 const MIN_CROP = 16
 
@@ -342,22 +378,62 @@ export function resizeCrop(
   }
 }
 
+function wrapTextLines(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number
+): string[] {
+  const paragraphs = text.length > 0 ? text.split('\n') : ['']
+  const lines: string[] = []
+
+  for (const paragraph of paragraphs) {
+    if (paragraph.length === 0) {
+      lines.push('')
+      continue
+    }
+
+    let current = ''
+    for (const char of paragraph) {
+      const next = current + char
+      if (current && ctx.measureText(next).width > maxWidth) {
+        lines.push(current)
+        current = char
+      } else {
+        current = next
+      }
+    }
+    lines.push(current)
+  }
+
+  return lines
+}
+
+function fontOf(layer: TextLayer, fontSize: number): string {
+  return `700 ${fontSize}px ${layer.fontFamily || FONT_FAMILY}`
+}
+
 function measureTextLayer(
   ctx: CanvasRenderingContext2D,
   layer: TextLayer,
+  width: number,
   height: number
 ): TextBox {
   const fontSize = Math.max(1, layer.size * height)
-  ctx.font = `700 ${fontSize}px ${FONT_FAMILY}`
+  ctx.font = fontOf(layer, fontSize)
 
-  const lines = layer.text.length > 0 ? layer.text.split('\n') : ['']
-  const lineHeight = fontSize * 1.25
-  const width = Math.max(1, ...lines.map((line) => ctx.measureText(line).width))
+  const wrapWidth = layer.wrapWidth > 0 ? layer.wrapWidth : 1
+  const lines = wrapTextLines(ctx, layer.text, Math.max(1, wrapWidth * width))
+  const lineHeight = fontSize * (layer.lineHeight > 0 ? layer.lineHeight : 1.25)
+  const textWidth = Math.max(1, ...lines.map((line) => ctx.measureText(line).width))
   const boxHeight = lineHeight * lines.length
   const left =
-    layer.align === 'center' ? -width / 2 : layer.align === 'right' ? -width : 0
+    layer.align === 'center' ? -textWidth / 2 : layer.align === 'right' ? -textWidth : 0
 
-  return { width, height: boxHeight, left, fontSize, lineHeight, lines }
+  return { width: textWidth, height: boxHeight, left, fontSize, lineHeight, lines }
+}
+
+function textBackgroundPad(layer: TextLayer, box: TextBox): number {
+  return layer.background ? box.fontSize * 0.35 : 0
 }
 
 function roundedRectPath(
@@ -387,15 +463,31 @@ function drawTextLayer(
   width: number,
   height: number
 ): void {
-  const box = measureTextLayer(ctx, layer, height)
+  const box = measureTextLayer(ctx, layer, width, height)
+  const bgPad = textBackgroundPad(layer, box)
 
   ctx.save()
   ctx.translate(layer.x * width, layer.y * height)
   ctx.rotate((layer.rotation * Math.PI) / 180)
-  ctx.font = `700 ${box.fontSize}px ${FONT_FAMILY}`
+  ctx.font = fontOf(layer, box.fontSize)
   ctx.textAlign = layer.align
   ctx.textBaseline = 'middle'
   ctx.lineJoin = 'round'
+
+  if (layer.background) {
+    ctx.fillStyle = layer.background
+    ctx.beginPath()
+    roundedRectPath(
+      ctx,
+      box.left - bgPad,
+      -box.height / 2 - bgPad,
+      box.width + bgPad * 2,
+      box.height + bgPad * 2,
+      box.fontSize * 0.22
+    )
+    ctx.fill()
+  }
+
   ctx.fillStyle = layer.color
 
   const strokeWidth = layer.strokeWidth * height
@@ -514,12 +606,13 @@ function drawLayerSelection(
   ctx.setLineDash([height * 0.012, height * 0.008])
 
   if (layer.kind === 'text') {
-    const box = measureTextLayer(ctx, layer, height)
+    const box = measureTextLayer(ctx, layer, width, height)
+    const bgPad = textBackgroundPad(layer, box)
     ctx.strokeRect(
-      box.left - pad,
-      -box.height / 2 - pad,
-      box.width + pad * 2,
-      box.height + pad * 2
+      box.left - pad - bgPad,
+      -box.height / 2 - pad - bgPad,
+      box.width + (pad + bgPad) * 2,
+      box.height + (pad + bgPad) * 2
     )
   } else {
     const side = Math.max(8, layer.size * Math.min(width, height))
@@ -810,12 +903,13 @@ export function hitTestLayer(
     const localY = dx * Math.sin(rad) + dy * Math.cos(rad)
 
     if (layer.kind === 'text') {
-      const box = measureTextLayer(ctx, layer, height)
+      const box = measureTextLayer(ctx, layer, width, height)
+      const hitPad = pad + textBackgroundPad(layer, box)
       if (
-        localX >= box.left - pad &&
-        localX <= box.left + box.width + pad &&
-        localY >= -box.height / 2 - pad &&
-        localY <= box.height / 2 + pad
+        localX >= box.left - hitPad &&
+        localX <= box.left + box.width + hitPad &&
+        localY >= -box.height / 2 - hitPad &&
+        localY <= box.height / 2 + hitPad
       ) {
         return layer.id
       }

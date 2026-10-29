@@ -600,6 +600,17 @@ button {
   color: var(--muted);
 }
 
+.batch-btn.solid {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: #fff;
+}
+
+.batch-hint {
+  color: #a39c8f;
+  font-size: 10.5px;
+}
+
 .batch-btn.danger {
   border-color: #e4c3b8;
   color: var(--accent);
@@ -742,10 +753,17 @@ button {
   cursor: not-allowed;
 }
 
+.detail > * {
+  flex-shrink: 0;
+}
+
 .detail-preview {
-  display: grid;
-  place-items: center;
-  aspect-ratio: 1;
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  height: clamp(120px, 34vh, 300px);
+  padding: 10px;
   overflow: hidden;
   border: 1px solid var(--line);
   border-radius: 12px;
@@ -755,8 +773,9 @@ button {
 }
 
 .detail-preview img {
-  max-width: 100%;
-  max-height: 100%;
+  display: block;
+  width: 100%;
+  height: 100%;
   object-fit: contain;
 }
 
@@ -775,11 +794,46 @@ button {
   }
 }
 
-.detail-name {
-  margin-top: 12px;
+.detail-name-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 14px;
+}
+
+.detail-name-input {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 7px;
+  margin: -4px -7px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  outline: none;
+  background: transparent;
+  color: var(--ink);
+  font-family: inherit;
   font-size: 15px;
   font-weight: 600;
-  overflow-wrap: anywhere;
+}
+
+.detail-name-input:hover {
+  border-color: var(--line);
+  background: #fff;
+}
+
+.detail-name-input:focus {
+  border-color: var(--accent);
+  background: #fff;
+}
+
+.detail-name-input:disabled {
+  color: var(--muted);
+  cursor: default;
+  background: transparent;
+}
+
+.detail-name-icon {
+  color: #a39c8f;
 }
 
 .detail-sub {
@@ -1061,7 +1115,7 @@ button {
   align-items: center;
   justify-content: center;
   padding: 24px;
-  overflow: auto;
+  overflow: hidden;
 }
 
 .editor-canvas-wrap {
@@ -1071,6 +1125,7 @@ button {
   padding: 14px;
   border: 1px solid var(--line);
   border-radius: 14px;
+  transform-origin: center center;
   background-color: #f1ece3;
   background-image: repeating-conic-gradient(#e8e2d7 0% 25%, #f7f4ee 0% 50%);
   background-size: 20px 20px;
@@ -1094,6 +1149,14 @@ button {
 
 .editor-canvas.painting {
   cursor: crosshair;
+}
+
+.editor-canvas.panning {
+  cursor: grab;
+}
+
+.editor-canvas.panning:active {
+  cursor: grabbing;
 }
 
 .crop-size-row {
@@ -1268,6 +1331,34 @@ button {
   color: var(--accent);
 }
 
+.editor-field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 10px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.editor-select {
+  flex: 1;
+  max-width: 170px;
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  outline: none;
+  background: #fff;
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 11px;
+}
+
+.editor-select:focus {
+  border-color: var(--accent);
+}
+
 .editor-slider {
   display: block;
   margin-top: 10px;
@@ -1325,6 +1416,11 @@ button {
   border-color: var(--accent);
   background: var(--accent-soft);
   color: var(--accent);
+}
+
+.editor-add:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .text-layer-list {
@@ -1706,6 +1802,13 @@ button {
 .settings-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+
+.settings-btn.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
 }
 
 .settings-note {

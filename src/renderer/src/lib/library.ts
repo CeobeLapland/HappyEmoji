@@ -67,6 +67,9 @@ type LibraryState = {
   trashAsset: (id: string) => Promise<void>
   restoreAsset: (id: string) => Promise<void>
   updateAsset: (id: string, patch: AssetPatch) => Promise<void>
+  renameAsset: (id: string, name: string) => Promise<void>
+  restoreAssets: (ids: string[]) => Promise<void>
+  deleteAssets: (ids: string[]) => Promise<void>
   addTag: (id: string, tag: string) => Promise<void>
   removeTag: (id: string, tag: string) => Promise<void>
   createCollection: (name: string) => Promise<string | null>
@@ -251,6 +254,44 @@ export const useLibrary = create<LibraryState>((set, get) => {
         if (!asset) return
         await putAsset({ ...asset, ...patch })
         await refresh()
+      } catch {
+        fail()
+      }
+    },
+
+    renameAsset: async (id, name) => {
+      const value = name.trim().slice(0, 80)
+      if (!value) return
+      try {
+        await updateAssets([id], (asset) => ({ ...asset, name: value }))
+        await refresh()
+        set({ message: `已重命名为「${value}」` })
+      } catch {
+        fail()
+      }
+    },
+
+    restoreAssets: async (ids) => {
+      if (ids.length === 0) return
+      try {
+        await updateAssets(ids, (asset) => {
+          const restored = { ...asset }
+          delete restored.deletedAt
+          return restored
+        })
+        await refresh()
+        set({ message: `已恢复 ${ids.length} 张` })
+      } catch {
+        fail()
+      }
+    },
+
+    deleteAssets: async (ids) => {
+      if (ids.length === 0) return
+      try {
+        await deleteAssetsPermanently(ids)
+        await refresh()
+        set({ message: `已永久删除 ${ids.length} 张` })
       } catch {
         fail()
       }

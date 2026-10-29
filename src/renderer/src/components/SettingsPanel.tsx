@@ -14,6 +14,17 @@ export default function SettingsPanel({ onClose }: Props) {
   const importLibrary = useLibrary((state) => state.importLibrary)
 
   const [busy, setBusy] = useState<'export' | 'import' | null>(null)
+  const [clipboardWatch, setClipboardWatch] = useState(
+    () => window.localStorage.getItem('happyemoji:clipboard-watch') === '1'
+  )
+
+  useEffect(() => {
+    window.localStorage.setItem(
+      'happyemoji:clipboard-watch',
+      clipboardWatch ? '1' : '0'
+    )
+    void window.happy?.setClipboardWatch?.(clipboardWatch)
+  }, [clipboardWatch])
 
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
@@ -60,6 +71,30 @@ export default function SettingsPanel({ onClose }: Props) {
             <X size={16} />
           </button>
         </div>
+
+        <section className="settings-section">
+          <h5>快速收集</h5>
+          <div className="settings-row">
+            <div>
+              <strong>剪贴板自动入库</strong>
+              <p>
+                复制图片后自动收进图库，只读取图片，不读取文字内容，也不会上传。
+                按 Ctrl+Shift+E 可随时把剪贴板里的图片收下并切换到前台。
+              </p>
+            </div>
+            <button
+              className={`settings-btn ${clipboardWatch ? 'active' : ''}`}
+              type="button"
+              onClick={() => setClipboardWatch((value) => !value)}
+              aria-pressed={clipboardWatch}
+            >
+              {clipboardWatch ? '已开启' : '已关闭'}
+            </button>
+          </div>
+          <p className="settings-note">
+            关闭时仍可用右上角剪贴板按钮或 Ctrl+Shift+E 手动收集。
+          </p>
+        </section>
 
         <section className="settings-section">
           <h5>数据管理</h5>

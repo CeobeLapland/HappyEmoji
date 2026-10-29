@@ -48,6 +48,7 @@ main（Electron）
 | `assets` | 元数据：名称、类型、格式、尺寸、体积、标签、合集、备注、时间、收藏、状态 |
 | `blobs` | 原图 Blob 与缩略图 Blob，按 assetId 取 |
 | `collections` | 合集：id、名称、创建时间 |
+| `drafts` | 编辑器草稿：assetId、更新时间、完整编辑快照 |
 | `settings` | 默认导出预设、识别开关、主题（尚未实现） |
 
 标签直接存在 `assets.tags` 的字符串数组里，合集也直接存在 `assets.collectionIds` 里，P0 不建标签表和关联表。自动标签由类型、格式派生，不入库。删除合集时遍历资产剔除对应 id。
@@ -61,7 +62,7 @@ tags(string[]), collectionIds(string[]), note, createdAt, favorite, deletedAt?
 
 后续会加：`durationMs`、`frames`（动图）、`ocrText`、`source`、`lastUsedAt`、`useCount`、`derivedFrom`。
 
-索引：`createdAt`、`hash`（唯一）、`deletedAt`。DB 版本为 2，v2 新增 `collections` store；v1 老数据升级后 `collectionIds` 缺省为空。
+索引：`createdAt`、`hash`（唯一）、`deletedAt`。DB 版本为 3：v1 建资产与 Blob，v2 新增 `collections`，v3 新增 `drafts`；v1 老数据升级后 `collectionIds` 缺省为空。
 
 ### 去重
 
@@ -90,7 +91,10 @@ tags(string[]), collectionIds(string[]), note, createdAt, favorite, deletedAt?
 - 旋转与翻转先生成一张工作画布；裁剪是一个显式矩形，支持拖动四边、四角、框内移动、比例约束和像素尺寸输入。
 - 图层是一个联合类型数组：`text`、`sticker` 与 `brush`。数组顺序即绘制顺序，从下到上；图层列表反向展示，上移/下移直接交换数组位置。
 - 图层公共字段包括归一化位置、旋转、显示、锁定。文字、贴纸共用一套命中测试、拖动、选中框与导出绘制。
-- 文字用归一化坐标（x、y、字号、描边都按画布宽高的比例存），预览和导出走同一套 Canvas 绘制，换分辨率不会错位。文字支持旋转与描边。
+- 文字用归一化坐标（x、y、字号、描边都按画布宽高的比例存），预览和导出走同一套 Canvas 绘制，换分辨率不会错位。文字支持旋转、描边、字体、行距、背景色块与自动换行；换行宽度按画布宽度比例存，逐字符测量，测量、命中测试和绘制共用同一条 `measureTextLayer` 路径。
+- 文字模板存 `localStorage`（文本样式 + 归一化位置/旋转），应用时作为新文字图层加入并选中；最多保留 30 个。
+- 画布缩放/平移只改预览的 CSS `transform`（`translate` + `scale`），不改内部画布尺寸，因此取色、拖动和导出的坐标映射都不受影响；Ctrl+滚轮缩放，抓手模式拖动平移，`适应画布`重置。
+- 草稿自动保存到 IndexedDB `drafts`：编辑后 800ms 防抖写入完整快照（标题、旋转翻转、裁剪、预设、图层、马赛克）。再次打开同一张图时先提示恢复或从原图开始；导出成功或主动放弃时删除草稿。
 - 贴纸用 Canvas 路径绘制，内置箭头、圆圈、问号、感叹号、气泡；支持缩放、旋转、颜色、描边，不依赖图片素材。
 - 画笔笔迹存在 `brush` 图层里，是矢量数据：点、颜色、粗细（相对短边）、不透明度与工具。自由笔与橡皮按连续点画路径；直线、矩形、椭圆、箭头只存起止两点。渲染时每个画笔图层先画到离屏画布，橡皮在同一层用 `destination-out`，因此只擦本层笔迹，不擦底图和其他图层。
 - 笔迹同样存**原图归一化坐标**，旋转、翻转、裁剪时复用马赛克的映射；取色直接读预览画布像素，按住 Alt 或开启取色工具后点一下即可。新建画笔层默认放在最上层，用户可在图层页调整顺序。
@@ -110,6 +114,14 @@ tags(string[]), collectionIds(string[]), note, createdAt, favorite, deletedAt?
 - 另存为：原生保存对话框，默认落在图片目录，按 MIME 决定扩展名；取消返回 `null`，不写入文件。
 - 编辑器不强制入库：发送时临时渲染导出，只把结果送到剪贴板或另存，不写 IndexedDB。
 - 临时分享文件不主动清理，交给系统临时目录。
+
+### 剪贴板收集
+
+- Electron 45 使用新的异步剪贴板 API：`clipboard.read()` 返回 `ClipboardItem[]`，逐个 `getType('image/png' | 'image/jpeg' | 'image/gif' | 'image/webp')` 取 Blob；不再使用旧的 `window.clipboard.readImage`。
+- 全局热键 `Ctrl+Shift+E` 由主进程 `globalShortcut` 注册，读剪贴板图片、把窗口切回前台，再通过 `clipboard:image` 发送给渲染层；空剪贴板发 `clipboard:empty`。
+- 自动监听默认关闭，设置页开关写 localStorage，渲染层通过 `clipboard:watch` 通知主进程起停 1 秒轮询。启动监听时先把当前剪贴板内容记为基线，避免把已有图片误收。
+- 主进程对图片字节做 SHA-256 作为去重基线；应用内「复制图片 / 分享」写剪贴板后立即刷新基线，避免监听把自己的导出图再收一遍。
+- 收下的图片统一走现有 `importFiles`，命名 `剪贴板-<时间戳>.<扩展名>`，仍由 SHA-256 内容去重。
 
 ### 整库备份
 
@@ -158,6 +170,8 @@ P0 在内存里对元数据做包含匹配，字段为名称、标签、备注�
 - IndexedDB 存几千个 Blob 没问题；列表已虚拟化，缩略图只随可见卡片挂载。
 - 编辑器撤销快照只在内存里，关闭或刷新后不保留；文字输入按 900ms 合并，一次撤销可能回退整段输入。
 - 马赛克预览每次重绘都会重建一张低分辨率画布；笔刷很多时可能变慢，P0 接受。
+- 详情面板是纵向 flex + `overflow-y: auto`，所有子项 `flex-shrink: 0`，否则预览区会被压缩导致图片显示不全；预览固定 `clamp(120px, 34vh, 300px)` 高度，图片 `object-fit: contain`。
+- 回收站永久删除走 `deleteAssetsPermanently`，同时删除 assets 与 blobs；批量恢复只清 `deletedAt`，不重建 Blob。
 - Electron 安装包会到 100MB 量级，属于选型代价，不试图优化。
 
 ## Windows 打包
