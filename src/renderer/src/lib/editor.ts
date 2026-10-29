@@ -1,15 +1,56 @@
 export type TextAlign = 'left' | 'center' | 'right'
 
-export type TextLayer = {
+export type StickerKind = 'arrow' | 'circle' | 'question' | 'exclamation' | 'bubble'
+
+export const STICKER_KINDS: StickerKind[] = ['arrow', 'circle', 'question', 'exclamation', 'bubble']
+
+export const STICKER_LABELS: Record<StickerKind, string> = {
+  arrow: '箭头',
+  circle: '圆圈',
+  question: '问号',
+  exclamation: '感叹号',
+  bubble: '气泡'
+}
+
+export type LayerBase = {
   id: string
-  text: string
   x: number
   y: number
+  rotation: number
+  visible: boolean
+  locked: boolean
+}
+
+export type TextLayer = LayerBase & {
+  kind: 'text'
+  text: string
   size: number
   color: string
   strokeColor: string
   strokeWidth: number
   align: TextAlign
+}
+
+export type StickerLayer = LayerBase & {
+  kind: 'sticker'
+  sticker: StickerKind
+  size: number
+  color: string
+  strokeColor: string
+  strokeWidth: number
+}
+
+export type Layer = TextLayer | StickerLayer
+
+export type MosaicStroke = {
+  x: number
+  y: number
+  r: number
+}
+
+export type MosaicState = {
+  strokes: MosaicStroke[]
+  blockSize: number
 }
 
 export type Rect = {
@@ -29,8 +70,12 @@ export type CropHandle = {
 
 export type EditorRenderState = {
   crop: Rect
-  texts: TextLayer[]
-  selectedTextId: string | null
+  layers: Layer[]
+  mosaic: MosaicState
+  selectedLayerId: string | null
+  rotation: number
+  flipH: boolean
+  flipV: boolean
 }
 
 export type ExportPreset = 'wechat' | 'original'
@@ -42,7 +87,10 @@ export type ExportResult = {
   format: 'png' | 'jpeg'
 }
 
-export type TextBox = Rect & {
+export type TextBox = {
+  width: number
+  height: number
+  left: number
   fontSize: number
   lineHeight: number
   lines: string[]
@@ -270,10 +318,9 @@ export function resizeCrop(
   }
 }
 
-export function measureTextLayer(
+function measureTextLayer(
   ctx: CanvasRenderingContext2D,
   layer: TextLayer,
-  width: number,
   height: number
 ): TextBox {
   const fontSize = Math.max(1, layer.size * height)
@@ -281,70 +328,319 @@ export function measureTextLayer(
 
   const lines = layer.text.length > 0 ? layer.text.split('\n') : ['']
   const lineHeight = fontSize * 1.25
-  const textWidth = Math.max(1, ...lines.map((line) => ctx.measureText(line).width))
-  const textHeight = lineHeight * lines.length
+  const width = Math.max(1, ...lines.map((line) => ctx.measureText(line).width))
+  const boxHeight = lineHeight * lines.length
+  const left =
+    layer.align === 'center' ? -width / 2 : layer.align === 'right' ? -width : 0
 
-  const anchorX = layer.x * width
-  const x =
-    layer.align === 'center'
-      ? anchorX - textWidth / 2
-      : layer.align === 'right'
-        ? anchorX - textWidth
-        : anchorX
-
-  return {
-    x,
-    y: layer.y * height - textHeight / 2,
-    w: textWidth,
-    h: textHeight,
-    fontSize,
-    lineHeight,
-    lines
-  }
+  return { width, height: boxHeight, left, fontSize, lineHeight, lines }
 }
 
-export function drawTextLayers(
+function roundedRectPath(
   ctx: CanvasRenderingContext2D,
-  layers: TextLayer[],
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  radius: number
+): void {
+  const r = Math.min(radius, width / 2, height / 2)
+  ctx.moveTo(x + r, y)
+  ctx.lineTo(x + width - r, y)
+  ctx.arcTo(x + width, y, x + width, y + r, r)
+  ctx.lineTo(x + width, y + height - r)
+  ctx.arcTo(x + width, y + height, x + width - r, y + height, r)
+  ctx.lineTo(x + r, y + height)
+  ctx.arcTo(x, y + height, x, y + height - r, r)
+  ctx.lineTo(x, y + r)
+  ctx.arcTo(x, y, x + r, y, r)
+  ctx.closePath()
+}
+
+function drawTextLayer(
+  ctx: CanvasRenderingContext2D,
+  layer: TextLayer,
+  width: number,
+  height: number
+): void {
+  const box = measureTextLayer(ctx, layer, height)
+
+  ctx.save()
+  ctx.translate(layer.x * width, layer.y * height)
+  ctx.rotate((layer.rotation * Math.PI) / 180)
+  ctx.font = `700 ${box.fontSize}px ${FONT_FAMILY}`
+  ctx.textAlign = layer.align
+  ctx.textBaseline = 'middle'
+  ctx.lineJoin = 'round'
+  ctx.fillStyle = layer.color
+
+  const strokeWidth = layer.strokeWidth * height
+  if (strokeWidth > 0) {
+    ctx.lineWidth = strokeWidth
+    ctx.strokeStyle = layer.strokeColor
+  }
+
+  const startY = -((box.lines.length - 1) * box.lineHeight) / 2
+  box.lines.forEach((line, index) => {
+    const lineY = startY + index * box.lineHeight
+    if (strokeWidth > 0) ctx.strokeText(line, 0, lineY)
+    ctx.fillText(line, 0, lineY)
+  })
+  ctx.restore()
+}
+
+function drawStickerLayer(
+  ctx: CanvasRenderingContext2D,
+  layer: StickerLayer,
+  width: number,
+  height: number
+): void {
+  const side = Math.max(8, layer.size * Math.min(width, height))
+  const lineWidth = Math.max(1, layer.strokeWidth * height)
+
+  ctx.save()
+  ctx.translate(layer.x * width, layer.y * height)
+  ctx.rotate((layer.rotation * Math.PI) / 180)
+  ctx.lineJoin = 'round'
+  ctx.lineCap = 'round'
+  ctx.fillStyle = layer.color
+  ctx.strokeStyle = layer.strokeColor
+  ctx.lineWidth = lineWidth
+
+  if (layer.sticker === 'arrow') {
+    const points: [number, number][] = [
+      [-0.45, -0.1],
+      [0.08, -0.1],
+      [0.08, -0.32],
+      [0.45, 0],
+      [0.08, 0.32],
+      [0.08, 0.1],
+      [-0.45, 0.1]
+    ]
+    ctx.beginPath()
+    points.forEach(([x, y], index) => {
+      if (index === 0) ctx.moveTo(x * side, y * side)
+      else ctx.lineTo(x * side, y * side)
+    })
+    ctx.closePath()
+    ctx.fill()
+    ctx.stroke()
+  } else if (layer.sticker === 'circle') {
+    ctx.strokeStyle = layer.strokeColor
+    ctx.lineWidth = Math.max(2, lineWidth * 1.6)
+    ctx.beginPath()
+    ctx.arc(0, 0, side / 2, 0, Math.PI * 2)
+    ctx.stroke()
+
+    ctx.strokeStyle = layer.color
+    ctx.lineWidth = Math.max(1, lineWidth * 0.8)
+    ctx.beginPath()
+    ctx.arc(0, 0, Math.max(1, side / 2 - lineWidth * 0.6), 0, Math.PI * 2)
+    ctx.stroke()
+  } else if (layer.sticker === 'question' || layer.sticker === 'exclamation') {
+    const glyph = layer.sticker === 'question' ? '?' : '!'
+    ctx.font = `900 ${side * 0.92}px ${FONT_FAMILY}`
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    if (lineWidth > 0) {
+      ctx.strokeStyle = layer.strokeColor
+      ctx.lineWidth = lineWidth
+      ctx.strokeText(glyph, 0, 0)
+    }
+    ctx.fillStyle = layer.color
+    ctx.fillText(glyph, 0, 0)
+  } else {
+    const bubbleWidth = side * 0.9
+    const bubbleHeight = side * 0.62
+    const left = -bubbleWidth / 2
+    const top = -bubbleHeight / 2 - side * 0.05
+
+    ctx.beginPath()
+    roundedRectPath(ctx, left, top, bubbleWidth, bubbleHeight, side * 0.16)
+    ctx.fill()
+    ctx.stroke()
+
+    ctx.beginPath()
+    ctx.moveTo(-side * 0.16, top + bubbleHeight - 1)
+    ctx.lineTo(-side * 0.06, top + bubbleHeight + side * 0.18)
+    ctx.lineTo(side * 0.08, top + bubbleHeight - 1)
+    ctx.closePath()
+    ctx.fill()
+    ctx.stroke()
+  }
+
+  ctx.restore()
+}
+
+function drawLayerSelection(
+  ctx: CanvasRenderingContext2D,
+  layer: Layer,
+  width: number,
+  height: number
+): void {
+  const pad = Math.max(4, height * 0.008)
+
+  ctx.save()
+  ctx.translate(layer.x * width, layer.y * height)
+  ctx.rotate((layer.rotation * Math.PI) / 180)
+  ctx.strokeStyle = '#c4472b'
+  ctx.lineWidth = Math.max(1.5, height * 0.003)
+  ctx.setLineDash([height * 0.012, height * 0.008])
+
+  if (layer.kind === 'text') {
+    const box = measureTextLayer(ctx, layer, height)
+    ctx.strokeRect(
+      box.left - pad,
+      -box.height / 2 - pad,
+      box.width + pad * 2,
+      box.height + pad * 2
+    )
+  } else {
+    const side = Math.max(8, layer.size * Math.min(width, height))
+    ctx.strokeRect(-side / 2 - pad, -side / 2 - pad, side + pad * 2, side + pad * 2)
+  }
+
+  ctx.restore()
+}
+
+export function drawLayers(
+  ctx: CanvasRenderingContext2D,
+  layers: Layer[],
   width: number,
   height: number,
   selectedId: string | null
 ): void {
   for (const layer of layers) {
-    const box = measureTextLayer(ctx, layer, width, height)
-    ctx.font = `700 ${box.fontSize}px ${FONT_FAMILY}`
-    ctx.textAlign = layer.align
-    ctx.textBaseline = 'middle'
-    ctx.lineJoin = 'round'
-    ctx.fillStyle = layer.color
-
-    const strokeWidth = layer.strokeWidth * height
-    if (strokeWidth > 0) {
-      ctx.lineWidth = strokeWidth
-      ctx.strokeStyle = layer.strokeColor
-    }
-
-    const startY = layer.y * height - ((box.lines.length - 1) * box.lineHeight) / 2
-    box.lines.forEach((line, index) => {
-      const lineY = startY + index * box.lineHeight
-      if (strokeWidth > 0) ctx.strokeText(line, layer.x * width, lineY)
-      ctx.fillText(line, layer.x * width, lineY)
-    })
+    if (!layer.visible) continue
+    if (layer.kind === 'text') drawTextLayer(ctx, layer, width, height)
+    else drawStickerLayer(ctx, layer, width, height)
   }
 
   if (!selectedId) return
   const selected = layers.find((layer) => layer.id === selectedId)
-  if (!selected) return
+  if (!selected || !selected.visible) return
 
-  const box = measureTextLayer(ctx, selected, width, height)
-  const pad = Math.max(4, height * 0.008)
+  drawLayerSelection(ctx, selected, width, height)
+}
+
+export function mosaicSourceToWork(
+  stroke: MosaicStroke,
+  rotation: number,
+  flipH: boolean,
+  flipV: boolean
+): MosaicStroke {
+  const rad = (rotation * Math.PI) / 180
+  const dx = (flipH ? -1 : 1) * (stroke.x - 0.5)
+  const dy = (flipV ? -1 : 1) * (stroke.y - 0.5)
+
+  return {
+    x: 0.5 + Math.cos(rad) * dx - Math.sin(rad) * dy,
+    y: 0.5 + Math.sin(rad) * dx + Math.cos(rad) * dy,
+    r: stroke.r
+  }
+}
+
+export function mosaicWorkToSource(
+  stroke: MosaicStroke,
+  rotation: number,
+  flipH: boolean,
+  flipV: boolean
+): MosaicStroke {
+  const rad = (rotation * Math.PI) / 180
+  const dx = stroke.x - 0.5
+  const dy = stroke.y - 0.5
+  const rx = Math.cos(rad) * dx + Math.sin(rad) * dy
+  const ry = -Math.sin(rad) * dx + Math.cos(rad) * dy
+
+  return {
+    x: 0.5 + rx * (flipH ? -1 : 1),
+    y: 0.5 + ry * (flipV ? -1 : 1),
+    r: stroke.r
+  }
+}
+
+export function drawMosaic(
+  base: HTMLCanvasElement,
+  work: HTMLCanvasElement,
+  crop: Rect,
+  mosaic: MosaicState,
+  rotation: number,
+  flipH: boolean,
+  flipV: boolean
+): void {
+  if (mosaic.strokes.length === 0) return
+
+  const ctx = base.getContext('2d')
+  if (!ctx) return
+
+  const scaleX = base.width / crop.w
+  const scaleY = base.height / crop.h
+  const minWork = Math.min(work.width, work.height)
+  const blockSize = Math.max(2, Math.round(mosaic.blockSize * Math.min(base.width, base.height)))
+
+  const small = document.createElement('canvas')
+  small.width = Math.max(1, Math.ceil(base.width / blockSize))
+  small.height = Math.max(1, Math.ceil(base.height / blockSize))
+  const smallCtx = small.getContext('2d')
+  if (!smallCtx) return
+  smallCtx.imageSmoothingQuality = 'high'
+  smallCtx.drawImage(base, 0, 0, small.width, small.height)
 
   ctx.save()
-  ctx.strokeStyle = '#c4472b'
-  ctx.lineWidth = Math.max(1.5, height * 0.003)
-  ctx.setLineDash([height * 0.012, height * 0.008])
-  ctx.strokeRect(box.x - pad, box.y - pad, box.w + pad * 2, box.h + pad * 2)
+  ctx.beginPath()
+  for (const stroke of mosaic.strokes) {
+    const mapped = mosaicSourceToWork(stroke, rotation, flipH, flipV)
+    const cx = (mapped.x * work.width - crop.x) * scaleX
+    const cy = (mapped.y * work.height - crop.y) * scaleY
+    const rx = Math.max(1, stroke.r * minWork * scaleX)
+    const ry = Math.max(1, stroke.r * minWork * scaleY)
+    ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2)
+  }
+  ctx.clip()
+  ctx.imageSmoothingEnabled = false
+  ctx.drawImage(small, 0, 0, base.width, base.height)
   ctx.restore()
+}
+
+export function hitTestLayer(
+  ctx: CanvasRenderingContext2D,
+  layers: Layer[],
+  width: number,
+  height: number,
+  x: number,
+  y: number
+): string | null {
+  const pad = Math.max(6, height * 0.012)
+
+  for (let index = layers.length - 1; index >= 0; index -= 1) {
+    const layer = layers[index]
+    if (!layer.visible) continue
+
+    const dx = x - layer.x * width
+    const dy = y - layer.y * height
+    const rad = (-layer.rotation * Math.PI) / 180
+    const localX = dx * Math.cos(rad) - dy * Math.sin(rad)
+    const localY = dx * Math.sin(rad) + dy * Math.cos(rad)
+
+    if (layer.kind === 'text') {
+      const box = measureTextLayer(ctx, layer, height)
+      if (
+        localX >= box.left - pad &&
+        localX <= box.left + box.width + pad &&
+        localY >= -box.height / 2 - pad &&
+        localY <= box.height / 2 + pad
+      ) {
+        return layer.id
+      }
+    } else {
+      const half = Math.max(8, layer.size * Math.min(width, height)) / 2
+      if (Math.abs(localX) <= half + pad && Math.abs(localY) <= half + pad) {
+        return layer.id
+      }
+    }
+  }
+
+  return null
 }
 
 export type PreviewInfo = {
@@ -373,7 +669,8 @@ export function drawEditor(
   ctx.clearRect(0, 0, width, height)
   ctx.imageSmoothingQuality = 'high'
   ctx.drawImage(work, crop.x, crop.y, crop.w, crop.h, 0, 0, width, height)
-  drawTextLayers(ctx, state.texts, width, height, state.selectedTextId)
+  drawMosaic(canvas, work, crop, state.mosaic, state.rotation, state.flipH, state.flipV)
+  drawLayers(ctx, state.layers, width, height, state.selectedLayerId)
 
   return { crop, width, height }
 }
@@ -440,29 +737,6 @@ export function drawCropEditor(
   }
 }
 
-export function hitTestText(
-  ctx: CanvasRenderingContext2D,
-  layers: TextLayer[],
-  width: number,
-  height: number,
-  x: number,
-  y: number
-): string | null {
-  const pad = Math.max(6, height * 0.012)
-  for (let index = layers.length - 1; index >= 0; index -= 1) {
-    const box = measureTextLayer(ctx, layers[index], width, height)
-    if (
-      x >= box.x - pad &&
-      x <= box.x + box.w + pad &&
-      y >= box.y - pad &&
-      y <= box.y + box.h + pad
-    ) {
-      return layers[index].id
-    }
-  }
-  return null
-}
-
 function canvasToBlob(
   canvas: HTMLCanvasElement,
   type: string,
@@ -507,7 +781,8 @@ export async function renderExport(
 
   ctx.imageSmoothingQuality = 'high'
   ctx.drawImage(work, crop.x, crop.y, crop.w, crop.h, 0, 0, base.width, base.height)
-  drawTextLayers(ctx, state.texts, base.width, base.height, null)
+  drawMosaic(base, work, crop, state.mosaic, state.rotation, state.flipH, state.flipV)
+  drawLayers(ctx, state.layers, base.width, base.height, null)
 
   const out = preset === 'wechat' ? resizeSquare(base, 240) : base
   const png = await canvasToBlob(out, 'image/png')

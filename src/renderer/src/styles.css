@@ -37,6 +37,7 @@ button {
   position: relative;
   display: grid;
   grid-template-columns: 220px minmax(0, 1fr) 300px;
+  grid-template-rows: minmax(0, 1fr);
   height: 100%;
 }
 
@@ -304,6 +305,7 @@ button {
   display: flex;
   flex-direction: column;
   min-width: 0;
+  min-height: 0;
   background: var(--paper);
 }
 
@@ -370,7 +372,8 @@ button {
   display: flex;
   flex-direction: column;
   flex: 1;
-  overflow-y: auto;
+  min-height: 0;
+  overflow: hidden;
   padding: 24px;
 }
 
@@ -388,9 +391,10 @@ button {
 
 .grid-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 8px 12px;
   margin-bottom: 14px;
   color: var(--muted);
   font-size: 11.5px;
@@ -399,7 +403,53 @@ button {
 
 .head-actions {
   display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 6px;
+}
+
+.sort-select {
+  height: 24px;
+  padding: 0 7px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  outline: none;
+  background: transparent;
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.sort-select:hover,
+.sort-select:focus {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.tile-control {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 10.5px;
+}
+
+.tile-control input[type='range'] {
+  width: 56px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.tile-control span {
+  white-space: nowrap;
 }
 
 .filter-btn {
@@ -443,9 +493,22 @@ button {
   cursor: not-allowed;
 }
 
-.grid {
+.grid-viewport {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.virtual-grid {
+  position: relative;
+  width: 100%;
+}
+
+.grid-row {
+  position: absolute;
+  left: 0;
+  right: 0;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
   gap: 12px;
 }
 
@@ -674,6 +737,11 @@ button {
   color: var(--ink);
 }
 
+.icon-button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
 .detail-preview {
   display: grid;
   place-items: center;
@@ -831,6 +899,16 @@ button {
   margin-top: 14px;
 }
 
+.send-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.action:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 .action {
   display: flex;
   align-items: center;
@@ -838,12 +916,14 @@ button {
   gap: 6px;
   flex: 1;
   height: 34px;
+  padding: 0 4px;
   border: 1px solid var(--line);
   border-radius: 9px;
   background: #fff;
   color: var(--ink);
   font-family: inherit;
   font-size: 12px;
+  white-space: nowrap;
   cursor: pointer;
 }
 
@@ -1012,6 +1092,10 @@ button {
   cursor: crosshair;
 }
 
+.editor-canvas.painting {
+  cursor: crosshair;
+}
+
 .crop-size-row {
   display: flex;
   align-items: center;
@@ -1057,7 +1141,7 @@ button {
 
 .editor-tabs {
   display: flex;
-  gap: 4px;
+  gap: 3px;
   padding: 3px;
   margin-bottom: 14px;
   border-radius: 8px;
@@ -1072,7 +1156,7 @@ button {
   background: transparent;
   color: var(--muted);
   font-family: inherit;
-  font-size: 11.5px;
+  font-size: 11px;
   cursor: pointer;
 }
 
@@ -1128,6 +1212,11 @@ button {
 
 .editor-tool:hover {
   border-color: var(--accent);
+}
+
+.editor-tool:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .editor-tool.active {
@@ -1231,6 +1320,13 @@ button {
   color: var(--accent);
 }
 
+.editor-add.active {
+  border-style: solid;
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
 .text-layer-list {
   display: flex;
   flex-direction: column;
@@ -1283,6 +1379,99 @@ button {
 }
 
 .text-layer-del:hover {
+  color: var(--accent);
+}
+
+.sticker-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.sticker-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 34px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.sticker-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.layer-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.layer-row {
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+}
+
+.layer-row.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.layer-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.layer-main span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.layer-btn {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #a39c8f;
+  cursor: pointer;
+}
+
+.layer-btn:hover {
+  color: var(--accent);
+}
+
+.layer-btn:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
+.layer-btn.danger:hover {
   color: var(--accent);
 }
 
@@ -1521,11 +1710,55 @@ button {
   pointer-events: none;
 }
 
+.editor-confirm-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 55;
+  display: grid;
+  place-items: center;
+  background: rgba(28, 27, 25, 0.35);
+  backdrop-filter: blur(2px);
+}
+
+.editor-confirm {
+  width: min(320px, calc(100vw - 48px));
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: #fff;
+  box-shadow: 0 18px 48px rgba(28, 27, 25, 0.22);
+}
+
+.editor-confirm h4 {
+  margin: 0 0 6px;
+  font-size: 15px;
+}
+
+.editor-confirm p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.editor-confirm-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.editor-confirm-actions .editor-tool,
+.editor-confirm-actions .primary {
+  flex: 1;
+  height: 32px;
+  justify-content: center;
+}
+
 .toast {
   position: fixed;
   bottom: 24px;
   left: 50%;
-  z-index: 20;
+  z-index: 60;
   max-width: 320px;
   padding: 10px 14px;
   border-radius: 10px;

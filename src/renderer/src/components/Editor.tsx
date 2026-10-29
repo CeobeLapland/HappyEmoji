@@ -1,30 +1,61 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
 import {
+  AlertCircle,
+  ArrowDown,
+  ArrowRight,
+  ArrowUp,
+  Brush,
+  Circle,
+  Copy,
+  Eye,
+  EyeOff,
   FlipHorizontal2,
   FlipVertical2,
+  HelpCircle,
+  Lock,
+  MessageCircle,
   Plus,
+  Redo2,
   RotateCcw,
   RotateCw,
+  Save,
+  Share2,
   Trash2,
   Type,
+  Undo2,
+  Unlock,
   X
 } from 'lucide-react'
 import { getOriginal } from '../lib/db'
 import { useLibrary } from '../lib/library'
 import type { Asset } from '../lib/types'
 import {
+  baseNameOfPath,
+  copyImageToClipboard,
+  payloadFromBlob,
+  savePayloadAs,
+  sharePayload
+} from '../lib/send'
+import {
   aspectCrop,
   buildWorkingCanvas,
   cropHandles,
   drawCropEditor,
   drawEditor,
-  hitTestText,
+  hitTestLayer,
+  mosaicWorkToSource,
   renderExport,
   resizeCrop,
   squareCrop,
+  STICKER_KINDS,
+  STICKER_LABELS,
   type CropHandleName,
   type ExportPreset,
+  type Layer,
+  type MosaicState,
   type Rect,
+  type StickerKind,
+  type StickerLayer,
   type TextAlign,
   type TextLayer
 } from '../lib/editor'
@@ -36,7 +67,7 @@ type EditorProps = {
 }
 
 type AspectMode = 'free' | 'original' | 'square' | '4:3' | '16:9'
-type Tab = 'view' | 'crop' | 'text' | 'export'
+type Tab = 'view' | 'crop' | 'text' | 'sticker' | 'mosaic' | 'layers' | 'export'
 
 const ASPECT_OPTIONS: { label: string; mode: AspectMode }[] = [
   { label: '自由', mode: 'free' },
@@ -56,8 +87,35 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value))
 }
 
+const STICKER_ICONS = {
+  arrow: ArrowRight,
+  circle: Circle,
+  question: HelpCircle,
+  exclamation: AlertCircle,
+  bubble: MessageCircle
+}
+
+type EditorSnapshot = {
+  title: string
+  rotation: number
+  flipH: boolean
+  flipV: boolean
+  crop: Rect
+  aspectMode: AspectMode
+  preset: ExportPreset
+  layers: Layer[]
+  mosaic: MosaicState
+  selectedLayerId: string | null
+}
+
+function layerLabel(layer: Layer): string {
+  if (layer.kind === 'text') return layer.text.trim() || '空文字'
+  return STICKER_LABELS[layer.sticker]
+}
+
 export default function Editor({ asset, onClose, onSaved }: EditorProps) {
   const saveExport = useLibrary((state) => state.saveExport)
+  const notify = useLibrary((state) => state.notify)
 
   const [bitmap, setBitmap] = useState<ImageBitmap | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -77,11 +135,29 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
   const [cropWInput, setCropWInput] = useState('')
   const [cropHInput, setCropHInput] = useState('')
 
-  const [texts, setTexts] = useState<TextLayer[]>([])
-  const [selectedTextId, setSelectedTextId] = useState<string | null>(null)
+  const [layers, setLayers] = useState<Layer[]>([])
+  const [selectedLayerId, setSelectedLayerId] = useState<string | null>(null)
+  const [mosaic, setMosaic] = useState<MosaicState>({ strokes: [], blockSize: 0.025 })
+  const [mosaicActive, setMosaicActive] = useState(false)
+  const [brushSize, setBrushSize] = useState(0.06)
   const [preset, setPreset] = useState<ExportPreset>('original')
   const [saving, setSaving] = useState(false)
+  const [sending, setSending] = useState<'copy' | 'save' | 'share' | null>(null)
   const [tab, setTab] = useState<Tab>('view')
+  const [touched, setTouched] = useState(false)
+  const [confirmClose, setConfirmClose] = useState(false)
+
+  const historyRef = useRef<{ past: EditorSnapshot[]; future: EditorSnapshot[] }>({
+    past: [],
+    future: []
+  })
+  const [, setHistoryTick] = useState(0)
+  const coalesceRef = useRef<{ key: string; at: number } | null>(null)
+  const skipWorkResetRef = useRef(false)
+  const undoRef = useRef<() => void>(() => {})
+  const redoRef = useRef<() => void>(() => {})
+  const requestCloseRef = useRef<() => void>(() => {})
+  const uiRef = useRef({ confirmClose: false })
 
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const dragRef = useRef<{ id: string; offsetX: number; offsetY: number } | null>(null)
@@ -91,17 +167,46 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
     startY: number
     startCrop: Rect
   } | null>(null)
+  const mosaicDragRef = useRef(false)
+  const mosaicLastRef = useRef<{ x: number; y: number } | null>(null)
 
   useEffect(() => {
-    function handleKeyDown(event: KeyboardEvent) {
-      if (event.key !== 'Escape') return
-      const target = event.target
-      if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) return
-      onClose()
+    function isEditable(target: EventTarget | null): boolean {
+      return (
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement
+      )
     }
+
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        if (uiRef.current.confirmClose) {
+          setConfirmClose(false)
+          return
+        }
+        if (isEditable(event.target)) return
+        event.preventDefault()
+        requestCloseRef.current()
+        return
+      }
+
+      if ((event.ctrlKey || event.metaKey) && !isEditable(event.target)) {
+        const key = event.key.toLowerCase()
+        if (key === 'z') {
+          event.preventDefault()
+          if (event.shiftKey) redoRef.current()
+          else undoRef.current()
+        } else if (key === 'y') {
+          event.preventDefault()
+          redoRef.current()
+        }
+      }
+    }
+
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [onClose])
+  }, [])
 
   useEffect(() => {
     let disposed = false
@@ -137,6 +242,10 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
 
   useEffect(() => {
     if (!work) return
+    if (skipWorkResetRef.current) {
+      skipWorkResetRef.current = false
+      return
+    }
     setCrop({ x: 0, y: 0, w: work.width, h: work.height })
     setAspectMode('free')
     setCropBackup(null)
@@ -158,7 +267,12 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
   }, [aspectMode, work])
 
   const cropInfo = { width: Math.round(crop.w), height: Math.round(crop.h) }
-  const selectedText = texts.find((layer) => layer.id === selectedTextId) ?? null
+  const selectedLayer = layers.find((layer) => layer.id === selectedLayerId) ?? null
+  const selectedText = selectedLayer?.kind === 'text' ? selectedLayer : null
+  const selectedSticker = selectedLayer?.kind === 'sticker' ? selectedLayer : null
+  const textLayers = layers.filter((layer) => layer.kind === 'text')
+  const canUndo = historyRef.current.past.length > 0
+  const canRedo = historyRef.current.future.length > 0
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -166,22 +280,127 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
     if (tab === 'crop') {
       drawCropEditor(canvas, work, crop)
     } else {
-      drawEditor(canvas, work, { crop, texts, selectedTextId })
+      drawEditor(canvas, work, {
+        crop,
+        layers,
+        mosaic,
+        selectedLayerId,
+        rotation,
+        flipH,
+        flipV
+      })
     }
-  }, [work, crop, texts, selectedTextId, tab])
+  }, [work, crop, layers, mosaic, selectedLayerId, rotation, flipH, flipV, tab])
 
-  function selectTab(next: Tab) {
+  function currentSnapshot(): EditorSnapshot {
+    return {
+      title,
+      rotation,
+      flipH,
+      flipV,
+      crop: { ...crop },
+      aspectMode,
+      preset,
+      layers: structuredClone(layers),
+      mosaic: structuredClone(mosaic),
+      selectedLayerId
+    }
+  }
+
+  function applySnapshot(snapshot: EditorSnapshot): void {
+    const viewChanged =
+      snapshot.rotation !== rotation || snapshot.flipH !== flipH || snapshot.flipV !== flipV
+
+    skipWorkResetRef.current = viewChanged
+    setTitle(snapshot.title)
+    setRotation(snapshot.rotation)
+    setFlipH(snapshot.flipH)
+    setFlipV(snapshot.flipV)
+    setCrop({ ...snapshot.crop })
+    setAspectMode(snapshot.aspectMode)
+    setPreset(snapshot.preset)
+    setLayers(structuredClone(snapshot.layers))
+    setMosaic(structuredClone(snapshot.mosaic))
+    setSelectedLayerId(snapshot.selectedLayerId)
+    setCropBackup(null)
+  }
+
+  function pushHistory(key?: string): void {
+    const now = Date.now()
+    if (key && coalesceRef.current?.key === key && now - coalesceRef.current.at < 900) {
+      coalesceRef.current.at = now
+      return
+    }
+
+    const past = historyRef.current.past
+    past.push(currentSnapshot())
+    if (past.length > 50) past.shift()
+    historyRef.current.future = []
+    coalesceRef.current = key ? { key, at: now } : null
+    setTouched(true)
+    setHistoryTick((value) => value + 1)
+  }
+
+  function undo(): void {
+    const entry = historyRef.current.past.pop()
+    if (!entry) return
+
+    historyRef.current.future.push(currentSnapshot())
+    if (historyRef.current.future.length > 50) historyRef.current.future.shift()
+    applySnapshot(entry)
+    coalesceRef.current = null
+    setHistoryTick((value) => value + 1)
+  }
+
+  function redo(): void {
+    const entry = historyRef.current.future.pop()
+    if (!entry) return
+
+    historyRef.current.past.push(currentSnapshot())
+    if (historyRef.current.past.length > 50) historyRef.current.past.shift()
+    applySnapshot(entry)
+    coalesceRef.current = null
+    setHistoryTick((value) => value + 1)
+  }
+
+  function requestClose(): void {
+    if (!touched) {
+      onClose()
+      return
+    }
+    setConfirmClose(true)
+  }
+
+  undoRef.current = undo
+  redoRef.current = redo
+  requestCloseRef.current = requestClose
+  uiRef.current.confirmClose = confirmClose
+
+  function selectTab(next: Tab): void {
     if (next === 'crop' && tab !== 'crop') {
       setCropBackup({ crop, aspectMode })
     }
+    if (next !== 'mosaic') setMosaicActive(false)
     setTab(next)
   }
 
-  function rotateBy(delta: number) {
+  function rotateBy(delta: number): void {
+    pushHistory()
     setRotation((prev) => (((prev + delta) % 360) + 360) % 360)
   }
 
-  function resetView() {
+  function toggleFlipH(): void {
+    pushHistory()
+    setFlipH((value) => !value)
+  }
+
+  function toggleFlipV(): void {
+    pushHistory()
+    setFlipV((value) => !value)
+  }
+
+  function resetView(): void {
+    pushHistory()
     setRotation(0)
     setFlipH(false)
     setFlipV(false)
@@ -190,8 +409,9 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
     setPreset('original')
   }
 
-  function chooseAspect(mode: AspectMode) {
+  function chooseAspect(mode: AspectMode): void {
     if (!work) return
+    pushHistory()
     setAspectMode(mode)
     if (mode === 'free') {
       setPreset('original')
@@ -212,7 +432,8 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
     if (aspect !== 1) setPreset('original')
   }
 
-  function choosePreset(next: ExportPreset) {
+  function choosePreset(next: ExportPreset): void {
+    pushHistory()
     setPreset(next)
     if (next === 'wechat' && work) {
       setAspectMode('square')
@@ -220,13 +441,14 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
     }
   }
 
-  function resetCrop() {
+  function resetCrop(): void {
     if (!work) return
+    pushHistory()
     setAspectMode('free')
     setCrop({ x: 0, y: 0, w: work.width, h: work.height })
   }
 
-  function cancelCrop() {
+  function cancelCrop(): void {
     if (cropBackup) {
       setCrop(cropBackup.crop)
       setAspectMode(cropBackup.aspectMode)
@@ -234,7 +456,7 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
     setTab('view')
   }
 
-  function applyCropSize(axis: 'w' | 'h') {
+  function applyCropSize(axis: 'w' | 'h'): void {
     if (!work) return
     const rawW = Number.parseInt(cropWInput, 10)
     const rawH = Number.parseInt(cropHInput, 10)
@@ -273,37 +495,150 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
       w,
       h
     }
+
+    pushHistory()
     setCrop(next)
     setCropWInput(String(Math.round(next.w)))
     setCropHInput(String(Math.round(next.h)))
   }
 
-  function addText() {
+  function handleTitleChange(value: string): void {
+    pushHistory('title')
+    setTitle(value)
+  }
+
+  function addText(): void {
+    pushHistory()
+    const textCount = layers.filter((layer) => layer.kind === 'text').length
+    const spots = [
+      { x: 0.5, y: 0.5 },
+      { x: 0.5, y: 0.66 },
+      { x: 0.5, y: 0.34 },
+      { x: 0.5, y: 0.58 }
+    ]
+    const spot = spots[textCount % spots.length]
     const layer: TextLayer = {
       id: crypto.randomUUID(),
+      kind: 'text',
       text: '在这里输入',
-      x: 0.5,
-      y: 0.5,
+      x: spot.x,
+      y: spot.y,
       size: 0.12,
       color: '#ffffff',
       strokeColor: '#000000',
       strokeWidth: 0.01,
-      align: 'center'
+      align: 'center',
+      rotation: 0,
+      visible: true,
+      locked: false
     }
-    setTexts((prev) => [...prev, layer])
-    setSelectedTextId(layer.id)
+    setLayers((prev) => [...prev, layer])
+    setSelectedLayerId(layer.id)
+    setTab('text')
   }
 
-  function updateText(patch: Partial<Omit<TextLayer, 'id'>>) {
-    if (!selectedTextId) return
-    setTexts((prev) =>
-      prev.map((layer) => (layer.id === selectedTextId ? { ...layer, ...patch } : layer))
+  function addSticker(kind: StickerKind): void {
+    pushHistory()
+    const stickerCount = layers.filter((layer) => layer.kind === 'sticker').length
+    const spots = [
+      { x: 0.62, y: 0.56 },
+      { x: 0.4, y: 0.62 },
+      { x: 0.58, y: 0.4 },
+      { x: 0.42, y: 0.44 }
+    ]
+    const spot = spots[stickerCount % spots.length]
+    const layer: StickerLayer = {
+      id: crypto.randomUUID(),
+      kind: 'sticker',
+      sticker: kind,
+      x: spot.x,
+      y: spot.y,
+      size: kind === 'circle' ? 0.3 : 0.22,
+      rotation: 0,
+      color: '#ffffff',
+      strokeColor: '#111111',
+      strokeWidth: 0.012,
+      visible: true,
+      locked: false
+    }
+    setLayers((prev) => [...prev, layer])
+    setSelectedLayerId(layer.id)
+    setTab('sticker')
+  }
+
+  function updateText(
+    patch: Partial<Omit<TextLayer, 'id' | 'kind'>>,
+    key: string
+  ): void {
+    if (!selectedText) return
+    pushHistory(key)
+    setLayers((prev) =>
+      prev.map((layer) =>
+        layer.id === selectedText.id && layer.kind === 'text' ? { ...layer, ...patch } : layer
+      )
     )
   }
 
-  function removeText(id: string) {
-    setTexts((prev) => prev.filter((layer) => layer.id !== id))
-    setSelectedTextId((current) => (current === id ? null : current))
+  function updateSticker(
+    patch: Partial<Omit<StickerLayer, 'id' | 'kind'>>,
+    key: string
+  ): void {
+    if (!selectedSticker) return
+    pushHistory(key)
+    setLayers((prev) =>
+      prev.map((layer) =>
+        layer.id === selectedSticker.id && layer.kind === 'sticker'
+          ? { ...layer, ...patch }
+          : layer
+      )
+    )
+  }
+
+  function removeLayer(id: string): void {
+    pushHistory()
+    setLayers((prev) => prev.filter((layer) => layer.id !== id))
+    setSelectedLayerId((current) => (current === id ? null : current))
+  }
+
+  function toggleLayerVisible(id: string): void {
+    pushHistory()
+    setLayers((prev) =>
+      prev.map((layer) =>
+        layer.id === id ? { ...layer, visible: !layer.visible } : layer
+      )
+    )
+  }
+
+  function toggleLayerLock(id: string): void {
+    pushHistory()
+    setLayers((prev) =>
+      prev.map((layer) => (layer.id === id ? { ...layer, locked: !layer.locked } : layer))
+    )
+  }
+
+  function moveLayer(id: string, direction: 1 | -1): void {
+    const index = layers.findIndex((layer) => layer.id === id)
+    const target = index + direction
+    if (index < 0 || target < 0 || target >= layers.length) return
+
+    pushHistory()
+    setLayers((prev) => {
+      const next = [...prev]
+      const [item] = next.splice(index, 1)
+      next.splice(target, 0, item)
+      return next
+    })
+  }
+
+  function clearMosaic(): void {
+    if (mosaic.strokes.length === 0) return
+    pushHistory()
+    setMosaic((prev) => ({ ...prev, strokes: [] }))
+  }
+
+  function updateMosaicBlockSize(value: number): void {
+    pushHistory('mosaic-block')
+    setMosaic((prev) => ({ ...prev, blockSize: value }))
   }
 
   function pointFromEvent(event: PointerEvent<HTMLCanvasElement>) {
@@ -313,6 +648,29 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
       x: ((event.clientX - rect.left) / rect.width) * canvas.width,
       y: ((event.clientY - rect.top) / rect.height) * canvas.height
     }
+  }
+
+  function paintMosaicPoint(point: { x: number; y: number }, canvas: HTMLCanvasElement): void {
+    if (!work) return
+
+    const workX = crop.x + (point.x / canvas.width) * crop.w
+    const workY = crop.y + (point.y / canvas.height) * crop.h
+    const workPoint = {
+      x: workX / work.width,
+      y: workY / work.height,
+      r: brushSize
+    }
+
+    const last = mosaicLastRef.current
+    if (last) {
+      const minWork = Math.min(work.width, work.height)
+      const distance = Math.hypot(workPoint.x - last.x, workPoint.y - last.y) * minWork
+      if (distance < brushSize * minWork * 0.35) return
+    }
+
+    mosaicLastRef.current = { x: workPoint.x, y: workPoint.y }
+    const source = mosaicWorkToSource(workPoint, rotation, flipH, flipV)
+    setMosaic((prev) => ({ ...prev, strokes: [...prev.strokes, source] }))
   }
 
   function handlePointerDown(event: PointerEvent<HTMLCanvasElement>) {
@@ -348,6 +706,7 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
         return
       }
 
+      pushHistory()
       cropDragRef.current = {
         handle: name,
         startX: imageX,
@@ -358,20 +717,36 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
       return
     }
 
+    if (tab === 'mosaic' && mosaicActive) {
+      if (!work) return
+      pushHistory()
+      mosaicDragRef.current = true
+      mosaicLastRef.current = null
+      paintMosaicPoint(pointFromEvent(event), canvas)
+      canvas.setPointerCapture(event.pointerId)
+      return
+    }
+
     const ctx = canvas.getContext('2d')
     if (!ctx) return
 
     const point = pointFromEvent(event)
-    const hit = hitTestText(ctx, texts, canvas.width, canvas.height, point.x, point.y)
+    const hit = hitTestLayer(ctx, layers, canvas.width, canvas.height, point.x, point.y)
     if (!hit) {
-      setSelectedTextId(null)
+      setSelectedLayerId(null)
       return
     }
 
-    const layer = texts.find((item) => item.id === hit)
+    const layer = layers.find((item) => item.id === hit)
     if (!layer) return
 
-    setSelectedTextId(hit)
+    setSelectedLayerId(hit)
+    if (layer.locked) {
+      notify('图层已锁定，去「图层」页解锁')
+      return
+    }
+
+    pushHistory()
     dragRef.current = {
       id: hit,
       offsetX: point.x - layer.x * canvas.width,
@@ -381,9 +756,15 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
   }
 
   function handlePointerMove(event: PointerEvent<HTMLCanvasElement>) {
+    const canvas = event.currentTarget
+
+    if (mosaicDragRef.current && tab === 'mosaic') {
+      paintMosaicPoint(pointFromEvent(event), canvas)
+      return
+    }
+
     const cropDrag = cropDragRef.current
     if (cropDrag && work && tab === 'crop') {
-      const canvas = event.currentTarget
       const point = pointFromEvent(event)
       const imageX = (point.x / canvas.width) * work.width
       const imageY = (point.y / canvas.height) * work.height
@@ -404,12 +785,11 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
     const drag = dragRef.current
     if (!drag) return
 
-    const canvas = event.currentTarget
     const point = pointFromEvent(event)
     const x = clamp((point.x - drag.offsetX) / canvas.width, 0, 1)
     const y = clamp((point.y - drag.offsetY) / canvas.height, 0, 1)
 
-    setTexts((prev) =>
+    setLayers((prev) =>
       prev.map((layer) => (layer.id === drag.id ? { ...layer, x, y } : layer))
     )
   }
@@ -417,41 +797,130 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
   function handlePointerUp(event: PointerEvent<HTMLCanvasElement>) {
     dragRef.current = null
     cropDragRef.current = null
+    mosaicDragRef.current = false
+    mosaicLastRef.current = null
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId)
     }
   }
 
+  async function renderCurrent(): Promise<{ blob: Blob; name: string }> {
+    if (!work) throw new Error('画面还没准备好')
+    const result = await renderExport(
+      work,
+      {
+        crop,
+        layers,
+        mosaic,
+        selectedLayerId: null,
+        rotation,
+        flipH,
+        flipV
+      },
+      preset
+    )
+    return { blob: result.blob, name: `${title.trim() || asset.name}_编辑` }
+  }
+
+  function reportError(error: unknown, fallback: string) {
+    setExportError(error instanceof Error ? error.message : fallback)
+  }
+
   async function handleExport() {
-    if (!work || saving) return
+    if (!work || saving || sending) return
     setSaving(true)
     setExportError(null)
 
     try {
-      const result = await renderExport(
-        work,
-        { crop, texts, selectedTextId: null },
-        preset
-      )
-      const name = `${title.trim() || asset.name}_编辑`
-      const newId = await saveExport(result.blob, name)
+      const result = await renderCurrent()
+      const newId = await saveExport(result.blob, result.name)
       onSaved(newId)
     } catch (error) {
-      setExportError(error instanceof Error ? error.message : '导出失败，请重试')
+      reportError(error, '导出失败，请重试')
       setSaving(false)
+    }
+  }
+
+  async function handleCopyImage() {
+    if (sending || saving || !work) return
+    setSending('copy')
+    setExportError(null)
+
+    try {
+      const result = await renderCurrent()
+      await copyImageToClipboard(await payloadFromBlob(result.blob, result.name))
+      notify(
+        preset === 'wechat'
+          ? '已复制微信规格图片，去聊天窗口粘贴即可'
+          : '已复制图片，去聊天窗口粘贴即可'
+      )
+    } catch (error) {
+      reportError(error, '复制失败，请重试')
+    } finally {
+      setSending(null)
+    }
+  }
+
+  async function handleSaveAs() {
+    if (sending || saving || !work) return
+    setSending('save')
+    setExportError(null)
+
+    try {
+      const result = await renderCurrent()
+      const path = await savePayloadAs(await payloadFromBlob(result.blob, result.name))
+      notify(path ? `已另存为「${baseNameOfPath(path)}」` : '已取消另存为')
+    } catch (error) {
+      reportError(error, '保存失败，请重试')
+    } finally {
+      setSending(null)
+    }
+  }
+
+  async function handleShare() {
+    if (sending || saving || !work) return
+    setSending('share')
+    setExportError(null)
+
+    try {
+      const result = await renderCurrent()
+      await sharePayload(await payloadFromBlob(result.blob, result.name))
+      notify('文件已复制，可直接粘贴到聊天窗口发送')
+    } catch (error) {
+      reportError(error, '分享失败，请重试')
+    } finally {
+      setSending(null)
     }
   }
 
   return (
     <div className="editor-overlay">
       <header className="editor-topbar">
-        <button className="icon-button" type="button" onClick={onClose} title="关闭编辑">
+        <button className="icon-button" type="button" onClick={requestClose} title="关闭编辑">
           <X size={18} />
+        </button>
+        <button
+          className="icon-button"
+          type="button"
+          onClick={undo}
+          disabled={!canUndo}
+          title="撤销 Ctrl+Z"
+        >
+          <Undo2 size={16} />
+        </button>
+        <button
+          className="icon-button"
+          type="button"
+          onClick={redo}
+          disabled={!canRedo}
+          title="重做 Ctrl+Shift+Z"
+        >
+          <Redo2 size={16} />
         </button>
         <input
           className="editor-title-input"
           value={title}
-          onChange={(event) => setTitle(event.target.value)}
+          onChange={(event) => handleTitleChange(event.target.value)}
           aria-label="表情包名称"
         />
         <span className="editor-badge">
@@ -463,7 +932,7 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
           className="primary"
           type="button"
           onClick={() => void handleExport()}
-          disabled={saving || !work}
+          disabled={saving || sending !== null || !work}
         >
           {saving ? '导出中…' : '导出'}
         </button>
@@ -476,7 +945,9 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
             <div className="editor-canvas-wrap">
               <canvas
                 ref={canvasRef}
-                className={`editor-canvas ${tab === 'crop' ? 'cropping' : ''}`}
+                className={`editor-canvas ${tab === 'crop' ? 'cropping' : ''} ${
+                  tab === 'mosaic' && mosaicActive ? 'painting' : ''
+                }`}
                 onPointerDown={handlePointerDown}
                 onPointerMove={handlePointerMove}
                 onPointerUp={handlePointerUp}
@@ -494,6 +965,9 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
                 { key: 'view', label: '画面' },
                 { key: 'crop', label: '裁剪' },
                 { key: 'text', label: '文字' },
+                { key: 'sticker', label: '贴纸' },
+                { key: 'mosaic', label: '马赛克' },
+                { key: 'layers', label: '图层' },
                 { key: 'export', label: '导出' }
               ] as { key: Tab; label: string }[]
             ).map((item) => (
@@ -526,7 +1000,7 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
                   <button
                     className={`editor-tool ${flipH ? 'active' : ''}`}
                     type="button"
-                    onClick={() => setFlipH((value) => !value)}
+                    onClick={toggleFlipH}
                   >
                     <FlipHorizontal2 size={14} />
                     水平
@@ -534,7 +1008,7 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
                   <button
                     className={`editor-tool ${flipV ? 'active' : ''}`}
                     type="button"
-                    onClick={() => setFlipV((value) => !value)}
+                    onClick={toggleFlipV}
                   >
                     <FlipVertical2 size={14} />
                     垂直
@@ -641,17 +1115,17 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
                 添加文字
               </button>
 
-              {texts.length > 0 && (
+              {textLayers.length > 0 && (
                 <div className="text-layer-list">
-                  {texts.map((layer) => (
+                  {[...textLayers].reverse().map((layer) => (
                     <div
-                      className={`text-layer ${selectedTextId === layer.id ? 'active' : ''}`}
+                      className={`text-layer ${selectedLayerId === layer.id ? 'active' : ''}`}
                       key={layer.id}
                     >
                       <button
                         className="text-layer-main"
                         type="button"
-                        onClick={() => setSelectedTextId(layer.id)}
+                        onClick={() => setSelectedLayerId(layer.id)}
                       >
                         <Type size={12} />
                         <span>{layer.text || '空文字'}</span>
@@ -659,7 +1133,7 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
                       <button
                         className="text-layer-del"
                         type="button"
-                        onClick={() => removeText(layer.id)}
+                        onClick={() => removeLayer(layer.id)}
                         title="删除这段文字"
                       >
                         <Trash2 size={12} />
@@ -674,7 +1148,9 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
                   <textarea
                     className="note-input"
                     value={selectedText.text}
-                    onChange={(event) => updateText({ text: event.target.value })}
+                    onChange={(event) =>
+                      updateText({ text: event.target.value }, `text-${selectedText.id}`)
+                    }
                     rows={3}
                     placeholder="输入文字，支持换行"
                   />
@@ -688,7 +1164,30 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
                       max={0.3}
                       step={0.005}
                       value={selectedText.size}
-                      onChange={(event) => updateText({ size: Number(event.target.value) })}
+                      onChange={(event) =>
+                        updateText(
+                          { size: Number(event.target.value) },
+                          `text-size-${selectedText.id}`
+                        )
+                      }
+                    />
+                  </label>
+                  <label className="editor-slider">
+                    <span>
+                      旋转 <b>{Math.round(selectedText.rotation)}°</b>
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={360}
+                      step={1}
+                      value={selectedText.rotation}
+                      onChange={(event) =>
+                        updateText(
+                          { rotation: Number(event.target.value) },
+                          `text-rotation-${selectedText.id}`
+                        )
+                      }
                     />
                   </label>
                   <label className="editor-slider">
@@ -702,7 +1201,10 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
                       step={0.002}
                       value={selectedText.strokeWidth}
                       onChange={(event) =>
-                        updateText({ strokeWidth: Number(event.target.value) })
+                        updateText(
+                          { strokeWidth: Number(event.target.value) },
+                          `text-stroke-${selectedText.id}`
+                        )
                       }
                     />
                   </label>
@@ -712,7 +1214,12 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
                       <input
                         type="color"
                         value={selectedText.color}
-                        onChange={(event) => updateText({ color: event.target.value })}
+                        onChange={(event) =>
+                          updateText(
+                            { color: event.target.value },
+                            `text-color-${selectedText.id}`
+                          )
+                        }
                       />
                     </label>
                     <label>
@@ -720,7 +1227,12 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
                       <input
                         type="color"
                         value={selectedText.strokeColor}
-                        onChange={(event) => updateText({ strokeColor: event.target.value })}
+                        onChange={(event) =>
+                          updateText(
+                            { strokeColor: event.target.value },
+                            `text-stroke-color-${selectedText.id}`
+                          )
+                        }
                       />
                     </label>
                   </div>
@@ -730,7 +1242,9 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
                         key={align}
                         className={selectedText.align === align ? 'active' : ''}
                         type="button"
-                        onClick={() => updateText({ align })}
+                        onClick={() =>
+                          updateText({ align }, `text-align-${selectedText.id}`)
+                        }
                       >
                         {align === 'left' ? '左' : align === 'center' ? '中' : '右'}
                       </button>
@@ -742,11 +1256,14 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
                         key={item.name}
                         type="button"
                         onClick={() =>
-                          updateText({
-                            color: item.color,
-                            strokeColor: item.strokeColor,
-                            strokeWidth: item.strokeWidth
-                          })
+                          updateText(
+                            {
+                              color: item.color,
+                              strokeColor: item.strokeColor,
+                              strokeWidth: item.strokeWidth
+                            },
+                            `text-preset-${selectedText.id}`
+                          )
                         }
                       >
                         {item.name}
@@ -756,49 +1273,368 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
                 </>
               ) : (
                 <p className="editor-note">
-                  添加一段文字后，可在画布上拖动，也可以在这里改字号和描边。
+                  添加一段文字后，可在画布上拖动，也可以在这里改字号、旋转和描边。
                 </p>
               )}
             </section>
           )}
 
-          {tab === 'export' && (
+          {tab === 'sticker' && (
+            <>
+              <section className="editor-section">
+                <h5>贴纸</h5>
+                <div className="sticker-grid">
+                  {STICKER_KINDS.map((kind) => {
+                    const Icon = STICKER_ICONS[kind]
+                    return (
+                      <button
+                        className="sticker-btn"
+                        key={kind}
+                        type="button"
+                        onClick={() => addSticker(kind)}
+                      >
+                        <Icon size={16} />
+                        <span>{STICKER_LABELS[kind]}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+                <p className="editor-note">
+                  点一下加到画面中央；选中后可在画布上拖动，也能在这里缩放和旋转。
+                </p>
+              </section>
+
+              {selectedSticker ? (
+                <section className="editor-section">
+                  <h5>选中的贴纸</h5>
+                  <label className="editor-slider">
+                    <span>
+                      大小 <b>{Math.round(selectedSticker.size * 100)}%</b>
+                    </span>
+                    <input
+                      type="range"
+                      min={0.06}
+                      max={0.6}
+                      step={0.005}
+                      value={selectedSticker.size}
+                      onChange={(event) =>
+                        updateSticker(
+                          { size: Number(event.target.value) },
+                          `sticker-size-${selectedSticker.id}`
+                        )
+                      }
+                    />
+                  </label>
+                  <label className="editor-slider">
+                    <span>
+                      旋转 <b>{Math.round(selectedSticker.rotation)}°</b>
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={360}
+                      step={1}
+                      value={selectedSticker.rotation}
+                      onChange={(event) =>
+                        updateSticker(
+                          { rotation: Number(event.target.value) },
+                          `sticker-rotation-${selectedSticker.id}`
+                        )
+                      }
+                    />
+                  </label>
+                  <label className="editor-slider">
+                    <span>
+                      描边 <b>{(selectedSticker.strokeWidth * 100).toFixed(1)}%</b>
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={0.04}
+                      step={0.002}
+                      value={selectedSticker.strokeWidth}
+                      onChange={(event) =>
+                        updateSticker(
+                          { strokeWidth: Number(event.target.value) },
+                          `sticker-stroke-${selectedSticker.id}`
+                        )
+                      }
+                    />
+                  </label>
+                  <div className="editor-colors">
+                    <label>
+                      颜色
+                      <input
+                        type="color"
+                        value={selectedSticker.color}
+                        onChange={(event) =>
+                          updateSticker(
+                            { color: event.target.value },
+                            `sticker-color-${selectedSticker.id}`
+                          )
+                        }
+                      />
+                    </label>
+                    <label>
+                      描边
+                      <input
+                        type="color"
+                        value={selectedSticker.strokeColor}
+                        onChange={(event) =>
+                          updateSticker(
+                            { strokeColor: event.target.value },
+                            `sticker-stroke-color-${selectedSticker.id}`
+                          )
+                        }
+                      />
+                    </label>
+                  </div>
+                  <button
+                    className="editor-link"
+                    type="button"
+                    onClick={() => removeLayer(selectedSticker.id)}
+                  >
+                    删除这个贴纸
+                  </button>
+                </section>
+              ) : (
+                <p className="editor-note">先加一个贴纸，再调整它的样式。</p>
+              )}
+            </>
+          )}
+
+          {tab === 'mosaic' && (
             <section className="editor-section">
-              <h5>导出</h5>
-              <div className="editor-options">
+              <h5>局部马赛克</h5>
+              <button
+                className={`editor-add ${mosaicActive ? 'active' : ''}`}
+                type="button"
+                onClick={() => setMosaicActive((value) => !value)}
+              >
+                <Brush size={14} />
+                {mosaicActive ? '停止涂抹' : '开始涂抹'}
+              </button>
+              <label className="editor-slider">
+                <span>
+                  笔刷 <b>{Math.round(brushSize * 100)}%</b>
+                </span>
+                <input
+                  type="range"
+                  min={0.02}
+                  max={0.16}
+                  step={0.005}
+                  value={brushSize}
+                  onChange={(event) => setBrushSize(Number(event.target.value))}
+                />
+              </label>
+              <label className="editor-slider">
+                <span>
+                  颗粒 <b>{(mosaic.blockSize * 100).toFixed(1)}%</b>
+                </span>
+                <input
+                  type="range"
+                  min={0.01}
+                  max={0.06}
+                  step={0.002}
+                  value={mosaic.blockSize}
+                  onChange={(event) => updateMosaicBlockSize(Number(event.target.value))}
+                />
+              </label>
+              <div className="editor-tools">
                 <button
-                  className={preset === 'wechat' ? 'active' : ''}
+                  className="editor-tool"
                   type="button"
-                  onClick={() => choosePreset('wechat')}
+                  onClick={clearMosaic}
+                  disabled={mosaic.strokes.length === 0}
                 >
-                  微信表情
-                </button>
-                <button
-                  className={preset === 'original' ? 'active' : ''}
-                  type="button"
-                  onClick={() => choosePreset('original')}
-                >
-                  原图尺寸
+                  清除马赛克
                 </button>
               </div>
               <p className="editor-note">
-                {preset === 'wechat'
-                  ? '1:1 · 240×240 · 不超过 500KB。超限时会自动转 JPEG，透明背景会丢失。'
-                  : `保持当前裁剪 ${cropInfo.width}×${cropInfo.height} · PNG`}
+                在画布上拖动涂抹；马赛克只作用于底图，文字和贴纸会盖在上面。
+                已涂抹 {mosaic.strokes.length} 笔。
               </p>
-              {exportError && <div className="editor-error">{exportError}</div>}
-              <button
-                className="editor-save"
-                type="button"
-                onClick={() => void handleExport()}
-                disabled={saving || !work}
-              >
-                {saving ? '导出中…' : '导出为新表情包'}
-              </button>
             </section>
+          )}
+
+          {tab === 'layers' && (
+            <section className="editor-section">
+              <h5>图层</h5>
+              {layers.length === 0 ? (
+                <p className="editor-note">添加文字或贴纸后，会在这里出现。</p>
+              ) : (
+                <div className="layer-list">
+                  {[...layers].reverse().map((layer) => {
+                    const index = layers.findIndex((item) => item.id === layer.id)
+                    const Icon =
+                      layer.kind === 'text' ? Type : STICKER_ICONS[layer.sticker]
+                    return (
+                      <div
+                        className={`layer-row ${selectedLayerId === layer.id ? 'active' : ''}`}
+                        key={layer.id}
+                      >
+                        <button
+                          className="layer-main"
+                          type="button"
+                          onClick={() => setSelectedLayerId(layer.id)}
+                        >
+                          <Icon size={12} />
+                          <span>{layerLabel(layer)}</span>
+                        </button>
+                        <button
+                          className="layer-btn"
+                          type="button"
+                          title={layer.visible ? '隐藏图层' : '显示图层'}
+                          onClick={() => toggleLayerVisible(layer.id)}
+                        >
+                          {layer.visible ? <Eye size={12} /> : <EyeOff size={12} />}
+                        </button>
+                        <button
+                          className="layer-btn"
+                          type="button"
+                          title={layer.locked ? '解锁图层' : '锁定图层'}
+                          onClick={() => toggleLayerLock(layer.id)}
+                        >
+                          {layer.locked ? <Lock size={12} /> : <Unlock size={12} />}
+                        </button>
+                        <button
+                          className="layer-btn"
+                          type="button"
+                          title="上移一层"
+                          onClick={() => moveLayer(layer.id, 1)}
+                          disabled={index === layers.length - 1}
+                        >
+                          <ArrowUp size={12} />
+                        </button>
+                        <button
+                          className="layer-btn"
+                          type="button"
+                          title="下移一层"
+                          onClick={() => moveLayer(layer.id, -1)}
+                          disabled={index === 0}
+                        >
+                          <ArrowDown size={12} />
+                        </button>
+                        <button
+                          className="layer-btn danger"
+                          type="button"
+                          title="删除图层"
+                          onClick={() => removeLayer(layer.id)}
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+              <p className="editor-note">
+                列表从上到下对应画面的上层到下层。锁定的图层不能拖动。
+              </p>
+            </section>
+          )}
+
+          {tab === 'export' && (
+            <>
+              <section className="editor-section">
+                <h5>导出</h5>
+                <div className="editor-options">
+                  <button
+                    className={preset === 'wechat' ? 'active' : ''}
+                    type="button"
+                    onClick={() => choosePreset('wechat')}
+                  >
+                    微信表情
+                  </button>
+                  <button
+                    className={preset === 'original' ? 'active' : ''}
+                    type="button"
+                    onClick={() => choosePreset('original')}
+                  >
+                    原图尺寸
+                  </button>
+                </div>
+                <p className="editor-note">
+                  {preset === 'wechat'
+                    ? '1:1 · 240×240 · 不超过 500KB。超限时会自动转 JPEG，透明背景会丢失。'
+                    : `保持当前裁剪 ${cropInfo.width}×${cropInfo.height} · PNG`}
+                </p>
+                {exportError && <div className="editor-error">{exportError}</div>}
+                <button
+                  className="editor-save"
+                  type="button"
+                  onClick={() => void handleExport()}
+                  disabled={saving || sending !== null || !work}
+                >
+                  {saving ? '导出中…' : '导出为新表情包'}
+                </button>
+              </section>
+
+              <section className="editor-section">
+                <h5>发送</h5>
+                <div className="editor-tools">
+                  <button
+                    className="editor-tool"
+                    type="button"
+                    onClick={() => void handleCopyImage()}
+                    disabled={sending !== null || saving || !work}
+                  >
+                    <Copy size={14} />
+                    {sending === 'copy' ? '复制中…' : '复制图片'}
+                  </button>
+                  <button
+                    className="editor-tool"
+                    type="button"
+                    onClick={() => void handleSaveAs()}
+                    disabled={sending !== null || saving || !work}
+                  >
+                    <Save size={14} />
+                    {sending === 'save' ? '保存中…' : '另存为'}
+                  </button>
+                  <button
+                    className="editor-tool"
+                    type="button"
+                    onClick={() => void handleShare()}
+                    disabled={sending !== null || saving || !work}
+                  >
+                    <Share2 size={14} />
+                    {sending === 'share' ? '分享中…' : '分享'}
+                  </button>
+                </div>
+                <p className="editor-note">
+                  不想入库时可以直接用这里：复制图片后到聊天窗口粘贴，分享会复制文件。
+                </p>
+              </section>
+            </>
           )}
         </aside>
       </div>
+
+      {confirmClose && (
+        <div
+          className="editor-confirm-backdrop"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setConfirmClose(false)
+          }}
+        >
+          <div className="editor-confirm">
+            <h4>放弃这次编辑？</h4>
+            <p>关闭后，文字、贴纸和马赛克的修改都会丢失。</p>
+            <div className="editor-confirm-actions">
+              <button
+                className="editor-tool"
+                type="button"
+                onClick={() => setConfirmClose(false)}
+              >
+                继续编辑
+              </button>
+              <button className="primary" type="button" onClick={onClose}>
+                放弃并关闭
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

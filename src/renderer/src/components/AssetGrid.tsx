@@ -1,0 +1,205 @@
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { getThumb } from '../lib/db'
+import { GRID_GAP } from '../lib/grid'
+import type { Asset } from '../lib/types'
+
+const OVERSCAN_ROWS = 2
+
+function Thumb({ id }: { id: string }) {
+  const [url, setUrl] = useState<string | null>(null)
+
+  useEffect(() => {
+    let disposed = false
+    let objectUrl: string | null = null
+
+    void getThumb(id).then((blob) => {
+      if (disposed || !blob) return
+      objectUrl = URL.createObjectURL(blob)
+      setUrl(objectUrl)
+    })
+
+    return () => {
+      disposed = true
+      if (objectUrl) URL.revokeObjectURL(objectUrl)
+    }
+  }, [id])
+
+  return url ? (
+    <img className="thumb" src={url} alt="" draggable={false} />
+  ) : (
+    <span className="thumb-empty" />
+  )
+}
+
+type AssetGridProps = {
+  assets: Asset[]
+  tileSize: number
+  inTrash: boolean
+  selectMode: boolean
+  selectedId: string | null
+  selectedIds: string[]
+  resetKey: string
+  onSelect: (id: string) => void
+  onColumnsChange: (columns: number) => void
+}
+
+export default function AssetGrid({
+  assets,
+  tileSize,
+  inTrash,
+  selectMode,
+  selectedId,
+  selectedIds,
+  resetKey,
+  onSelect,
+  onColumnsChange
+}: AssetGridProps) {
+  const viewportRef = useRef<HTMLDivElement>(null)
+  const frameRef = useRef(0)
+  const lastSelectedRef = useRef<string | null>(null)
+  const [layout, setLayout] = useState({ width: 0, height: 0, scrollTop: 0 })
+
+  useEffect(() => {
+    const element = viewportRef.current
+    if (!element) return
+
+    const measure = () => {
+      setLayout((prev) => ({
+        ...prev,
+        width: element.clientWidth,
+        height: element.clientHeight
+      }))
+    }
+
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [])
+
+  useEffect(() => {
+    const element = viewportRef.current
+    if (!element) return
+    element.scrollTop = 0
+    setLayout((prev) => ({ ...prev, scrollTop: 0 }))
+  }, [resetKey])
+
+  useEffect(() => {
+    return () => cancelAnimationFrame(frameRef.current)
+  }, [])
+
+  const columns = Math.max(1, Math.floor((layout.width + GRID_GAP) / (tileSize + GRID_GAP)))
+  const tileWidth =
+    layout.width > 0 ? (layout.width - GRID_GAP * (columns - 1)) / columns : tileSize
+  const rowHeight = tileWidth + GRID_GAP
+  const rowCount = Math.ceil(assets.length / columns)
+  const totalHeight = rowCount > 0 ? rowCount * rowHeight - GRID_GAP : 0
+
+  useEffect(() => {
+    if (layout.width > 0) onColumnsChange(columns)
+  }, [columns, layout.width, onColumnsChange])
+
+  useEffect(() => {
+    const element = viewportRef.current
+    if (!element) return
+    const max = Math.max(0, totalHeight - element.clientHeight)
+    if (element.scrollTop <= max) return
+    element.scrollTop = max
+    setLayout((prev) => ({ ...prev, scrollTop: max }))
+  }, [totalHeight])
+
+  useEffect(() => {
+    if (!selectedId) {
+      lastSelectedRef.current = null
+      return
+    }
+    if (layout.width === 0 || lastSelectedRef.current === selectedId) return
+
+    const element = viewportRef.current
+    if (!element) return
+
+    const index = assets.findIndex((asset) => asset.id === selectedId)
+    if (index < 0) return
+    lastSelectedRef.current = selectedId
+
+    const rowTop = Math.floor(index / columns) * rowHeight
+    if (rowTop < element.scrollTop) {
+      element.scrollTop = rowTop
+      setLayout((prev) => ({ ...prev, scrollTop: element.scrollTop }))
+    } else if (rowTop + rowHeight > element.scrollTop + element.clientHeight) {
+      element.scrollTop = rowTop + rowHeight - element.clientHeight
+      setLayout((prev) => ({ ...prev, scrollTop: element.scrollTop }))
+    }
+  }, [selectedId, assets, columns, rowHeight, layout.width])
+
+  function handleScroll() {
+    if (frameRef.current) return
+    frameRef.current = requestAnimationFrame(() => {
+      frameRef.current = 0
+      const element = viewportRef.current
+      if (!element) return
+      setLayout((prev) => ({ ...prev, scrollTop: element.scrollTop }))
+    })
+  }
+
+  const startRow = Math.max(0, Math.floor(layout.scrollTop / rowHeight) - OVERSCAN_ROWS)
+  const endRow = Math.min(
+    rowCount,
+    Math.ceil((layout.scrollTop + layout.height) / rowHeight) + OVERSCAN_ROWS
+  )
+
+  const rows: ReactNode[] = []
+  if (layout.width > 0) {
+    for (let row = startRow; row < endRow; row += 1) {
+      const start = row * columns
+      const rowAssets = assets.slice(start, start + columns)
+
+      rows.push(
+        <div
+          className="grid-row"
+          key={row}
+          style={{
+            top: row * rowHeight,
+            gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`
+          }}
+        >
+          {rowAssets.map((asset) => {
+            const checked = selectedIds.includes(asset.id)
+            return (
+              <button
+                className={`card ${
+                  (selectMode ? checked : selectedId === asset.id) ? 'selected' : ''
+                } ${selectMode ? 'selecting' : ''}`}
+                key={asset.id}
+                type="button"
+                title={asset.name}
+                onClick={() => onSelect(asset.id)}
+              >
+                <Thumb id={asset.id} />
+                <span className="card-name">{asset.name}</span>
+                {inTrash ? (
+                  <span className="card-badge">回收站</span>
+                ) : asset.type === 'animated' ? (
+                  <span className="card-badge">GIF</span>
+                ) : null}
+                {selectMode && (
+                  <span className={`card-check ${checked ? 'on' : ''}`}>
+                    {checked ? '✓' : ''}
+                  </span>
+                )}
+              </button>
+            )
+          })}
+        </div>
+      )
+    }
+  }
+
+  return (
+    <div className="grid-viewport" ref={viewportRef} onScroll={handleScroll}>
+      <div className="virtual-grid" style={{ height: totalHeight }}>
+        {rows}
+      </div>
+    </div>
+  )
+}

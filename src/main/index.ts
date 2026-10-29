@@ -1,6 +1,7 @@
-import { app, shell, BrowserWindow, ipcMain, dialog } from 'electron'
+import { app, shell, BrowserWindow, ipcMain, dialog, clipboard, ClipboardItem } from 'electron'
 import { basename, join } from 'path'
-import { readFile, writeFile } from 'fs/promises'
+import { mkdir, readFile, writeFile } from 'fs/promises'
+import { pathToFileURL } from 'url'
 import type { PickedImage } from '../shared/types'
 
 const debugPort = process.env['HAPPY_DEBUG_PORT']
@@ -54,6 +55,71 @@ async function openLibrary(): Promise<Uint8Array | null> {
   return new Uint8Array(await readFile(result.filePaths[0]))
 }
 
+const EXTENSION_BY_MIME: Record<string, string> = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/gif': 'gif',
+  'image/webp': 'webp'
+}
+
+const FORMAT_NAME_BY_EXTENSION: Record<string, string> = {
+  png: 'PNG 图片',
+  jpg: 'JPEG 图片',
+  gif: 'GIF 动图',
+  webp: 'WebP 图片'
+}
+
+function safeImageFileName(fileName: string, extension: string): string {
+  const base = fileName
+    .replace(/\.(png|jpe?g|gif|webp)$/i, '')
+    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_')
+    .trim()
+
+  return `${(base || '表情包').slice(0, 100)}.${extension}`
+}
+
+async function copyImage(_event: unknown, data: Uint8Array, mime: string): Promise<void> {
+  const type = mime === 'image/jpeg' ? 'image/jpeg' : 'image/png'
+  await clipboard.write([
+    new ClipboardItem({ [type]: new Blob([Buffer.from(data)], { type }) })
+  ])
+}
+
+async function copyImageFile(
+  _event: unknown,
+  data: Uint8Array,
+  fileName: string,
+  mime: string
+): Promise<void> {
+  const extension = EXTENSION_BY_MIME[mime] ?? 'png'
+  const targetDir = join(app.getPath('temp'), 'HappyEmoji', 'share')
+  await mkdir(targetDir, { recursive: true })
+
+  const target = join(targetDir, `${Date.now()}-${safeImageFileName(fileName, extension)}`)
+  await writeFile(target, Buffer.from(data))
+  await clipboard.write([
+    new ClipboardItem({ 'text/uri-list': pathToFileURL(target).href })
+  ])
+}
+
+async function saveImage(
+  _event: unknown,
+  data: Uint8Array,
+  fileName: string,
+  mime: string
+): Promise<string | null> {
+  const extension = EXTENSION_BY_MIME[mime] ?? 'png'
+  const result = await dialog.showSaveDialog({
+    title: '保存表情包',
+    defaultPath: join(app.getPath('pictures'), safeImageFileName(fileName, extension)),
+    filters: [{ name: FORMAT_NAME_BY_EXTENSION[extension], extensions: [extension] }]
+  })
+
+  if (result.canceled || !result.filePath) return null
+  await writeFile(result.filePath, Buffer.from(data))
+  return result.filePath
+}
+
 function createWindow(): void {
   const window = new BrowserWindow({
     width: 1280,
@@ -91,6 +157,9 @@ app.whenReady().then(() => {
   ipcMain.handle('dialog:pick-images', pickImages)
   ipcMain.handle('dialog:save-library', saveLibrary)
   ipcMain.handle('dialog:open-library', openLibrary)
+  ipcMain.handle('dialog:save-image', saveImage)
+  ipcMain.handle('clipboard:copy-image', copyImage)
+  ipcMain.handle('clipboard:copy-file', copyImageFile)
   createWindow()
 
   app.on('activate', () => {

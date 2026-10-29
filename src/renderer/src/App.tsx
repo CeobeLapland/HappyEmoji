@@ -1,49 +1,46 @@
 import { useEffect, useMemo, useState, type DragEvent } from 'react'
 import {
+  Copy,
   FolderOpen,
   Image as ImageIcon,
+  LayoutGrid,
   Pencil,
   RotateCcw,
+  Save,
   Search,
   Settings,
+  Share2,
   Sparkles,
   Star,
   Trash2,
   X
 } from 'lucide-react'
+import AssetGrid from './components/AssetGrid'
 import BatchBar from './components/BatchBar'
 import Editor from './components/Editor'
 import SettingsPanel from './components/SettingsPanel'
 import SidebarCollections from './components/SidebarCollections'
-import { getOriginal, getThumb } from './lib/db'
+import { getOriginal } from './lib/db'
+import {
+  readSort,
+  readTileSize,
+  rememberSort,
+  rememberTileSize,
+  SORT_OPTIONS,
+  sortAssets,
+  TILE_SIZE_MAX,
+  TILE_SIZE_MIN,
+  type SortKey
+} from './lib/grid'
 import { useLibrary } from './lib/library'
+import {
+  baseNameOfPath,
+  copyImageToClipboard,
+  payloadFromAsset,
+  savePayloadAs,
+  sharePayload
+} from './lib/send'
 import type { Asset } from './lib/types'
-
-function Thumb({ id }: { id: string }) {
-  const [url, setUrl] = useState<string | null>(null)
-
-  useEffect(() => {
-    let disposed = false
-    let objectUrl: string | null = null
-
-    void getThumb(id).then((blob) => {
-      if (disposed || !blob) return
-      objectUrl = URL.createObjectURL(blob)
-      setUrl(objectUrl)
-    })
-
-    return () => {
-      disposed = true
-      if (objectUrl) URL.revokeObjectURL(objectUrl)
-    }
-  }, [id])
-
-  return url ? (
-    <img className="thumb" src={url} alt="" draggable={false} />
-  ) : (
-    <span className="thumb-empty" />
-  )
-}
 
 function useOriginalUrl(id: string | null): string | null {
   const [url, setUrl] = useState<string | null>(null)
@@ -121,10 +118,12 @@ function DetailPanel({
   const collections = useLibrary((state) => state.collections)
   const addAssetsToCollection = useLibrary((state) => state.addAssetsToCollection)
   const removeAssetFromCollection = useLibrary((state) => state.removeAssetFromCollection)
+  const notify = useLibrary((state) => state.notify)
 
   const [note, setNote] = useState(asset.note ?? '')
   const [tagDraft, setTagDraft] = useState('')
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const [sendBusy, setSendBusy] = useState<'copy' | 'save' | 'share' | null>(null)
   const previewUrl = useOriginalUrl(asset.id)
   const tags = asset.tags ?? []
   const assetCollections = collections.filter((collection) =>
@@ -138,6 +137,7 @@ function DetailPanel({
     setNote(asset.note ?? '')
     setTagDraft('')
     setConfirmDelete(false)
+    setSendBusy(null)
   }, [asset.id])
 
   useEffect(() => {
@@ -165,6 +165,53 @@ function DetailPanel({
     if (!value) return
     void addTag(asset.id, value)
     setTagDraft('')
+  }
+
+  async function handleCopyImage() {
+    if (sendBusy) return
+    setSendBusy('copy')
+    try {
+      await copyImageToClipboard(await payloadFromAsset(asset))
+      notify(
+        asset.type === 'animated'
+          ? '已复制首帧；动图建议用「分享」或「另存为」'
+          : '已复制图片，去聊天窗口粘贴即可'
+      )
+    } catch {
+      notify('复制失败，请重试')
+    } finally {
+      setSendBusy(null)
+    }
+  }
+
+  async function handleSaveAs() {
+    if (sendBusy) return
+    setSendBusy('save')
+    try {
+      const path = await savePayloadAs(await payloadFromAsset(asset))
+      notify(path ? `已另存为「${baseNameOfPath(path)}」` : '已取消另存为')
+    } catch {
+      notify('保存失败，请重试')
+    } finally {
+      setSendBusy(null)
+    }
+  }
+
+  async function handleShare() {
+    if (sendBusy) return
+    setSendBusy('share')
+    try {
+      await sharePayload(await payloadFromAsset(asset))
+      notify(
+        asset.type === 'animated'
+          ? '文件已复制，可直接粘贴到聊天窗口发送（保留动画）'
+          : '文件已复制，可直接粘贴到聊天窗口发送'
+      )
+    } catch {
+      notify('分享失败，请重试')
+    } finally {
+      setSendBusy(null)
+    }
   }
 
   return (
@@ -201,6 +248,46 @@ function DetailPanel({
         <dt>{inTrash ? '删除于' : '入库'}</dt>
         <dd>{formatDate(asset.deletedAt ?? asset.createdAt)}</dd>
       </dl>
+
+      {!inTrash && (
+        <section className="detail-section">
+          <h5>发送</h5>
+          <div className="send-actions">
+            <button
+              className="action solid"
+              type="button"
+              onClick={() => void handleCopyImage()}
+              disabled={sendBusy !== null}
+            >
+              <Copy size={14} />
+              {sendBusy === 'copy' ? '复制中…' : '复制图片'}
+            </button>
+            <button
+              className="action"
+              type="button"
+              onClick={() => void handleSaveAs()}
+              disabled={sendBusy !== null}
+            >
+              <Save size={14} />
+              {sendBusy === 'save' ? '保存中…' : '另存为'}
+            </button>
+            <button
+              className="action"
+              type="button"
+              onClick={() => void handleShare()}
+              disabled={sendBusy !== null}
+            >
+              <Share2 size={14} />
+              {sendBusy === 'share' ? '分享中…' : '分享'}
+            </button>
+          </div>
+          <p className="detail-hint">
+            {asset.type === 'animated'
+              ? '复制图片只保留首帧；「分享」复制文件，动画更完整。'
+              : '复制图片后可在微信、QQ 输入框直接粘贴；「分享」会复制文件。'}
+          </p>
+        </section>
+      )}
 
       <section className="detail-section">
         <h5>标签</h5>
@@ -357,10 +444,21 @@ export default function App() {
   const [selectMode, setSelectMode] = useState(false)
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false)
+  const [sort, setSort] = useState<SortKey>(readSort)
+  const [tileSize, setTileSize] = useState<number>(readTileSize)
+  const [gridColumns, setGridColumns] = useState(0)
 
   useEffect(() => {
     void load()
   }, [load])
+
+  useEffect(() => {
+    rememberTileSize(tileSize)
+  }, [tileSize])
+
+  useEffect(() => {
+    rememberSort(sort)
+  }, [sort])
 
   useEffect(() => {
     if (!message) return
@@ -415,7 +513,7 @@ export default function App() {
 
   const filtered = useMemo(() => {
     const keyword = query.trim().toLowerCase()
-    return all.filter((asset) => {
+    const items = all.filter((asset) => {
       if (view === 'library' && favoriteOnly && !asset.favorite) return false
       if (
         view === 'library' &&
@@ -432,7 +530,13 @@ export default function App() {
         tags.some((tag) => tag.toLowerCase().includes(keyword))
       )
     })
-  }, [all, view, favoriteOnly, collectionFilter, query])
+
+    return sortAssets(items, sort)
+  }, [all, view, favoriteOnly, collectionFilter, query, sort])
+
+  const gridResetKey = `${view}|${query.trim().toLowerCase()}|${favoriteOnly}|${
+    collectionFilter ?? ''
+  }|${sort}`
 
   const selected = useMemo(
     () => all.find((asset) => asset.id === selectedId) ?? null,
@@ -642,6 +746,36 @@ export default function App() {
                     · {filtered.length} 张
                   </span>
                   <div className="head-actions">
+                    <select
+                      className="sort-select"
+                      value={sort}
+                      onChange={(event) => setSort(event.target.value as SortKey)}
+                      aria-label="排序方式"
+                      title="排序方式"
+                    >
+                      {SORT_OPTIONS.map((option) => (
+                        <option key={option.value} value={option.value}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </select>
+                    <label className="tile-control" title={`缩略图大小 ${tileSize}px`}>
+                      <LayoutGrid size={11} />
+                      <input
+                        type="range"
+                        min={TILE_SIZE_MIN}
+                        max={TILE_SIZE_MAX}
+                        step={4}
+                        value={tileSize}
+                        onChange={(event) => setTileSize(Number(event.target.value))}
+                        aria-label="缩略图大小"
+                      />
+                      <span>
+                        {filtered.length > 0 && gridColumns > 0
+                          ? `每行 ${gridColumns} 张`
+                          : `${tileSize}px`}
+                      </span>
+                    </label>
                     {view === 'library' && (
                       <>
                         <button
@@ -729,38 +863,20 @@ export default function App() {
                   )}
                 </div>
               ) : (
-                <div className="grid">
-                  {filtered.map((asset) => {
-                    const checked = selectedIds.includes(asset.id)
-                    return (
-                      <button
-                        className={`card ${
-                          (selectMode ? checked : selectedId === asset.id) ? 'selected' : ''
-                        } ${selectMode ? 'selecting' : ''}`}
-                        key={asset.id}
-                        type="button"
-                        title={asset.name}
-                        onClick={() => {
-                          if (selectMode) toggleSelect(asset.id)
-                          else setSelectedId(asset.id)
-                        }}
-                      >
-                        <Thumb id={asset.id} />
-                        <span className="card-name">{asset.name}</span>
-                        {view === 'trash' ? (
-                          <span className="card-badge">回收站</span>
-                        ) : asset.type === 'animated' ? (
-                          <span className="card-badge">GIF</span>
-                        ) : null}
-                        {selectMode && (
-                          <span className={`card-check ${checked ? 'on' : ''}`}>
-                            {checked ? '✓' : ''}
-                          </span>
-                        )}
-                      </button>
-                    )
-                  })}
-                </div>
+                <AssetGrid
+                  assets={filtered}
+                  tileSize={tileSize}
+                  inTrash={view === 'trash'}
+                  selectMode={selectMode}
+                  selectedId={selectedId}
+                  selectedIds={selectedIds}
+                  resetKey={gridResetKey}
+                  onSelect={(id) => {
+                    if (selectMode) toggleSelect(id)
+                    else setSelectedId(id)
+                  }}
+                  onColumnsChange={setGridColumns}
+                />
               )}
             </>
           )}
