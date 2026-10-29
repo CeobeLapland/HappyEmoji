@@ -1,4 +1,5 @@
-import { getOriginal } from './db'
+import { getOriginal, getThumb } from './db'
+import { detectImageMime } from './image'
 import type { Asset } from './types'
 
 export type SendPayload = {
@@ -40,8 +41,41 @@ export async function payloadFromAsset(asset: Asset): Promise<SendPayload> {
   const original = await getOriginal(asset.id)
   if (!original) throw new Error('原图读取失败')
 
-  const mime = MIME_BY_FORMAT[asset.format.toLowerCase()] ?? 'image/png'
-  return payloadFromBlob(new Blob([original], { type: mime }), asset.name)
+  const bytes = new Uint8Array(await original.arrayBuffer())
+  const mime =
+    detectImageMime(bytes) ??
+    MIME_BY_FORMAT[asset.format.toLowerCase()] ??
+    'image/png'
+  return payloadFromBlob(new Blob([bytes], { type: mime }), asset.name)
+}
+
+export async function dragIconFromAsset(asset: Asset): Promise<string | undefined> {
+  const thumb = await getThumb(asset.id)
+  if (!thumb) return undefined
+
+  const bitmap = await createImageBitmap(thumb)
+  try {
+    const size = 64
+    const canvas = document.createElement('canvas')
+    canvas.width = size
+    canvas.height = size
+    const context = canvas.getContext('2d')
+    if (!context) return undefined
+
+    const scale = Math.min(size / bitmap.width, size / bitmap.height)
+    const width = Math.max(1, Math.round(bitmap.width * scale))
+    const height = Math.max(1, Math.round(bitmap.height * scale))
+    context.drawImage(
+      bitmap,
+      Math.round((size - width) / 2),
+      Math.round((size - height) / 2),
+      width,
+      height
+    )
+    return canvas.toDataURL('image/png')
+  } finally {
+    bitmap.close()
+  }
 }
 
 async function clipboardImage(payload: SendPayload): Promise<SendPayload> {

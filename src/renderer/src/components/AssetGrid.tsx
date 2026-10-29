@@ -1,4 +1,12 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import {
+  useEffect,
+  useRef,
+  useState,
+  type DragEvent,
+  type MouseEvent,
+  type PointerEvent,
+  type ReactNode
+} from 'react'
 import { getThumb } from '../lib/db'
 import { GRID_GAP } from '../lib/grid'
 import type { Asset } from '../lib/types'
@@ -73,6 +81,10 @@ type AssetGridProps = {
   resetKey: string
   onSelect: (id: string) => void
   onColumnsChange: (columns: number) => void
+  onPointerEnterCard: (id: string) => void
+  onPointerDownCard: (event: PointerEvent<HTMLButtonElement>, id: string) => void
+  onDragStartCard: (event: DragEvent<HTMLButtonElement>, id: string) => void
+  onContextMenuCard: (event: MouseEvent<HTMLButtonElement>, id: string) => void
 }
 
 export default function AssetGrid({
@@ -84,7 +96,11 @@ export default function AssetGrid({
   selectedIds,
   resetKey,
   onSelect,
-  onColumnsChange
+  onColumnsChange,
+  onPointerEnterCard,
+  onPointerDownCard,
+  onDragStartCard,
+  onContextMenuCard
 }: AssetGridProps) {
   const viewportRef = useRef<HTMLDivElement>(null)
   const frameRef = useRef(0)
@@ -205,6 +221,11 @@ export default function AssetGrid({
                 key={asset.id}
                 type="button"
                 title={asset.name}
+                draggable
+                onPointerEnter={() => onPointerEnterCard(asset.id)}
+                onPointerDown={(event) => onPointerDownCard(event, asset.id)}
+                onDragStart={(event) => onDragStartCard(event, asset.id)}
+                onContextMenu={(event) => onContextMenuCard(event, asset.id)}
                 onClick={() => onSelect(asset.id)}
               >
                 <Thumb id={asset.id} />

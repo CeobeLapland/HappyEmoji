@@ -26,6 +26,16 @@ const api = {
     const listener = () => callback()
     ipcRenderer.on('clipboard:empty', listener)
     return () => ipcRenderer.removeListener('clipboard:empty', listener)
+  },
+  prepareDrag: (
+    data: Uint8Array,
+    fileName: string,
+    mime: string
+  ): Promise<string> => ipcRenderer.invoke('drag:prepare', data, fileName, mime),
+  prepareDragSync: (data: Uint8Array, fileName: string, mime: string): string =>
+    ipcRenderer.sendSync('drag:prepare-sync', data, fileName, mime),
+  startDrag: (filePaths: string | string[], iconDataUrl?: string): void => {
+    ipcRenderer.send('drag:start', filePaths, iconDataUrl)
   }
 }
 

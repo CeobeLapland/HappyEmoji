@@ -6,11 +6,14 @@ import {
   dialog,
   clipboard,
   ClipboardItem,
-  globalShortcut
+  globalShortcut,
+  nativeImage,
+  Menu
 } from 'electron'
 import { createHash } from 'crypto'
+import { mkdirSync, writeFileSync } from 'fs'
 import { basename, join } from 'path'
-import { mkdir, readFile, writeFile } from 'fs/promises'
+import { mkdir, readFile, rm, writeFile } from 'fs/promises'
 import { pathToFileURL } from 'url'
 import type { PickedImage } from '../shared/types'
 
@@ -215,6 +218,75 @@ async function copyImageFile(
   await markClipboardBaseline()
 }
 
+let dragFileSeq = 0
+
+function dragTargetPath(fileName: string, extension: string): string {
+  dragFileSeq += 1
+  return join(
+    app.getPath('temp'),
+    'HappyEmoji',
+    'drag',
+    `${Date.now()}-${dragFileSeq}-${safeImageFileName(fileName, extension)}`
+  )
+}
+
+async function prepareDrag(
+  _event: unknown,
+  data: Uint8Array,
+  fileName: string,
+  mime: string
+): Promise<string> {
+  const extension = EXTENSION_BY_MIME[mime] ?? 'png'
+  await mkdir(join(app.getPath('temp'), 'HappyEmoji', 'drag'), { recursive: true })
+  const target = dragTargetPath(fileName, extension)
+  await writeFile(target, Buffer.from(data))
+  return target
+}
+
+function prepareDragSync(
+  event: Electron.IpcMainEvent,
+  data: Uint8Array,
+  fileName: string,
+  mime: string
+): void {
+  try {
+    const extension = EXTENSION_BY_MIME[mime] ?? 'png'
+    mkdirSync(join(app.getPath('temp'), 'HappyEmoji', 'drag'), { recursive: true })
+    const target = dragTargetPath(fileName, extension)
+    writeFileSync(target, Buffer.from(data))
+    event.returnValue = target
+  } catch {
+    event.returnValue = ''
+  }
+}
+
+function startDrag(
+  event: Electron.IpcMainEvent,
+  input: string | string[],
+  iconDataUrl?: string
+): void {
+  const files = (Array.isArray(input) ? input : [input]).filter(
+    (file) => typeof file === 'string' && file.length > 0
+  )
+  if (files.length === 0) return
+
+  let icon = iconDataUrl ? nativeImage.createFromDataURL(iconDataUrl) : nativeImage.createEmpty()
+  if (icon.isEmpty()) {
+    try {
+      icon = nativeImage.createFromPath(files[0])
+    } catch {
+      icon = nativeImage.createEmpty()
+    }
+  }
+  if (!icon.isEmpty()) icon = icon.resize({ width: 64 })
+
+  event.sender.startDrag({
+    file: files[0],
+    files,
+    icon
+  })
+}
+
 async function saveImage(
   _event: unknown,
   data: Uint8Array,
@@ -271,6 +343,7 @@ function createWindow(): void {
 }
 
 app.whenReady().then(() => {
+  Menu.setApplicationMenu(null)
   ipcMain.handle('dialog:pick-images', pickImages)
   ipcMain.handle('dialog:save-library', saveLibrary)
   ipcMain.handle('dialog:open-library', openLibrary)
@@ -285,6 +358,13 @@ app.whenReady().then(() => {
   ipcMain.handle('clipboard:watch', (_event, enabled: boolean) => {
     if (enabled) void startClipboardWatch()
     else stopClipboardWatch()
+  })
+  ipcMain.handle('drag:prepare', prepareDrag)
+  ipcMain.on('drag:prepare-sync', prepareDragSync)
+  ipcMain.on('drag:start', startDrag)
+  void rm(join(app.getPath('temp'), 'HappyEmoji', 'drag'), {
+    recursive: true,
+    force: true
   })
   createWindow()
 
@@ -304,6 +384,10 @@ app.whenReady().then(() => {
 app.on('will-quit', () => {
   globalShortcut.unregisterAll()
   stopClipboardWatch()
+  void rm(join(app.getPath('temp'), 'HappyEmoji', 'drag'), {
+    recursive: true,
+    force: true
+  })
 })
 
 app.on('window-all-closed', () => {

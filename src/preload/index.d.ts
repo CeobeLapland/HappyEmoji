@@ -13,6 +13,9 @@ declare global {
       setClipboardWatch: (enabled: boolean) => Promise<void>
       onClipboardImage: (callback: (image: PickedImage) => void) => () => void
       onClipboardEmpty: (callback: () => void) => () => void
+      prepareDrag: (data: Uint8Array, fileName: string, mime: string) => Promise<string>
+      prepareDragSync: (data: Uint8Array, fileName: string, mime: string) => string
+      startDrag: (filePaths: string | string[], iconDataUrl?: string) => void
     }
   }
 }

@@ -1,20 +1,28 @@
 import { useEffect, useState } from 'react'
+import { hasDraggableAsset, readDraggableAssetIds } from '../lib/drag'
 import { useLibrary } from '../lib/library'
 
 type Props = {
   activeId: string | null
   onSelect: (id: string | null) => void
+  dropEnabled: boolean
 }
 
-export default function SidebarCollections({ activeId, onSelect }: Props) {
+export default function SidebarCollections({
+  activeId,
+  onSelect,
+  dropEnabled
+}: Props) {
   const collections = useLibrary((state) => state.collections)
   const assets = useLibrary((state) => state.assets)
   const createCollection = useLibrary((state) => state.createCollection)
   const deleteCollection = useLibrary((state) => state.deleteCollection)
+  const addAssetsToCollection = useLibrary((state) => state.addAssetsToCollection)
 
   const [creating, setCreating] = useState(false)
   const [name, setName] = useState('')
   const [confirmId, setConfirmId] = useState<string | null>(null)
+  const [dragOverId, setDragOverId] = useState<string | null>(null)
 
   useEffect(() => {
     if (!confirmId) return
@@ -76,7 +84,33 @@ export default function SidebarCollections({ activeId, onSelect }: Props) {
           ).length
           const active = activeId === collection.id
           return (
-            <div className={`collection-row ${active ? 'active' : ''}`} key={collection.id}>
+            <div
+              className={`collection-row ${active ? 'active' : ''} ${
+                dragOverId === collection.id ? 'drag-over' : ''
+              }`}
+              key={collection.id}
+              onDragOver={(event) => {
+                if (!dropEnabled || !hasDraggableAsset(event.dataTransfer)) return
+                event.preventDefault()
+                event.dataTransfer.dropEffect = 'move'
+                setDragOverId(collection.id)
+              }}
+              onDragLeave={(event) => {
+                const related = event.relatedTarget
+                if (related instanceof Node && event.currentTarget.contains(related)) return
+                setDragOverId((current) =>
+                  current === collection.id ? null : current
+                )
+              }}
+              onDrop={(event) => {
+                if (!dropEnabled) return
+                const ids = readDraggableAssetIds(event.dataTransfer)
+                if (ids.length === 0) return
+                event.preventDefault()
+                setDragOverId(null)
+                void addAssetsToCollection(ids, collection.id)
+              }}
+            >
               <button
                 className="collection-main"
                 type="button"

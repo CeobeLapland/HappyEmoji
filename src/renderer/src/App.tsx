@@ -1,4 +1,12 @@
-import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent,
+  type MouseEvent,
+  type PointerEvent
+} from 'react'
 import {
   ClipboardPaste,
   Copy,
@@ -17,11 +25,13 @@ import {
   X
 } from 'lucide-react'
 import AssetGrid from './components/AssetGrid'
+import AssetMenu from './components/AssetMenu'
 import BatchBar from './components/BatchBar'
 import Editor from './components/Editor'
 import SettingsPanel from './components/SettingsPanel'
 import SidebarCollections from './components/SidebarCollections'
 import { getOriginal } from './lib/db'
+import { ASSET_DRAG_TYPE, beginNativeAssetDrag, endNativeAssetDrag, hasDraggableAsset, readDraggableAssetIds } from './lib/drag'
 import {
   readSort,
   readTileSize,
@@ -37,9 +47,11 @@ import { useLibrary } from './lib/library'
 import {
   baseNameOfPath,
   copyImageToClipboard,
+  dragIconFromAsset,
   payloadFromAsset,
   savePayloadAs,
-  sharePayload
+  sharePayload,
+  type SendPayload
 } from './lib/send'
 import type { Asset } from './lib/types'
 
@@ -125,6 +137,9 @@ function DetailPanel({
 
   const [name, setName] = useState(asset.name)
   const cancelNameRef = useRef(false)
+  const dragPathRef = useRef<string | null>(null)
+  const dragPayloadRef = useRef<SendPayload | null>(null)
+  const dragIconRef = useRef<string | null>(null)
   const [note, setNote] = useState(asset.note ?? '')
   const [tagDraft, setTagDraft] = useState('')
   const [confirmDelete, setConfirmDelete] = useState(false)
@@ -146,6 +161,9 @@ function DetailPanel({
     setConfirmDelete(false)
     setConfirmPurge(false)
     setSendBusy(null)
+    dragPathRef.current = null
+    dragPayloadRef.current = null
+    dragIconRef.current = null
   }, [asset.id])
 
   useEffect(() => {
@@ -199,6 +217,26 @@ function DetailPanel({
     if (!value) return
     void addTag(asset.id, value)
     setTagDraft('')
+  }
+
+  async function prepareDrag(): Promise<string | null> {
+    if (dragPathRef.current) return dragPathRef.current
+    try {
+      const payload = await payloadFromAsset(asset)
+      dragPayloadRef.current = payload
+      if (!dragIconRef.current) {
+        dragIconRef.current = (await dragIconFromAsset(asset)) ?? null
+      }
+      const path = await window.happy?.prepareDrag?.(
+        payload.data,
+        payload.fileName,
+        payload.mime
+      )
+      if (path) dragPathRef.current = path
+      return path ?? null
+    } catch {
+      return null
+    }
   }
 
   async function handleCopyImage() {
@@ -259,7 +297,45 @@ function DetailPanel({
 
       <div className="detail-preview">
         {previewUrl ? (
-          <img src={previewUrl} alt={asset.name} draggable={false} />
+          <img
+            src={previewUrl}
+            alt={asset.name}
+            draggable={!inTrash}
+            title={inTrash ? undefined : '拖到聊天窗口或桌面可直接发送'}
+            onPointerEnter={() => {
+              if (!inTrash) void prepareDrag()
+            }}
+            onPointerDown={() => {
+              if (!inTrash) void prepareDrag()
+            }}
+            onDragStart={(event) => {
+              if (inTrash) return
+              event.preventDefault()
+              const path = dragPathRef.current
+              if (path) {
+                beginNativeAssetDrag([asset.id])
+                window.happy?.startDrag?.(path, dragIconRef.current ?? undefined)
+                return
+              }
+              const payload = dragPayloadRef.current
+              if (payload) {
+                const next = window.happy?.prepareDragSync?.(
+                  payload.data,
+                  payload.fileName,
+                  payload.mime
+                )
+                if (next) {
+                  dragPathRef.current = next
+                  beginNativeAssetDrag([asset.id])
+                  window.happy?.startDrag?.(next, dragIconRef.current ?? undefined)
+                  return
+                }
+              }
+              void prepareDrag().then((next) => {
+                notify(next ? '文件已准备好，请再拖一次' : '准备拖出失败，请重试')
+              })
+            }}
+          />
         ) : (
           <span className="preview-loading" />
         )}
@@ -500,6 +576,7 @@ export default function App() {
   const importImages = useLibrary((state) => state.importImages)
   const importFiles = useLibrary((state) => state.importFiles)
   const trashAsset = useLibrary((state) => state.trashAsset)
+  const batchTrash = useLibrary((state) => state.batchTrash)
   const restoreAsset = useLibrary((state) => state.restoreAsset)
   const emptyTrash = useLibrary((state) => state.emptyTrash)
   const notify = useLibrary((state) => state.notify)
@@ -519,6 +596,17 @@ export default function App() {
   const [sort, setSort] = useState<SortKey>(readSort)
   const [tileSize, setTileSize] = useState<number>(readTileSize)
   const [gridColumns, setGridColumns] = useState(0)
+  const [trashDragOver, setTrashDragOver] = useState(false)
+  const [menu, setMenu] = useState<{
+    x: number
+    y: number
+    assetId: string
+    inTrash: boolean
+  } | null>(null)
+  const dragCacheRef = useRef(
+    new Map<string, { path?: string; payload?: SendPayload; icon?: string }>()
+  )
+  const dragPreparingRef = useRef(new Set<string>())
 
   useEffect(() => {
     void load()
@@ -527,6 +615,16 @@ export default function App() {
   useEffect(() => {
     const enabled = window.localStorage.getItem('happyemoji:clipboard-watch') === '1'
     void window.happy?.setClipboardWatch?.(enabled)
+  }, [])
+
+  useEffect(() => {
+    const clear = () => endNativeAssetDrag()
+    window.addEventListener('dragend', clear)
+    window.addEventListener('drop', clear)
+    return () => {
+      window.removeEventListener('dragend', clear)
+      window.removeEventListener('drop', clear)
+    }
   }, [])
 
   useEffect(() => {
@@ -615,6 +713,14 @@ export default function App() {
   const hasFilter = isSearching || favoriteOnly || collectionFilter !== null
   const activeCollection = collections.find((item) => item.id === collectionFilter) ?? null
 
+  useEffect(() => {
+    if (!selectMode) return
+    for (const id of selectedIds) {
+      const asset = assets.find((item) => item.id === id)
+      if (asset) void prepareDragPayload(asset)
+    }
+  }, [selectMode, selectedIds, assets])
+
   const filtered = useMemo(() => {
     const keyword = query.trim().toLowerCase()
     const items = all.filter((asset) => {
@@ -646,6 +752,10 @@ export default function App() {
     () => all.find((asset) => asset.id === selectedId) ?? null,
     [all, selectedId]
   )
+
+  const menuAsset = menu
+    ? all.find((asset) => asset.id === menu.assetId) ?? null
+    : null
 
   const editingAsset = useMemo(
     () => assets.find((asset) => asset.id === editingId) ?? null,
@@ -686,6 +796,12 @@ export default function App() {
 
   function handleDragOver(event: DragEvent<HTMLElement>) {
     if (editingId || settingsOpen) return
+    if (hasDraggableAsset(event.dataTransfer)) {
+      event.preventDefault()
+      event.dataTransfer.dropEffect = 'move'
+      setDragging(false)
+      return
+    }
     event.preventDefault()
     event.dataTransfer.dropEffect = 'copy'
     setDragging(true)
@@ -699,6 +815,11 @@ export default function App() {
 
   async function handleDrop(event: DragEvent<HTMLElement>) {
     if (editingId || settingsOpen) return
+    if (hasDraggableAsset(event.dataTransfer)) {
+      event.preventDefault()
+      setDragging(false)
+      return
+    }
     event.preventDefault()
     setDragging(false)
 
@@ -788,6 +909,161 @@ export default function App() {
     setEditingId(id)
   }
 
+  function trimDragCache(): void {
+    const cache = dragCacheRef.current
+    while (cache.size > 80) {
+      const oldest = cache.keys().next().value
+      if (oldest === undefined) break
+      cache.delete(oldest)
+    }
+  }
+
+  async function prepareDragPayload(asset: Asset): Promise<SendPayload | null> {
+    const cached = dragCacheRef.current.get(asset.id)?.payload
+    if (cached) return cached
+    if (dragPreparingRef.current.has(asset.id)) return null
+
+    dragPreparingRef.current.add(asset.id)
+    try {
+      const [payload, icon] = await Promise.all([
+        payloadFromAsset(asset),
+        dragIconFromAsset(asset).catch(() => undefined)
+      ])
+      dragCacheRef.current.set(asset.id, {
+        ...dragCacheRef.current.get(asset.id),
+        payload,
+        ...(icon ? { icon } : {})
+      })
+      trimDragCache()
+      return payload
+    } catch {
+      return null
+    } finally {
+      dragPreparingRef.current.delete(asset.id)
+    }
+  }
+
+  async function prepareDragFile(asset: Asset): Promise<void> {
+    if (!window.happy?.prepareDrag) return
+    if (dragCacheRef.current.get(asset.id)?.path) return
+    const payload = await prepareDragPayload(asset)
+    if (!payload) return
+
+    try {
+      const path = await window.happy.prepareDrag(
+        payload.data,
+        payload.fileName,
+        payload.mime
+      )
+      if (path) {
+        dragCacheRef.current.set(asset.id, {
+          ...dragCacheRef.current.get(asset.id),
+          path
+        })
+      }
+    } catch {
+      // 准备失败时仍可使用内部的拖拽整理
+    }
+  }
+
+  function dragPathsFor(
+    ids: string[]
+  ): { paths: string[]; icon?: string } | null {
+    const paths: string[] = []
+    for (const id of ids) {
+      const entry = dragCacheRef.current.get(id)
+      if (entry?.path) {
+        paths.push(entry.path)
+        continue
+      }
+      if (entry?.payload) {
+        const path = window.happy?.prepareDragSync?.(
+          entry.payload.data,
+          entry.payload.fileName,
+          entry.payload.mime
+        )
+        if (path) {
+          dragCacheRef.current.set(id, { ...entry, path })
+          paths.push(path)
+          continue
+        }
+      }
+      return null
+    }
+    if (paths.length !== ids.length) return null
+    return { paths, icon: dragCacheRef.current.get(ids[0])?.icon }
+  }
+
+  function handleCardPointerEnter(id: string): void {
+    const asset = all.find((item) => item.id === id)
+    if (asset) void prepareDragPayload(asset)
+  }
+
+  function handleCardPointerDown(
+    event: PointerEvent<HTMLButtonElement>,
+    id: string
+  ): void {
+    if (event.button !== 0) return
+    const ids = selectMode && selectedIds.includes(id) ? selectedIds : [id]
+    for (const targetId of ids) {
+      const asset = all.find((item) => item.id === targetId)
+      if (asset) void prepareDragPayload(asset)
+    }
+  }
+
+  function handleCardDragStart(
+    event: DragEvent<HTMLButtonElement>,
+    id: string
+  ): void {
+    const asset = all.find((item) => item.id === id)
+    if (!asset) return
+
+    const ids = selectMode && selectedIds.includes(id) ? selectedIds : [id]
+
+    // Shift 拖动保留纯内部整理，不启动系统文件拖拽。
+    if (event.shiftKey) {
+      event.dataTransfer.setData(ASSET_DRAG_TYPE, JSON.stringify(ids))
+      event.dataTransfer.effectAllowed = 'move'
+      return
+    }
+
+    const drag = dragPathsFor(ids)
+    if (drag) {
+      event.preventDefault()
+      beginNativeAssetDrag(ids)
+      window.happy?.startDrag?.(drag.paths, drag.icon)
+      return
+    }
+
+    // 文件还没准备好时先退回内部整理，避免这次拖拽直接失效。
+    event.dataTransfer.setData(ASSET_DRAG_TYPE, JSON.stringify(ids))
+    event.dataTransfer.effectAllowed = 'move'
+    notify('图片准备中，这次可先拖到合集或回收站；稍后再拖即可发送到其他应用')
+    for (const targetId of ids) {
+      const target = all.find((item) => item.id === targetId)
+      if (target) void prepareDragFile(target)
+    }
+  }
+
+  function handleCardContextMenu(
+    event: MouseEvent<HTMLButtonElement>,
+    id: string
+  ): void {
+    event.preventDefault()
+    const asset = all.find((item) => item.id === id)
+    if (!asset) return
+
+    setSelectedId(id)
+    const width = 200
+    const height = 300
+    setMenu({
+      x: Math.max(8, Math.min(event.clientX, window.innerWidth - width - 8)),
+      y: Math.max(8, Math.min(event.clientY, window.innerHeight - height - 8)),
+      assetId: id,
+      inTrash: view === 'trash'
+    })
+  }
+
   function handleSaved(id: string) {
     setEditingId(null)
     setView('library')
@@ -822,11 +1098,35 @@ export default function App() {
             图库
             <span className="nav-count">{assets.length}</span>
           </button>
-          <SidebarCollections activeId={collectionFilter} onSelect={selectCollection} />
+          <SidebarCollections
+            activeId={collectionFilter}
+            onSelect={selectCollection}
+            dropEnabled={view === 'library'}
+          />
           <button
-            className={`nav-item ${view === 'trash' ? 'active' : ''}`}
+            className={`nav-item ${view === 'trash' ? 'active' : ''} ${
+              trashDragOver && view === 'library' ? 'drag-over' : ''
+            }`}
             type="button"
             onClick={() => switchView('trash')}
+            onDragOver={(event) => {
+              if (view !== 'library' || !hasDraggableAsset(event.dataTransfer)) return
+              event.preventDefault()
+              event.dataTransfer.dropEffect = 'move'
+              setTrashDragOver(true)
+            }}
+            onDragLeave={() => setTrashDragOver(false)}
+            onDrop={(event) => {
+              const ids = readDraggableAssetIds(event.dataTransfer)
+              setTrashDragOver(false)
+              if (view !== 'library' || ids.length === 0) return
+              event.preventDefault()
+              if (selectMode) {
+                setSelectMode(false)
+                setSelectedIds([])
+              }
+              void batchTrash(ids)
+            }}
           >
             <Trash2 size={16} />
             回收站
@@ -844,6 +1144,7 @@ export default function App() {
             设置
           </button>
           <span className="version">v0.0.1 · 桌面端</span>
+          <span className="sidebar-tip">拖卡片可发送到其他应用 · 按住 Shift 拖到合集/回收站整理</span>
         </div>
       </aside>
 
@@ -1055,6 +1356,10 @@ export default function App() {
                     else setSelectedId(id)
                   }}
                   onColumnsChange={setGridColumns}
+                  onPointerEnterCard={handleCardPointerEnter}
+                  onPointerDownCard={handleCardPointerDown}
+                  onDragStartCard={handleCardDragStart}
+                  onContextMenuCard={handleCardContextMenu}
                 />
               )}
             </>
@@ -1085,6 +1390,19 @@ export default function App() {
             </p>
           </div>
         </aside>
+      )}
+
+      {menu && menuAsset && (
+        <AssetMenu
+          asset={menuAsset}
+          x={menu.x}
+          y={menu.y}
+          inTrash={menu.inTrash}
+          onClose={() => setMenu(null)}
+          onEdit={handleEdit}
+          onDelete={handleDelete}
+          onRestore={handleRestore}
+        />
       )}
 
       {dragging && <div className="drop-zone">松手，把图片收进图库</div>}
