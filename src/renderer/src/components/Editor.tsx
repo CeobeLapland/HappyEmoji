@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
+import { App as CapacitorApp } from '@capacitor/app'
 import {
   AlertCircle,
   ArrowDown,
@@ -46,12 +47,14 @@ import { useLibrary } from '../lib/library'
 import type { Asset } from '../lib/types'
 import { readAutoDraft, readDefaultExportPreset } from '../lib/prefs'
 import {
-  baseNameOfPath,
   copyImageToClipboard,
   payloadFromBlob,
+  savedMessage,
   savePayloadAs,
+  shareDoneMessage,
   sharePayload
 } from '../lib/send'
+import { isMobile, platform } from '../platform'
 import {
   aspectCrop,
   buildWorkingCanvas,
@@ -1803,7 +1806,7 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
     try {
       const result = await renderCurrent()
       const path = await savePayloadAs(await payloadFromBlob(result.blob, result.name))
-      notify(path ? `已另存为「${baseNameOfPath(path)}」` : '已取消另存为')
+      notify(savedMessage(path))
     } catch (error) {
       reportError(error, '保存失败，请重试')
     } finally {
@@ -1819,13 +1822,31 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
     try {
       const result = await renderCurrent()
       await sharePayload(await payloadFromBlob(result.blob, result.name))
-      notify('文件已复制，可直接粘贴到聊天窗口发送')
+      notify(shareDoneMessage(gif !== null))
     } catch (error) {
       reportError(error, '分享失败，请重试')
     } finally {
       setSending(null)
     }
   }
+
+  useEffect(() => {
+    if (!isMobile) return
+    let disposed = false
+    let handle: { remove: () => Promise<void> } | null = null
+
+    void CapacitorApp.addListener('backButton', () => {
+      requestCloseRef.current()
+    }).then((listener) => {
+      if (disposed) void listener.remove()
+      else handle = listener
+    })
+
+    return () => {
+      disposed = true
+      if (handle) void handle.remove()
+    }
+  }, [])
 
   return (
     <div className="editor-overlay">
@@ -3073,15 +3094,17 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
               <section className="editor-section">
                 <h5>发送</h5>
                 <div className="editor-tools">
-                  <button
-                    className="editor-tool"
-                    type="button"
-                    onClick={() => void handleCopyImage()}
-                    disabled={sending !== null || saving || !work}
-                  >
-                    <Copy size={14} />
-                    {sending === 'copy' ? '复制中…' : '复制图片'}
-                  </button>
+                  {platform.capabilities.clipboardImage && (
+                    <button
+                      className="editor-tool"
+                      type="button"
+                      onClick={() => void handleCopyImage()}
+                      disabled={sending !== null || saving || !work}
+                    >
+                      <Copy size={14} />
+                      {sending === 'copy' ? '复制中…' : '复制图片'}
+                    </button>
+                  )}
                   <button
                     className="editor-tool"
                     type="button"
@@ -3089,7 +3112,11 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
                     disabled={sending !== null || saving || !work}
                   >
                     <Save size={14} />
-                    {sending === 'save' ? '保存中…' : '另存为'}
+                    {sending === 'save'
+                      ? '保存中…'
+                      : platform.capabilities.saveToAlbum
+                        ? '保存到相册'
+                        : '另存为'}
                   </button>
                   <button
                     className="editor-tool"
@@ -3102,7 +3129,9 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
                   </button>
                 </div>
                 <p className="editor-note">
-                  不想入库时可以直接用这里：复制图片后到聊天窗口粘贴，分享会复制文件。
+                  {platform.capabilities.systemShare
+                    ? '不想入库时可以直接用这里：分享会打开系统面板，保存到相册会存一份原图。'
+                    : '不想入库时可以直接用这里：复制图片后到聊天窗口粘贴，分享会复制文件。'}
                 </p>
               </section>
             </>

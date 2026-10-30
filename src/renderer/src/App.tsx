@@ -7,26 +7,8 @@ import {
   type MouseEvent,
   type PointerEvent
 } from 'react'
-import {
-  ClipboardPaste,
-  ChevronLeft,
-  ChevronRight,
-  Copy,
-  FolderOpen,
-  Image as ImageIcon,
-  LayoutGrid,
-  Pencil,
-  RotateCcw,
-  Save,
-  Search,
-  Settings,
-  Share2,
-  Sparkles,
-  Star,
-  Tag,
-  Trash2,
-  X
-} from 'lucide-react'
+import { ClipboardPaste, ChevronLeft, ChevronRight, Copy, FolderOpen, Image as ImageIcon, LayoutGrid, Layers, Pencil, RotateCcw, Save, Search, Settings, Share2, Sparkles, Star, Tag, Trash2, X } from 'lucide-react'
+import { App as CapacitorApp } from '@capacitor/app'
 import AssetGrid from './components/AssetGrid'
 import AssetMenu from './components/AssetMenu'
 import BatchBar from './components/BatchBar'
@@ -47,17 +29,34 @@ import {
   type SortKey
 } from './lib/grid'
 import { useLibrary } from './lib/library'
-import { formatHotkey, readSearchHistory, readShowCardName, rememberSearch, clearSearchHistory, saveShowCardName } from './lib/prefs'
 import {
-  baseNameOfPath,
+  clearSearchHistory,
+  formatHotkey,
+  readAutoCollectGallery,
+  readAutoCollectScreenshots,
+  readGalleryScanAt,
+  readSearchHistory,
+  readShowCardName,
+  rememberSearch,
+  saveAutoCollectGallery,
+  saveAutoCollectScreenshots,
+  saveGalleryScanAt,
+  saveShowCardName
+} from './lib/prefs'
+import { matchesSearchTokens, tokenizeQuery } from './lib/search'
+import {
   copyImageToClipboard,
   dragIconFromAsset,
   payloadFromAsset,
+  savedMessage,
   savePayloadAs,
+  shareDoneMessage,
   sharePayload,
   type SendPayload
 } from './lib/send'
 import type { Asset } from './lib/types'
+import { isMobile, platform } from './platform'
+import type { PickedImage } from '@shared/types'
 
 function useOriginalUrl(id: string | null): string | null {
   const [url, setUrl] = useState<string | null>(null)
@@ -239,7 +238,7 @@ function DetailPanel({
       if (!dragIconRef.current) {
         dragIconRef.current = (await dragIconFromAsset(asset)) ?? null
       }
-      const path = await window.happy?.prepareDrag?.(
+      const path = await platform.prepareDrag(
         payload.data,
         payload.fileName,
         payload.mime
@@ -273,7 +272,7 @@ function DetailPanel({
     setSendBusy('save')
     try {
       const path = await savePayloadAs(await payloadFromAsset(asset))
-      notify(path ? `已另存为「${baseNameOfPath(path)}」` : '已取消另存为')
+      notify(savedMessage(path))
     } catch {
       notify('保存失败，请重试')
     } finally {
@@ -286,11 +285,7 @@ function DetailPanel({
     setSendBusy('share')
     try {
       await sharePayload(await payloadFromAsset(asset))
-      notify(
-        asset.type === 'animated'
-          ? '文件已复制，可直接粘贴到聊天窗口发送（保留动画）'
-          : '文件已复制，可直接粘贴到聊天窗口发送'
-      )
+      notify(shareDoneMessage(asset.type === 'animated'))
     } catch {
       notify('分享失败，请重试')
     } finally {
@@ -332,26 +327,32 @@ function DetailPanel({
           <img
             src={previewUrl}
             alt={asset.name}
-            draggable={!inTrash}
-            title={inTrash ? undefined : '拖到聊天窗口或桌面可直接发送'}
+            draggable={!inTrash && platform.capabilities.dragOut}
+            title={
+              inTrash
+                ? undefined
+                : platform.capabilities.dragOut
+                  ? '拖到聊天窗口或桌面可直接发送'
+                  : undefined
+            }
             onPointerEnter={() => {
-              if (!inTrash) void prepareDrag()
+              if (!inTrash && platform.capabilities.dragOut) void prepareDrag()
             }}
             onPointerDown={() => {
-              if (!inTrash) void prepareDrag()
+              if (!inTrash && platform.capabilities.dragOut) void prepareDrag()
             }}
             onDragStart={(event) => {
-              if (inTrash) return
+              if (inTrash || !platform.capabilities.dragOut) return
               event.preventDefault()
               const path = dragPathRef.current
               if (path) {
                 beginNativeAssetDrag([asset.id])
-                window.happy?.startDrag?.(path, dragIconRef.current ?? undefined)
+                platform.startDrag(path, dragIconRef.current ?? undefined)
                 return
               }
               const payload = dragPayloadRef.current
               if (payload) {
-                const next = window.happy?.prepareDragSync?.(
+                const next = platform.prepareDragSync?.(
                   payload.data,
                   payload.fileName,
                   payload.mime
@@ -359,7 +360,7 @@ function DetailPanel({
                 if (next) {
                   dragPathRef.current = next
                   beginNativeAssetDrag([asset.id])
-                  window.happy?.startDrag?.(next, dragIconRef.current ?? undefined)
+                  platform.startDrag(next, dragIconRef.current ?? undefined)
                   return
                 }
               }
@@ -417,23 +418,29 @@ function DetailPanel({
         <section className="detail-section">
           <h5>发送</h5>
           <div className="send-actions">
+            {platform.capabilities.clipboardImage && (
+              <button
+                className="action solid"
+                type="button"
+                onClick={() => void handleCopyImage()}
+                disabled={sendBusy !== null}
+              >
+                <Copy size={14} />
+                {sendBusy === 'copy' ? '复制中…' : '复制图片'}
+              </button>
+            )}
             <button
-              className="action solid"
-              type="button"
-              onClick={() => void handleCopyImage()}
-              disabled={sendBusy !== null}
-            >
-              <Copy size={14} />
-              {sendBusy === 'copy' ? '复制中…' : '复制图片'}
-            </button>
-            <button
-              className="action"
+              className={`action ${platform.capabilities.clipboardImage ? '' : 'solid'}`}
               type="button"
               onClick={() => void handleSaveAs()}
               disabled={sendBusy !== null}
             >
               <Save size={14} />
-              {sendBusy === 'save' ? '保存中…' : '另存为'}
+              {sendBusy === 'save'
+                ? '保存中…'
+                : platform.capabilities.saveToAlbum
+                  ? '保存到相册'
+                  : '另存为'}
             </button>
             <button
               className="action"
@@ -446,9 +453,11 @@ function DetailPanel({
             </button>
           </div>
           <p className="detail-hint">
-            {asset.type === 'animated'
-              ? '复制图片只保留首帧；「分享」复制文件，动画更完整。'
-              : '复制图片后可在微信、QQ 输入框直接粘贴；「分享」会复制文件。'}
+            {platform.capabilities.systemShare
+              ? '「分享」会打开系统面板，可直接发到微信、QQ；「保存到相册」把原图存进相册。'
+              : asset.type === 'animated'
+                ? '复制图片只保留首帧；「分享」复制文件，动画更完整。'
+                : '复制图片后可在微信、QQ 输入框直接粘贴；「分享」会复制文件。'}
           </p>
         </section>
       )}
@@ -635,12 +644,19 @@ export default function App() {
   const [dragging, setDragging] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [collectionsOpen, setCollectionsOpen] = useState(false)
+  const [autoCollectGallery, setAutoCollectGallery] = useState(readAutoCollectGallery)
+  const [autoCollectScreenshots, setAutoCollectScreenshots] = useState(
+    readAutoCollectScreenshots
+  )
   const [collectionFilter, setCollectionFilter] = useState<string | null>(null)
   const [selectMode, setSelectMode] = useState(false)
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false)
   const [sort, setSort] = useState<SortKey>(readSort)
-  const [tileSize, setTileSize] = useState<number>(readTileSize)
+  const [tileSize, setTileSize] = useState<number>(() =>
+    readTileSize(isMobile ? 104 : undefined)
+  )
   const [gridColumns, setGridColumns] = useState(0)
   const [trashDragOver, setTrashDragOver] = useState(false)
   const [menu, setMenu] = useState<{
@@ -654,21 +670,92 @@ export default function App() {
   )
   const dragPreparingRef = useRef(new Set<string>())
   const searchRef = useRef<HTMLInputElement>(null)
+  const scanGalleryRef = useRef<() => Promise<void>>(async () => {})
 
   useEffect(() => {
     void load()
   }, [load])
 
   useEffect(() => {
-    void window.happy?.getSettings?.().then((settings) => {
+    if (isMobile) void navigator.storage?.persist?.()
+  }, [])
+
+  useEffect(() => {
+    if (!isMobile || !autoCollectGallery || loading) return
+    const timer = window.setTimeout(() => {
+      void scanGalleryRef.current()
+    }, 600)
+    return () => window.clearTimeout(timer)
+  }, [autoCollectGallery, loading])
+
+  useEffect(() => {
+    if (!isMobile) return
+    let disposed = false
+    let handle: { remove: () => Promise<void> } | null = null
+
+    void CapacitorApp.addListener('resume', () => {
+      if (autoCollectGallery) void scanGalleryRef.current()
+    }).then((listener) => {
+      if (disposed) void listener.remove()
+      else handle = listener
+    })
+
+    return () => {
+      disposed = true
+      if (handle) void handle.remove()
+    }
+  }, [autoCollectGallery])
+
+  useEffect(() => {
+    void platform.getSettings().then((settings) => {
       if (settings) setClipboardHotkey(settings.clipboardHotkey)
     })
   }, [])
 
   useEffect(() => {
     const enabled = window.localStorage.getItem('happyemoji:clipboard-watch') === '1'
-    void window.happy?.setClipboardWatch?.(enabled)
+    void platform.setClipboardWatch(enabled)
   }, [])
+
+  useEffect(() => {
+    if (!isMobile) return
+    let disposed = false
+    let handle: { remove: () => Promise<void> } | null = null
+
+    void CapacitorApp.addListener('backButton', () => {
+      if (editingId) return
+      if (menu) {
+        setMenu(null)
+        return
+      }
+      if (settingsOpen) {
+        setSettingsOpen(false)
+        return
+      }
+      if (collectionsOpen) {
+        setCollectionsOpen(false)
+        return
+      }
+      if (selectedId) {
+        setSelectedId(null)
+        return
+      }
+      if (selectMode) {
+        setSelectMode(false)
+        setSelectedIds([])
+        return
+      }
+      void CapacitorApp.exitApp()
+    }).then((listener) => {
+      if (disposed) void listener.remove()
+      else handle = listener
+    })
+
+    return () => {
+      disposed = true
+      if (handle) void handle.remove()
+    }
+  }, [editingId, menu, settingsOpen, collectionsOpen, selectedId, selectMode])
 
   useEffect(() => {
     const clear = () => endNativeAssetDrag()
@@ -681,19 +768,46 @@ export default function App() {
   }, [])
 
   useEffect(() => {
-    const disposeImage = window.happy?.onClipboardImage?.((image) => {
+    const disposeImage = platform.onClipboardImage((image) => {
       if (!editingId) setView('library')
       void importFiles([image])
     })
-    const disposeEmpty = window.happy?.onClipboardEmpty?.(() => {
+    const disposeEmpty = platform.onClipboardEmpty(() => {
       notify('剪贴板里没有图片，复制一张再来')
     })
 
     return () => {
-      disposeImage?.()
-      disposeEmpty?.()
+      disposeImage()
+      disposeEmpty()
     }
   }, [editingId, importFiles, notify])
+
+  useEffect(() => {
+    if (!platform.capabilities.receiveShare) return
+
+    let disposed = false
+    const dispose = platform.onSharedImages((images) => {
+      if (disposed) return
+      setCollectionsOpen(false)
+      setSettingsOpen(false)
+      setMenu(null)
+      if (!editingId) setView('library')
+      void importFiles(images)
+    })
+
+    void platform.takePendingShares().then((images) => {
+      if (disposed || images.length === 0) return
+      setCollectionsOpen(false)
+      setSettingsOpen(false)
+      setView('library')
+      void importFiles(images)
+    })
+
+    return () => {
+      disposed = true
+      dispose()
+    }
+  }, [editingId, importFiles])
 
   useEffect(() => {
     rememberTileSize(tileSize)
@@ -780,7 +894,7 @@ export default function App() {
   }, [assets])
 
   useEffect(() => {
-    if (!selectMode) return
+    if (!selectMode || !platform.capabilities.dragOut) return
     for (const id of selectedIds) {
       const asset = assets.find((item) => item.id === id)
       if (asset) void prepareDragPayload(asset)
@@ -788,7 +902,7 @@ export default function App() {
   }, [selectMode, selectedIds, assets])
 
   const filtered = useMemo(() => {
-    const keyword = query.trim().toLowerCase()
+    const tokens = tokenizeQuery(query)
     const items = all.filter((asset) => {
       if (view === 'library' && favoriteOnly && !asset.favorite) return false
       if (
@@ -805,13 +919,7 @@ export default function App() {
       ) {
         return false
       }
-      if (!keyword) return true
-      const tags = asset.tags ?? []
-      return (
-        asset.name.toLowerCase().includes(keyword) ||
-        (asset.note ?? '').toLowerCase().includes(keyword) ||
-        tags.some((tag) => tag.toLowerCase().includes(keyword))
-      )
+      return matchesSearchTokens(asset, tokens)
     })
 
     return sortAssets(items, sort)
@@ -1070,12 +1178,12 @@ export default function App() {
   }
 
   async function importClipboard(): Promise<void> {
-    if (!window.happy?.readClipboardImage) {
+    if (!platform.capabilities.clipboardImage) {
       notify('当前环境不支持读取剪贴板')
       return
     }
 
-    const image = await window.happy.readClipboardImage()
+    const image = await platform.readClipboardImage()
     if (!image) {
       notify('剪贴板里没有图片，复制一张再来')
       return
@@ -1136,13 +1244,13 @@ export default function App() {
   }
 
   async function prepareDragFile(asset: Asset): Promise<void> {
-    if (!window.happy?.prepareDrag) return
+    if (!platform.capabilities.dragOut) return
     if (dragCacheRef.current.get(asset.id)?.path) return
     const payload = await prepareDragPayload(asset)
     if (!payload) return
 
     try {
-      const path = await window.happy.prepareDrag(
+      const path = await platform.prepareDrag(
         payload.data,
         payload.fileName,
         payload.mime
@@ -1169,7 +1277,7 @@ export default function App() {
         continue
       }
       if (entry?.payload) {
-        const path = window.happy?.prepareDragSync?.(
+        const path = platform.prepareDragSync?.(
           entry.payload.data,
           entry.payload.fileName,
           entry.payload.mime
@@ -1187,6 +1295,7 @@ export default function App() {
   }
 
   function handleCardPointerEnter(id: string): void {
+    if (!platform.capabilities.dragOut) return
     const asset = all.find((item) => item.id === id)
     if (asset) void prepareDragPayload(asset)
   }
@@ -1195,7 +1304,7 @@ export default function App() {
     event: PointerEvent<HTMLButtonElement>,
     id: string
   ): void {
-    if (event.button !== 0) return
+    if (event.button !== 0 || !platform.capabilities.dragOut) return
     const ids = selectMode && selectedIds.includes(id) ? selectedIds : [id]
     for (const targetId of ids) {
       const asset = all.find((item) => item.id === targetId)
@@ -1207,6 +1316,10 @@ export default function App() {
     event: DragEvent<HTMLButtonElement>,
     id: string
   ): void {
+    if (!platform.capabilities.dragOut) {
+      event.preventDefault()
+      return
+    }
     const asset = all.find((item) => item.id === id)
     if (!asset) return
 
@@ -1223,7 +1336,7 @@ export default function App() {
     if (drag) {
       event.preventDefault()
       beginNativeAssetDrag(ids)
-      window.happy?.startDrag?.(drag.paths, drag.icon)
+      platform.startDrag(drag.paths, drag.icon)
       return
     }
 
@@ -1245,7 +1358,7 @@ export default function App() {
     const asset = all.find((item) => item.id === id)
     if (!asset) return
 
-    setSelectedId(id)
+    if (!isMobile) setSelectedId(id)
     const width = 200
     const height = 300
     setMenu({
@@ -1264,13 +1377,73 @@ export default function App() {
     setFavoriteOnly(false)
   }
 
+  async function scanRecentGallery(manual = false): Promise<void> {
+    if (!platform.capabilities.galleryScan) return
+    if (useLibrary.getState().importing) {
+      if (manual) notify('正在导入，稍后再扫描')
+      return
+    }
+
+    const access = await platform.galleryAccess()
+    if (!access.granted) {
+      if (manual) notify('还没有相册权限，先在设置里授权')
+      return
+    }
+
+    const since = readGalleryScanAt()
+    if (!since) {
+      saveGalleryScanAt(Math.floor(Date.now() / 1000))
+      return
+    }
+
+    const entries = await platform.listRecentGallery(since, autoCollectScreenshots)
+    if (entries.length === 0) {
+      if (manual) notify('没有发现新的微信/QQ 图片')
+      return
+    }
+
+    const images: PickedImage[] = []
+    let latest = since
+    for (const entry of entries.slice(0, 20)) {
+      const image = await platform.readGalleryImage(entry.id, entry.name)
+      if (!image) continue
+      images.push(image)
+      latest = Math.max(latest, entry.dateAdded)
+    }
+
+    if (images.length === 0) {
+      if (manual) notify('读取相册图片失败，请检查权限')
+      return
+    }
+
+    setView('library')
+    await importFiles(images)
+    saveGalleryScanAt(latest + 1)
+  }
+
+  scanGalleryRef.current = () => scanRecentGallery(false)
+
+  function handleAutoCollectChange(value: boolean): void {
+    setAutoCollectGallery(value)
+    saveAutoCollectGallery(value)
+    if (value) saveGalleryScanAt(Math.floor(Date.now() / 1000))
+  }
+
+  function handleAutoCollectScreenshotsChange(value: boolean): void {
+    setAutoCollectScreenshots(value)
+    saveAutoCollectScreenshots(value)
+  }
+
   return (
     <div
       className="app"
+      data-runtime={platform.runtime}
+      data-mobile={isMobile ? 'true' : 'false'}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
+      {!isMobile && (
       <aside className="sidebar">
         <div className="brand">
           <span className="brand-mark">H</span>
@@ -1335,10 +1508,54 @@ export default function App() {
             <Settings size={16} />
             设置
           </button>
-          <span className="version">v0.0.1 · 桌面端</span>
+          <span className="version">v0.0.1 · {platform.label}</span>
           <span className="sidebar-tip">拖卡片可发送到其他应用 · 按住 Shift 拖到合集/回收站整理</span>
         </div>
       </aside>
+      )}
+
+      {isMobile && (
+        <nav className="mobile-nav">
+          <button
+            className={view === 'library' && !collectionsOpen ? 'active' : ''}
+            type="button"
+            onClick={() => {
+              setCollectionsOpen(false)
+              switchView('library')
+            }}
+          >
+            <ImageIcon size={18} />
+            <span>图库</span>
+          </button>
+          <button
+            className={collectionsOpen || collectionFilter ? 'active' : ''}
+            type="button"
+            onClick={() => setCollectionsOpen(true)}
+          >
+            <Layers size={18} />
+            <span>合集</span>
+          </button>
+          <button
+            className={view === 'trash' && !collectionsOpen ? 'active' : ''}
+            type="button"
+            onClick={() => {
+              setCollectionsOpen(false)
+              switchView('trash')
+            }}
+          >
+            <Trash2 size={18} />
+            <span>回收站</span>
+          </button>
+          <button
+            className={settingsOpen ? 'active' : ''}
+            type="button"
+            onClick={() => setSettingsOpen(true)}
+          >
+            <Settings size={18} />
+            <span>设置</span>
+          </button>
+        </nav>
+      )}
 
       <main className="main">
         <header className="topbar">
@@ -1360,7 +1577,8 @@ export default function App() {
                     setSearchHistory(rememberSearch(query))
                   }
                 }}
-                placeholder="搜文字、标签、备注"
+                placeholder="搜名称、标签、备注；支持空格分词与拼音"
+                title="支持多个关键词（空格分隔）、拼音全拼与首字母，例如 wuyu 或 wy"
               />
             </div>
             {searchFocused && !query.trim() && searchHistory.length > 0 && (
@@ -1393,15 +1611,17 @@ export default function App() {
               </div>
             )}
           </div>
-          <button
-            className="icon-button"
-            type="button"
-            onClick={() => void importClipboard()}
-            title={`从剪贴板导入（${formatHotkey(clipboardHotkey)}）`}
-            aria-label="从剪贴板导入"
-          >
-            <ClipboardPaste size={16} />
-          </button>
+          {platform.capabilities.clipboardImage && (
+            <button
+              className="icon-button"
+              type="button"
+              onClick={() => void importClipboard()}
+              title={`从剪贴板导入（${formatHotkey(clipboardHotkey)}）`}
+              aria-label="从剪贴板导入"
+            >
+              <ClipboardPaste size={16} />
+            </button>
+          )}
           <button
             className="primary"
             type="button"
@@ -1719,7 +1939,9 @@ export default function App() {
                         ? '删除的图片会先放在这里，可以恢复。'
                         : importing
                           ? '图片正在生成缩略图并写入本地库。'
-                          : '点右上角「导入图片」，或者把图片拖进窗口。'}
+                          : isMobile
+                            ? '在微信/QQ 里长按图片「保存到手机」，开启相册自动收图后回到这里会自动入库；也可以点「导入图片」从相册选。'
+                            : '点右上角「导入图片」，或者把图片拖进窗口。'}
                   </p>
                   {!hasFilter && view === 'library' && !importing && (
                     <span className="stage">阶段 3 · 图库</span>
@@ -1764,7 +1986,7 @@ export default function App() {
           onDelete={handleDelete}
           onRestore={handleRestore}
         />
-      ) : (
+      ) : isMobile ? null : (
         <aside className="detail detail-placeholder">
           <div className="detail-head">
             <span className="detail-heading">详情</span>
@@ -1793,6 +2015,37 @@ export default function App() {
         />
       )}
 
+      {isMobile && collectionsOpen && (
+        <div
+          className="mobile-sheet-overlay"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setCollectionsOpen(false)
+          }}
+        >
+          <div className="mobile-sheet">
+            <div className="mobile-sheet-head">
+              <strong>合集</strong>
+              <button
+                className="icon-button"
+                type="button"
+                onClick={() => setCollectionsOpen(false)}
+                title="关闭合集"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <SidebarCollections
+              activeId={collectionFilter}
+              onSelect={(id) => {
+                selectCollection(id)
+                setCollectionsOpen(false)
+              }}
+              dropEnabled={false}
+            />
+          </div>
+        </div>
+      )}
+
       {dragging && <div className="drop-zone">松手，把图片收进图库</div>}
 
       {message && (
@@ -1818,6 +2071,11 @@ export default function App() {
             setShowCardName(value)
           }}
           onHotkeyChange={setClipboardHotkey}
+          autoCollectGallery={autoCollectGallery}
+          onAutoCollectChange={handleAutoCollectChange}
+          autoCollectScreenshots={autoCollectScreenshots}
+          onAutoCollectScreenshotsChange={handleAutoCollectScreenshotsChange}
+          onScanGallery={() => scanRecentGallery(true)}
         />
       )}
     </div>

@@ -1,0 +1,70 @@
+import type { AppSettings, HotkeyResult, PickedImage } from '@shared/types'
+
+export type Runtime = 'desktop' | 'android' | 'web'
+
+export type GalleryAccess = {
+  granted: boolean
+}
+
+export type GalleryEntry = {
+  id: number
+  name: string
+  mime: string
+  dateAdded: number
+}
+
+export type PlatformCapabilities = {
+  /** 原生保存对话框，能返回落盘路径 */
+  systemDialog: boolean
+  /** 能把图片写入系统剪贴板 */
+  clipboardImage: boolean
+  /** 能把文件拖出到其他应用 */
+  dragOut: boolean
+  /** 全局热键与剪贴板自动监听 */
+  clipboardWatch: boolean
+  /** 默认保存位置、数据目录等桌面设置 */
+  folderSettings: boolean
+  /** 保存到系统相册 */
+  saveToAlbum: boolean
+  /** 系统分享面板 */
+  systemShare: boolean
+  /** 能接收系统分享 */
+  receiveShare: boolean
+  /** 能扫描系统相册的新图 */
+  galleryScan: boolean
+}
+
+export interface Platform {
+  runtime: Runtime
+  label: string
+  capabilities: PlatformCapabilities
+
+  pickImages: () => Promise<PickedImage[]>
+  saveImage: (data: Uint8Array, fileName: string, mime: string) => Promise<string | null>
+  copyImage: (data: Uint8Array, mime: string) => Promise<void>
+  shareFile: (data: Uint8Array, fileName: string, mime: string) => Promise<void>
+  saveLibrary: (data: Uint8Array, fileName: string) => Promise<boolean>
+  openLibrary: () => Promise<Uint8Array | null>
+
+  getSettings: () => Promise<AppSettings | null>
+  setClipboardWatch: (enabled: boolean) => Promise<void>
+  setClipboardHotkey: (hotkey: string) => Promise<HotkeyResult | null>
+  chooseSaveDir: () => Promise<AppSettings | null>
+  resetSaveDir: () => Promise<AppSettings | null>
+  openSettingsDir: (kind: 'data' | 'save') => Promise<boolean>
+  readClipboardImage: () => Promise<PickedImage | null>
+  onClipboardImage: (callback: (image: PickedImage) => void) => () => void
+  onClipboardEmpty: (callback: () => void) => () => void
+
+  prepareDrag: (data: Uint8Array, fileName: string, mime: string) => Promise<string | null>
+  prepareDragSync?: (data: Uint8Array, fileName: string, mime: string) => string | null
+  startDrag: (paths: string | string[], icon?: string) => void
+
+  onSharedImages: (callback: (images: PickedImage[]) => void) => () => void
+  takePendingShares: () => Promise<PickedImage[]>
+
+  galleryAccess: () => Promise<GalleryAccess>
+  requestGalleryAccess: () => Promise<GalleryAccess>
+  listRecentGallery: (since: number, withScreenshots?: boolean) => Promise<GalleryEntry[]>
+  readGalleryImage: (id: number, name: string) => Promise<PickedImage | null>
+}

@@ -1,0 +1,48 @@
+import type { Platform } from './types'
+
+const bridge = window.happy
+
+export const electronPlatform: Platform = {
+  runtime: 'desktop',
+  label: '桌面端',
+  capabilities: {
+    systemDialog: true,
+    clipboardImage: true,
+    dragOut: true,
+    clipboardWatch: true,
+    folderSettings: true,
+    saveToAlbum: false,
+    systemShare: false,
+    receiveShare: false,
+    galleryScan: false
+  },
+
+  pickImages: () => bridge.pickImages(),
+  saveImage: (data, fileName, mime) => bridge.saveImage(data, fileName, mime),
+  copyImage: (data, mime) => bridge.copyImage(data, mime),
+  shareFile: (data, fileName, mime) => bridge.copyFile(data, fileName, mime),
+  saveLibrary: (data, fileName) => bridge.saveLibrary(data, fileName),
+  openLibrary: () => bridge.openLibrary(),
+
+  getSettings: () => bridge.getSettings(),
+  setClipboardWatch: (enabled) => bridge.setClipboardWatch(enabled),
+  setClipboardHotkey: (hotkey) => bridge.setClipboardHotkey(hotkey),
+  chooseSaveDir: () => bridge.chooseSaveDir(),
+  resetSaveDir: () => bridge.resetSaveDir(),
+  openSettingsDir: (kind) => bridge.openSettingsDir(kind),
+  readClipboardImage: () => bridge.readClipboardImage(),
+  onClipboardImage: (callback) => bridge.onClipboardImage(callback),
+  onClipboardEmpty: (callback) => bridge.onClipboardEmpty(callback),
+
+  prepareDrag: (data, fileName, mime) => bridge.prepareDrag(data, fileName, mime),
+  prepareDragSync: (data, fileName, mime) => bridge.prepareDragSync(data, fileName, mime),
+  startDrag: (paths, icon) => bridge.startDrag(paths, icon),
+
+  onSharedImages: () => () => {},
+  takePendingShares: async () => [],
+
+  galleryAccess: async () => ({ granted: false }),
+  requestGalleryAccess: async () => ({ granted: false }),
+  listRecentGallery: async (_since, _withScreenshots) => [],
+  readGalleryImage: async () => null
+}

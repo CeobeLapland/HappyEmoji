@@ -36,10 +36,10 @@ export function sortAssets(assets: Asset[], sort: SortKey): Asset[] {
 const TILE_STORAGE_KEY = 'happyemoji:tile-size'
 const SORT_STORAGE_KEY = 'happyemoji:sort'
 
-export function readTileSize(): number {
+export function readTileSize(fallback = TILE_SIZE_DEFAULT): number {
   const saved = Number(window.localStorage.getItem(TILE_STORAGE_KEY))
   if (!Number.isFinite(saved) || saved < TILE_SIZE_MIN || saved > TILE_SIZE_MAX) {
-    return TILE_SIZE_DEFAULT
+    return fallback
   }
   return Math.round(saved)
 }

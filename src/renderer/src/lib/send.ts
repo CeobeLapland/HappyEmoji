@@ -1,3 +1,4 @@
+import { platform } from '../platform'
 import { getOriginal, getThumb } from './db'
 import { detectImageMime } from './image'
 import type { Asset } from './types'
@@ -111,21 +112,31 @@ async function clipboardImage(payload: SendPayload): Promise<SendPayload> {
 }
 
 export async function copyImageToClipboard(payload: SendPayload): Promise<void> {
-  if (!window.happy?.copyImage) throw new Error('当前环境不支持系统剪贴板')
   const ready = await clipboardImage(payload)
-  await window.happy.copyImage(ready.data, ready.mime)
+  await platform.copyImage(ready.data, ready.mime)
 }
 
 export async function savePayloadAs(payload: SendPayload): Promise<string | null> {
-  if (!window.happy?.saveImage) throw new Error('当前环境不支持另存为')
-  return window.happy.saveImage(payload.data, payload.fileName, payload.mime)
+  return platform.saveImage(payload.data, payload.fileName, payload.mime)
 }
 
 export async function sharePayload(payload: SendPayload): Promise<void> {
-  if (!window.happy?.copyFile) throw new Error('当前环境不支持分享')
-  await window.happy.copyFile(payload.data, payload.fileName, payload.mime)
+  await platform.shareFile(payload.data, payload.fileName, payload.mime)
 }
 
 export function baseNameOfPath(path: string): string {
   return path.split(/[\\/]/).pop() ?? path
+}
+
+export function savedMessage(path: string | null): string {
+  if (!path) return '已取消保存'
+  if (platform.capabilities.saveToAlbum) return '已保存到相册'
+  return `已另存为「${baseNameOfPath(path)}」`
+}
+
+export function shareDoneMessage(animated: boolean): string {
+  if (platform.capabilities.systemShare) return '已打开系统分享，选择微信或 QQ 发送即可'
+  return animated
+    ? '文件已复制，可直接粘贴到聊天窗口发送（保留动画）'
+    : '文件已复制，可直接粘贴到聊天窗口发送'
 }

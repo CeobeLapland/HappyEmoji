@@ -3,12 +3,14 @@ import { Copy, Pencil, RotateCcw, Save, Share2, Star, Trash2 } from 'lucide-reac
 import { useLibrary } from '../lib/library'
 import type { Asset } from '../lib/types'
 import {
-  baseNameOfPath,
   copyImageToClipboard,
   payloadFromAsset,
+  savedMessage,
   savePayloadAs,
+  shareDoneMessage,
   sharePayload
 } from '../lib/send'
+import { platform } from '../platform'
 
 type Props = {
   asset: Asset
@@ -79,7 +81,7 @@ export default function AssetMenu({
     setBusy('save')
     try {
       const path = await savePayloadAs(await payloadFromAsset(asset))
-      notify(path ? `已另存为「${baseNameOfPath(path)}」` : '已取消另存为')
+      notify(savedMessage(path))
     } catch {
       notify('保存失败，请重试')
     } finally {
@@ -93,7 +95,7 @@ export default function AssetMenu({
     setBusy('share')
     try {
       await sharePayload(await payloadFromAsset(asset))
-      notify('文件已复制，可直接粘贴到聊天窗口发送')
+      notify(shareDoneMessage(asset.type === 'animated'))
     } catch {
       notify('分享失败，请重试')
     } finally {
@@ -116,15 +118,17 @@ export default function AssetMenu({
           编辑
         </button>
       )}
-      <button
-        type="button"
-        role="menuitem"
-        onClick={() => void handleCopy()}
-        disabled={busy !== null}
-      >
-        <Copy size={13} />
-        {busy === 'copy' ? '复制中…' : '复制图片'}
-      </button>
+      {platform.capabilities.clipboardImage && (
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => void handleCopy()}
+          disabled={busy !== null}
+        >
+          <Copy size={13} />
+          {busy === 'copy' ? '复制中…' : '复制图片'}
+        </button>
+      )}
       <button
         type="button"
         role="menuitem"
@@ -132,7 +136,11 @@ export default function AssetMenu({
         disabled={busy !== null}
       >
         <Share2 size={13} />
-        {busy === 'share' ? '分享中…' : '分享（复制文件）'}
+        {busy === 'share'
+          ? '分享中…'
+          : platform.capabilities.systemShare
+            ? '分享'
+            : '分享（复制文件）'}
       </button>
       <button
         type="button"
@@ -141,7 +149,11 @@ export default function AssetMenu({
         disabled={busy !== null}
       >
         <Save size={13} />
-        {busy === 'save' ? '保存中…' : '另存为'}
+        {busy === 'save'
+          ? '保存中…'
+          : platform.capabilities.saveToAlbum
+            ? '保存到相册'
+            : '另存为'}
       </button>
 
       {!inTrash && (

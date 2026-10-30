@@ -1,0 +1,251 @@
+import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core'
+import { FilePicker, type PickedFile } from '@capawesome/capacitor-file-picker'
+import { Filesystem, Directory } from '@capacitor/filesystem'
+import { Share } from '@capacitor/share'
+import type { PickedImage } from '@shared/types'
+import type { GalleryEntry, Platform } from './types'
+
+type SharedPayload = {
+  images: { name: string; data: string }[]
+}
+
+interface ReceiveSharePlugin {
+  getPending: () => Promise<SharedPayload>
+  addListener: (
+    eventName: 'shareReceived',
+    listener: (payload: SharedPayload) => void
+  ) => Promise<PluginListenerHandle>
+}
+
+interface GalleryPlugin {
+  save: (options: { data: string; fileName: string; mime: string }) => Promise<{ uri: string }>
+}
+
+interface RecentGalleryPlugin {
+  checkAccess: () => Promise<{ granted: boolean }>
+  requestAccess: () => Promise<{ granted: boolean }>
+  listSince: (options: { since: number; scope: string }) => Promise<{ images: GalleryEntry[] }>
+  read: (options: { id: number; name: string }) => Promise<{ name: string; data: string }>
+}
+
+const ReceiveShare = registerPlugin<ReceiveSharePlugin>('ReceiveShare')
+const HappyGallery = registerPlugin<GalleryPlugin>('HappyGallery')
+const RecentGallery = registerPlugin<RecentGalleryPlugin>('RecentGallery')
+
+function encodeBase64(bytes: Uint8Array): string {
+  let binary = ''
+  const chunk = 0x8000
+  for (let index = 0; index < bytes.length; index += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(index, index + chunk))
+  }
+  return btoa(binary)
+}
+
+function decodeBase64(value: string): Uint8Array {
+  const binary = atob(value.replace(/^data:[^;]+;base64,/, ''))
+  const bytes = new Uint8Array(binary.length)
+  for (let index = 0; index < binary.length; index += 1) {
+    bytes[index] = binary.charCodeAt(index)
+  }
+  return bytes
+}
+
+function extensionOf(mime: string): string {
+  if (mime === 'image/jpeg') return 'jpg'
+  if (mime === 'image/gif') return 'gif'
+  if (mime === 'image/webp') return 'webp'
+  return 'png'
+}
+
+function safeName(fileName: string): string {
+  return fileName.replace(/[\\/:*?"<>|]/g, '_').slice(0, 80)
+}
+
+function fileToImage(file: PickedFile, index: number): PickedImage | null {
+  if (file.data) {
+    return { name: file.name || `图片-${Date.now()}-${index}`, data: decodeBase64(file.data) }
+  }
+  return null
+}
+
+export const capacitorPlatform: Platform = {
+  runtime: 'android',
+  label: 'Android',
+  capabilities: {
+    systemDialog: false,
+    clipboardImage: false,
+    dragOut: false,
+    clipboardWatch: false,
+    folderSettings: false,
+    saveToAlbum: true,
+    systemShare: true,
+    receiveShare: true,
+    galleryScan: true
+  },
+
+  async pickImages() {
+    try {
+      const result = await FilePicker.pickImages({ readData: true, limit: 0 })
+      return result.files
+        .map((file, index) => fileToImage(file, index))
+        .filter((image): image is PickedImage => image !== null)
+    } catch {
+      return []
+    }
+  },
+
+  async saveImage(data, fileName, mime) {
+    const result = await HappyGallery.save({
+      data: encodeBase64(data),
+      fileName: safeName(fileName),
+      mime
+    })
+    return result.uri
+  },
+
+  async copyImage() {
+    throw new Error('Android 端请使用分享')
+  },
+
+  async shareFile(data, fileName, mime) {
+    const path = `share/${Date.now()}/${safeName(fileName) || `image.${extensionOf(mime)}`}`
+    const { uri } = await Filesystem.writeFile({
+      path,
+      data: encodeBase64(data),
+      directory: Directory.Cache,
+      recursive: true
+    })
+    await Share.share({
+      title: fileName,
+      files: [uri],
+      dialogTitle: '分享表情包'
+    })
+  },
+
+  async saveLibrary(data, fileName) {
+    const path = `backup/${safeName(fileName)}`
+    const { uri } = await Filesystem.writeFile({
+      path,
+      data: encodeBase64(data),
+      directory: Directory.Cache,
+      recursive: true
+    })
+    await Share.share({
+      title: fileName,
+      files: [uri],
+      dialogTitle: '保存整库备份'
+    })
+    return true
+  },
+
+  async openLibrary() {
+    try {
+      const result = await FilePicker.pickFiles({
+        types: ['application/zip', 'application/octet-stream'],
+        readData: true,
+        limit: 1
+      })
+      const file = result.files[0]
+      return file?.data ? decodeBase64(file.data) : null
+    } catch {
+      return null
+    }
+  },
+
+  async getSettings() {
+    return null
+  },
+  async setClipboardWatch() {},
+  async setClipboardHotkey() {
+    return null
+  },
+  async chooseSaveDir() {
+    return null
+  },
+  async resetSaveDir() {
+    return null
+  },
+  async openSettingsDir() {
+    return false
+  },
+  async readClipboardImage() {
+    return null
+  },
+  onClipboardImage: () => () => {},
+  onClipboardEmpty: () => () => {},
+
+  async prepareDrag() {
+    return null
+  },
+  prepareDragSync: () => null,
+  startDrag: () => {},
+
+  onSharedImages(callback) {
+    let handle: PluginListenerHandle | null = null
+    let disposed = false
+
+    void ReceiveShare.addListener('shareReceived', (payload) => {
+      const images = (payload.images ?? [])
+        .filter((image) => image.data)
+        .map((image) => ({ name: image.name, data: decodeBase64(image.data) }))
+      if (images.length > 0) callback(images)
+    }).then((listener) => {
+      if (disposed) void listener.remove()
+      else handle = listener
+    })
+
+    return () => {
+      disposed = true
+      if (handle) void handle.remove()
+    }
+  },
+
+  async takePendingShares() {
+    if (!Capacitor.isNativePlatform()) return []
+    try {
+      const payload = await ReceiveShare.getPending()
+      return (payload.images ?? [])
+        .filter((image) => image.data)
+        .map((image) => ({ name: image.name, data: decodeBase64(image.data) }))
+    } catch {
+      return []
+    }
+  },
+
+  async galleryAccess() {
+    try {
+      return await RecentGallery.checkAccess()
+    } catch {
+      return { granted: false }
+    }
+  },
+
+  async requestGalleryAccess() {
+    try {
+      return await RecentGallery.requestAccess()
+    } catch {
+      return { granted: false }
+    }
+  },
+
+  async listRecentGallery(since, withScreenshots = false) {
+    try {
+      const result = await RecentGallery.listSince({
+        since,
+        scope: withScreenshots ? 'chat-screenshots' : 'chat'
+      })
+      return result.images ?? []
+    } catch {
+      return []
+    }
+  },
+
+  async readGalleryImage(id, name) {
+    try {
+      const result = await RecentGallery.read({ id, name })
+      return { name: result.name || name, data: decodeBase64(result.data) }
+    } catch {
+      return null
+    }
+  }
+}

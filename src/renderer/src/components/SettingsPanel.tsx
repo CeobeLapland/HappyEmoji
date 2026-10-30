@@ -3,6 +3,7 @@ import { Database, Download, FolderOpen, Upload, X } from 'lucide-react'
 import type { AppSettings } from '../../../shared/types'
 import type { ExportPreset } from '../lib/editor'
 import { useLibrary } from '../lib/library'
+import { platform } from '../platform'
 import {
   ACCENT_PRESETS,
   applyAppearance,
@@ -25,6 +26,11 @@ type Props = {
   showCardName: boolean
   onShowCardNameChange: (value: boolean) => void
   onHotkeyChange: (value: string) => void
+  autoCollectGallery: boolean
+  onAutoCollectChange: (value: boolean) => void
+  autoCollectScreenshots: boolean
+  onAutoCollectScreenshotsChange: (value: boolean) => void
+  onScanGallery: () => Promise<void>
 }
 
 function formatBytes(bytes: number): string {
@@ -56,7 +62,12 @@ export default function SettingsPanel({
   onClose,
   showCardName,
   onShowCardNameChange,
-  onHotkeyChange
+  onHotkeyChange,
+  autoCollectGallery,
+  onAutoCollectChange,
+  autoCollectScreenshots,
+  onAutoCollectScreenshotsChange,
+  onScanGallery
 }: Props) {
   const assets = useLibrary((state) => state.assets)
   const trash = useLibrary((state) => state.trash)
@@ -79,6 +90,8 @@ export default function SettingsPanel({
   const [autoDraft, setAutoDraft] = useState(readAutoDraft)
   const [theme, setTheme] = useState<ThemeMode>(readThemeMode)
   const [accent, setAccent] = useState(readAccentColor)
+  const [galleryAccess, setGalleryAccess] = useState<boolean | null>(null)
+  const [galleryBusy, setGalleryBusy] = useState(false)
 
   const libraryBytes = assets.reduce((total, asset) => total + asset.bytes, 0)
   const trashBytes = trash.reduce((total, asset) => total + asset.bytes, 0)
@@ -86,7 +99,7 @@ export default function SettingsPanel({
 
   useEffect(() => {
     let alive = true
-    void window.happy?.getSettings?.().then((value) => {
+    void platform.getSettings().then((value) => {
       if (alive && value) setSettings(value)
     })
     return () => {
@@ -99,8 +112,19 @@ export default function SettingsPanel({
       'happyemoji:clipboard-watch',
       clipboardWatch ? '1' : '0'
     )
-    void window.happy?.setClipboardWatch?.(clipboardWatch)
+    void platform.setClipboardWatch(clipboardWatch)
   }, [clipboardWatch])
+
+  useEffect(() => {
+    if (!platform.capabilities.galleryScan) return
+    let alive = true
+    void platform.galleryAccess().then((access) => {
+      if (alive) setGalleryAccess(access.granted)
+    })
+    return () => {
+      alive = false
+    }
+  }, [autoCollectGallery])
 
   useEffect(() => {
     if (!hotkeyRecording) return
@@ -134,7 +158,7 @@ export default function SettingsPanel({
     if (hotkeyBusy) return
     setHotkeyBusy(true)
     try {
-      const result = await window.happy?.setClipboardHotkey?.(accelerator)
+      const result = await platform.setClipboardHotkey(accelerator)
       if (!result) return
       if (!result.ok) {
         notify(result.message ?? '快捷键设置失败，换一个组合试试')
@@ -152,7 +176,7 @@ export default function SettingsPanel({
     if (dirBusy) return
     setDirBusy(true)
     try {
-      const next = await window.happy?.chooseSaveDir?.()
+      const next = await platform.chooseSaveDir()
       if (next) {
         setSettings(next)
         notify('默认保存位置已更新')
@@ -166,7 +190,7 @@ export default function SettingsPanel({
     if (dirBusy) return
     setDirBusy(true)
     try {
-      const next = await window.happy?.resetSaveDir?.()
+      const next = await platform.resetSaveDir()
       if (next) {
         setSettings(next)
         notify('默认保存位置已恢复为系统文件夹')
@@ -177,8 +201,53 @@ export default function SettingsPanel({
   }
 
   async function handleOpenDir(kind: 'data' | 'save'): Promise<void> {
-    const opened = await window.happy?.openSettingsDir?.(kind)
+    const opened = await platform.openSettingsDir(kind)
     if (!opened) notify(kind === 'data' ? '打开数据目录失败' : '先选择默认保存位置')
+  }
+
+  async function toggleAutoCollectGallery(): Promise<void> {
+    if (galleryBusy) return
+    setGalleryBusy(true)
+    try {
+      if (!autoCollectGallery) {
+        const access = await platform.requestGalleryAccess()
+        setGalleryAccess(access.granted)
+        if (!access.granted) {
+          notify('没有拿到相册权限，自动收图没有开启')
+          return
+        }
+        onAutoCollectChange(true)
+        notify('已开启相册自动收图；在微信/QQ 保存图片后回到这里即可入库')
+      } else {
+        onAutoCollectChange(false)
+      }
+    } finally {
+      setGalleryBusy(false)
+    }
+  }
+
+  async function grantGalleryAccess(): Promise<void> {
+    if (galleryBusy) return
+    setGalleryBusy(true)
+    try {
+      const access = await platform.requestGalleryAccess()
+      setGalleryAccess(access.granted)
+      notify(access.granted ? '已获得相册权限' : '未授权相册权限')
+    } finally {
+      setGalleryBusy(false)
+    }
+  }
+
+  async function scanGalleryNow(): Promise<void> {
+    if (galleryBusy) return
+    setGalleryBusy(true)
+    try {
+      await onScanGallery()
+    } finally {
+      setGalleryBusy(false)
+      const access = await platform.galleryAccess()
+      setGalleryAccess(access.granted)
+    }
   }
 
   async function handleExport() {
@@ -237,61 +306,134 @@ export default function SettingsPanel({
           </button>
         </div>
 
-        <section className="settings-section">
-          <h5>快速收集</h5>
-          <div className="settings-row">
-            <div>
-              <strong>剪贴板自动入库</strong>
-              <p>
-                复制图片后自动收进图库，只读取图片，不读取文字内容，也不会上传。
-                按全局热键可随时把剪贴板里的图片收下并切换到前台。
-              </p>
-            </div>
-            <button
-              className={`settings-btn ${clipboardWatch ? 'active' : ''}`}
-              type="button"
-              onClick={() => setClipboardWatch((value) => !value)}
-              aria-pressed={clipboardWatch}
-            >
-              {clipboardWatch ? '已开启' : '已关闭'}
-            </button>
-          </div>
-          <div className="settings-row">
-            <div>
-              <strong>全局收集热键</strong>
-              <p>
-                当前 {formatHotkey(hotkey)}；需包含 Ctrl 或 Alt，避免和输入框里打字冲突。
-              </p>
-            </div>
-            <div className="settings-segment">
+        {platform.capabilities.galleryScan && (
+          <section className="settings-section">
+            <h5>快速收集</h5>
+            <div className="settings-row">
+              <div>
+                <strong>相册自动收图</strong>
+                <p>
+                  在微信/QQ 里长按图片 → 保存到手机；回到 Happy Emoji 会自动收进图库。
+                  只扫描微信/QQ 的保存目录；开启「同时收截图」后也会扫描截图目录，不上传。
+                </p>
+              </div>
               <button
-                className={hotkeyRecording ? 'active' : ''}
+                className={`settings-btn ${autoCollectGallery ? 'active' : ''}`}
                 type="button"
-                disabled={hotkeyBusy}
-                onClick={() => setHotkeyRecording((value) => !value)}
+                disabled={galleryBusy}
+                onClick={() => void toggleAutoCollectGallery()}
+                aria-pressed={autoCollectGallery}
               >
-                {hotkeyRecording ? '请按组合键…' : '修改'}
-              </button>
-              <button
-                type="button"
-                disabled={hotkeyBusy}
-                onClick={() => void applyHotkey('CommandOrControl+Shift+E')}
-              >
-                默认
+                {galleryBusy ? '处理中…' : autoCollectGallery ? '已开启' : '已关闭'}
               </button>
             </div>
-          </div>
-          <p className="settings-note">
-            关闭自动入库时，仍可用右上角剪贴板按钮或全局热键手动收集。
-          </p>
-        </section>
+            <div className="settings-row">
+              <div>
+                <strong>同时收截图</strong>
+                <p>
+                  表情包没有「保存到手机」入口时，截图后切回 App 自动入库。
+                  截图只有一帧，动图会丢动画，聊天背景需要在编辑器里裁掉。
+                </p>
+              </div>
+              <button
+                className={`settings-btn ${autoCollectScreenshots ? 'active' : ''}`}
+                type="button"
+                disabled={!autoCollectGallery}
+                onClick={() => onAutoCollectScreenshotsChange(!autoCollectScreenshots)}
+                aria-pressed={autoCollectScreenshots}
+              >
+                {autoCollectScreenshots ? '已开启' : '已关闭'}
+              </button>
+            </div>
+            <div className="settings-row">
+              <div>
+                <strong>相册读取权限</strong>
+                <p>
+                  {galleryAccess === null
+                    ? '正在检查…'
+                    : galleryAccess
+                      ? '已授权，可以扫描微信/QQ 目录的新图。'
+                      : '未授权；自动收图需要读取相册权限。'}
+                </p>
+              </div>
+              <div className="settings-segment">
+                {!galleryAccess && (
+                  <button type="button" disabled={galleryBusy} onClick={() => void grantGalleryAccess()}>
+                    授权
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={!autoCollectGallery || galleryBusy}
+                  onClick={() => void scanGalleryNow()}
+                >
+                  立即扫描
+                </button>
+              </div>
+            </div>
+            <p className="settings-note">
+              若系统只允许「选择部分照片」，自动收图可能漏图；也可以用「导入图片」手动多选。
+            </p>
+          </section>
+        )}
+
+        {platform.capabilities.clipboardWatch && (
+          <section className="settings-section">
+            <h5>快速收集</h5>
+            <div className="settings-row">
+              <div>
+                <strong>剪贴板自动入库</strong>
+                <p>
+                  复制图片后自动收进图库，只读取图片，不读取文字内容，也不会上传。
+                  按全局热键可随时把剪贴板里的图片收下并切换到前台。
+                </p>
+              </div>
+              <button
+                className={`settings-btn ${clipboardWatch ? 'active' : ''}`}
+                type="button"
+                onClick={() => setClipboardWatch((value) => !value)}
+                aria-pressed={clipboardWatch}
+              >
+                {clipboardWatch ? '已开启' : '已关闭'}
+              </button>
+            </div>
+            <div className="settings-row">
+              <div>
+                <strong>全局收集热键</strong>
+                <p>
+                  当前 {formatHotkey(hotkey)}；需包含 Ctrl 或 Alt，避免和输入框里打字冲突。
+                </p>
+              </div>
+              <div className="settings-segment">
+                <button
+                  className={hotkeyRecording ? 'active' : ''}
+                  type="button"
+                  disabled={hotkeyBusy}
+                  onClick={() => setHotkeyRecording((value) => !value)}
+                >
+                  {hotkeyRecording ? '请按组合键…' : '修改'}
+                </button>
+                <button
+                  type="button"
+                  disabled={hotkeyBusy}
+                  onClick={() => void applyHotkey('CommandOrControl+Shift+E')}
+                >
+                  默认
+                </button>
+              </div>
+            </div>
+            <p className="settings-note">
+              关闭自动入库时，仍可用右上角剪贴板按钮或全局热键手动收集。
+            </p>
+          </section>
+        )}
 
         <section className="settings-section">
           <h5>外观</h5>
           <div className="settings-row">
             <div>
               <strong>界面模式</strong>
-              <p>可固定浅色或深色，也可以跟随 Windows 的深浅色设置自动切换。</p>
+              <p>可固定浅色或深色，也可以跟随系统的深浅色设置自动切换。</p>
             </div>
             <div className="settings-segment">
               <button
@@ -337,23 +479,25 @@ export default function SettingsPanel({
           </div>
         </section>
 
-        <section className="settings-section">
-          <h5>浏览与显示</h5>
-          <div className="settings-row">
-            <div>
-              <strong>悬停显示文件名</strong>
-              <p>关闭后缩略图只显示画面，悬停也不再出现名称；不影响搜索与详情页。</p>
+        {platform.capabilities.folderSettings && (
+          <section className="settings-section">
+            <h5>浏览与显示</h5>
+            <div className="settings-row">
+              <div>
+                <strong>悬停显示文件名</strong>
+                <p>关闭后缩略图只显示画面，悬停也不再出现名称；不影响搜索与详情页。</p>
+              </div>
+              <button
+                className={`settings-btn ${showCardName ? 'active' : ''}`}
+                type="button"
+                onClick={() => onShowCardNameChange(!showCardName)}
+                aria-pressed={showCardName}
+              >
+                {showCardName ? '已开启' : '已关闭'}
+              </button>
             </div>
-            <button
-              className={`settings-btn ${showCardName ? 'active' : ''}`}
-              type="button"
-              onClick={() => onShowCardNameChange(!showCardName)}
-              aria-pressed={showCardName}
-            >
-              {showCardName ? '已开启' : '已关闭'}
-            </button>
-          </div>
-        </section>
+          </section>
+        )}
 
         <section className="settings-section">
           <h5>编辑器</h5>
@@ -437,45 +581,49 @@ export default function SettingsPanel({
               </button>
             </div>
           </div>
-          <div className="settings-row">
-            <div>
-              <strong>默认保存位置</strong>
-              <p>另存为与整库备份的默认文件夹。</p>
-              <span className="settings-path">
-                {settings?.defaultSaveDir ?? '跟随系统（图片到「图片」，备份到「文档」）'}
-              </span>
-            </div>
-            <div className="settings-segment">
-              <button type="button" disabled={dirBusy} onClick={() => void handleChooseSaveDir()}>
-                选择
-              </button>
-              <button type="button" disabled={dirBusy} onClick={() => void handleResetSaveDir()}>
-                默认
-              </button>
-              <button
-                type="button"
-                disabled={dirBusy || !settings?.defaultSaveDir}
-                onClick={() => void handleOpenDir('save')}
-              >
-                打开
-              </button>
-            </div>
-          </div>
-          <div className="settings-row">
-            <div>
-              <strong>数据目录</strong>
-              <p>表情包原图与缩略图存放在应用本地数据库里，不读取外部原文件。</p>
-              <span className="settings-path">{settings?.dataDir ?? '读取中…'}</span>
-            </div>
-            <button
-              className="settings-btn"
-              type="button"
-              onClick={() => void handleOpenDir('data')}
-            >
-              <FolderOpen size={14} />
-              打开
-            </button>
-          </div>
+          {platform.capabilities.folderSettings && (
+            <>
+              <div className="settings-row">
+                <div>
+                  <strong>默认保存位置</strong>
+                  <p>另存为与整库备份的默认文件夹。</p>
+                  <span className="settings-path">
+                    {settings?.defaultSaveDir ?? '跟随系统（图片到「图片」，备份到「文档」）'}
+                  </span>
+                </div>
+                <div className="settings-segment">
+                  <button type="button" disabled={dirBusy} onClick={() => void handleChooseSaveDir()}>
+                    选择
+                  </button>
+                  <button type="button" disabled={dirBusy} onClick={() => void handleResetSaveDir()}>
+                    默认
+                  </button>
+                  <button
+                    type="button"
+                    disabled={dirBusy || !settings?.defaultSaveDir}
+                    onClick={() => void handleOpenDir('save')}
+                  >
+                    打开
+                  </button>
+                </div>
+              </div>
+              <div className="settings-row">
+                <div>
+                  <strong>数据目录</strong>
+                  <p>表情包原图与缩略图存放在应用本地数据库里，不读取外部原文件。</p>
+                  <span className="settings-path">{settings?.dataDir ?? '读取中…'}</span>
+                </div>
+                <button
+                  className="settings-btn"
+                  type="button"
+                  onClick={() => void handleOpenDir('data')}
+                >
+                  <FolderOpen size={14} />
+                  打开
+                </button>
+              </div>
+            </>
+          )}
           <div className="settings-row">
             <div>
               <strong>导出整库</strong>
@@ -512,6 +660,8 @@ export default function SettingsPanel({
           <p className="settings-note">
             当前库 {assets.length} 张 · 原图约 {formatBytes(libraryBytes)}；回收站 {trash.length}{' '}
             张 · 约 {formatBytes(trashBytes)}。备份不含回收站，包含原图与缩略图。
+            {platform.capabilities.receiveShare &&
+              ' Android 端卸载应用或清除应用数据会丢失本地库，建议定期导出整库备份。'}
           </p>
         </section>
 
@@ -520,11 +670,15 @@ export default function SettingsPanel({
           <div className="settings-about">
             <Database size={18} />
             <p>
-              HappyEmoji v0.0.1 · 桌面端
+              HappyEmoji v0.0.1 · {platform.label}
               <br />
               本地优先，图片和文字不会上传。
-              <br />
-              全局收集热键 {formatHotkey(hotkey)}。
+              {platform.capabilities.clipboardWatch && (
+                <>
+                  <br />
+                  全局收集热键 {formatHotkey(hotkey)}。
+                </>
+              )}
             </p>
           </div>
         </section>

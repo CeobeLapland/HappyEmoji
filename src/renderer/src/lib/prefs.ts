@@ -7,6 +7,9 @@ const THEME_KEY = 'happyemoji:theme'
 const ACCENT_KEY = 'happyemoji:accent'
 const SEARCH_HISTORY_KEY = 'happyemoji:search-history'
 const TRASH_RETENTION_KEY = 'happyemoji:trash-retention-days'
+const AUTO_COLLECT_GALLERY_KEY = 'happyemoji:auto-collect-gallery'
+const AUTO_COLLECT_SCREENSHOTS_KEY = 'happyemoji:auto-collect-screenshots'
+const GALLERY_SCAN_AT_KEY = 'happyemoji:gallery-scan-at'
 
 export type ThemeMode = 'light' | 'dark' | 'system'
 
@@ -131,4 +134,29 @@ export function readTrashRetentionDays(): number {
 
 export function saveTrashRetentionDays(days: number): void {
   window.localStorage.setItem(TRASH_RETENTION_KEY, String(days))
+}
+
+export function readAutoCollectGallery(): boolean {
+  return window.localStorage.getItem(AUTO_COLLECT_GALLERY_KEY) === '1'
+}
+
+export function saveAutoCollectGallery(value: boolean): void {
+  window.localStorage.setItem(AUTO_COLLECT_GALLERY_KEY, value ? '1' : '0')
+}
+
+export function readAutoCollectScreenshots(): boolean {
+  return window.localStorage.getItem(AUTO_COLLECT_SCREENSHOTS_KEY) === '1'
+}
+
+export function saveAutoCollectScreenshots(value: boolean): void {
+  window.localStorage.setItem(AUTO_COLLECT_SCREENSHOTS_KEY, value ? '1' : '0')
+}
+
+export function readGalleryScanAt(): number {
+  const value = Number(window.localStorage.getItem(GALLERY_SCAN_AT_KEY))
+  return Number.isFinite(value) && value > 0 ? value : 0
+}
+
+export function saveGalleryScanAt(seconds: number): void {
+  window.localStorage.setItem(GALLERY_SCAN_AT_KEY, String(Math.floor(seconds)))
 }

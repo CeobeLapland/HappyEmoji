@@ -1,7 +1,7 @@
 # 交接说明
 
-- 更新时间：2026-10-29
-- 一句话：Windows 桌面端核心闭环可用并已打包；发送、虚拟滚动与编辑器 P0 已补齐，Android 未开始。
+- 更新时间：2026-10-30
+- 一句话：Windows 桌面端核心闭环可用并已打包；Android 能收系统分享、相册多选、微信/QQ 保存到手机后自动入库，搜索、分享回聊天与保存到相册可用，编辑器在手机上可跑；OCR 未开始。
 
 ## 快速开始
 
@@ -10,7 +10,17 @@ npm run dev          # 开发窗口
 npm run typecheck    # 主进程 + 界面类型检查
 npm run build        # 构建到 out/
 npm run package:win  # NSIS 安装包，产物在 release/
+npm run android:sync # 构建 Web 并同步到 android/app/src/main/assets/public
+npm run android:build # 生成 debug APK：android/app/build/outputs/apk/debug/app-debug.apk
 ```
+
+Android 真机安装：
+
+```powershell
+& 'D:\Android\Sdk\platform-tools\adb.exe' install -r android\app\build\outputs\apk\debug\app-debug.apk
+```
+
+`adb` 不在 PATH；SDK 在 `D:\Android\Sdk`（platform 34–36）。`android/local.properties` 已指向该 SDK，该文件被 android/.gitignore 忽略。Gradle 包装器改用腾讯云镜像，避免 services.gradle.org 超时；`JAVA_HOME` 用现有 JDK 24 可以构建。
 
 生产模式调试：
 
@@ -26,7 +36,11 @@ $env:HAPPY_DEBUG_PORT='9222'; npm run preview
 | --- | --- |
 | `src/main/index.ts` | 窗口、文件对话框、图片选择、备份保存/打开、剪贴板与另存为 |
 | `src/preload/index.ts` / `index.d.ts` | 白名单桥接，只暴露具体能力 |
-| `src/renderer/src/App.tsx` | 图库、详情、批量、合集、设置、编辑器入口 |
+| `src/renderer/src/platform/` | 平台适配层：`electron` 包装 `window.happy`，`capacitor` 接系统分享/相册/文件选择，组件只依赖 `platform` 与 `capabilities` |
+| `android/app/src/main/java/com/happyemoji/app/ReceiveSharePlugin.java` | 原生分享接收：`ACTION_SEND` / `SEND_MULTIPLE`，冷启动与前台两路 |
+| `android/app/src/main/java/com/happyemoji/app/HappyGalleryPlugin.java` | 保存到系统相册：`Pictures/HappyEmoji`，走 MediaStore |
+| `android/app/src/main/java/com/happyemoji/app/RecentGalleryPlugin.java` | 相册自动收图：相册权限、按微信/QQ 目录扫新图、按 id 读字节 |
+| `src/renderer/src/App.tsx` | 图库、详情、批量、合集、设置、编辑器入口；移动端底部导航与全屏详情 |
 | `components/Editor.tsx` | 全屏编辑器：画面、裁剪、文字、贴纸、马赛克、图层、发送 |
 | `components/AssetGrid.tsx` | 虚拟滚动网格：只挂载可见行，卡片与缩略图 |
 | `components/SettingsPanel.tsx` | 备份导出/导入与关于 |
@@ -47,7 +61,8 @@ $env:HAPPY_DEBUG_PORT='9222'; npm run preview
 - IndexedDB 名：`happyemoji`，版本 3。
 - 对象仓库：`assets`（元数据）、`blobs`（原图 + 缩略图）、`collections`（合集）、`drafts`（编辑器草稿）。
 - 标签和合集 id 内嵌在资产上，不建关联表。
-- 开发模式（`http://localhost`）与安装版（`file://`）的数据分开。迁移用设置里的整库导出/导入。
+- 开发模式（`http://localhost`）、安装版（`file://`）与 Android（Capacitor 的 `https://localhost`）三份数据互不共享。迁移用设置里的整库导出/导入。
+- Android 端卸载应用或清除应用数据会丢库，设置页已提示定期导出；启动时会请求 `navigator.storage.persist()`，但系统仍可能回收空间。
 - 备份不包含回收站。
 
 ## 已完成
@@ -56,6 +71,7 @@ $env:HAPPY_DEBUG_PORT='9222'; npm run preview
 - 格式按文件头嗅探，后缀与内容不一致也能识别（QQ 的 `.jpg` 动态表情会正确入库为 GIF 动图）；拖拽不再按声明类型过滤，并支持从拖动 HTML 的内嵌图片兜底。
 - 剪贴板收集：右上角剪贴板按钮、全局热键（默认 Ctrl+Shift+E，可自定义）、设置页「剪贴板自动入库」开关；只读图片，自动监听默认关闭。
 - 图库网格、详情、标签、备注、搜索、收藏、回收站恢复。
+- 搜索：名称/标签/备注字面匹配，空格分词多关键词全部命中，纯英文支持拼音全拼与首字母（wuyu、wy 都能找「无语」），全拼允许少量跳字；结果与筛选、排序叠加。
 - 详情左右切换相邻表情；键盘 ←/→ 翻一张、↑/↓ 按行移动、Enter 打开编辑器、Delete 移入回收站、Ctrl+F 聚焦搜索、Esc 关闭详情。
 - 搜索历史：聚焦搜索框时显示最近 8 条，回车或失焦记录，可清空。
 - 标签筛选与批量标签：标签面板支持全部标签与数量、点击筛选、全局改名/删除；批量栏支持给所选批量加标签或移除标签。
@@ -82,12 +98,21 @@ $env:HAPPY_DEBUG_PORT='9222'; npm run preview
 - 图库虚拟滚动：只挂载可见行与上下缓冲行；排序支持最新、最早、名称、体积；缩略图大小可调并记住。
 - 整库备份 zip 与合并导入，合集按名称合并。
 - NSIS 安装包和自定义图标，打包后的应用已验证可启动。
+- Android（M0+M1）：Capacitor 8 壳，复用同一套 React 界面与 IndexedDB；窄屏底部导航、全屏详情、长按菜单、设置全屏。
+- Android 系统分享接收：图库/浏览器/部分文件管理器把图片分享到 HappyEmoji 直接入库；冷启动走 `getPending`，前台走 `shareReceived` 事件；支持单张与多张、GIF。
+- Android 相册自动收图：微信/QQ 内长按图片 → 保存到手机（落到 `Pictures/WeiXin`、`Pictures/QQ` 等目录），打开 App 或从后台切回来时自动扫描这些目录的新图并入库；设置里可开关、授权与立即扫描。
+- Android 同时收截图：微信/QQ 表情包没有「保存到手机」入口时，开启该选项后截图会随相册扫描自动入库；静态表情可用编辑器裁掉聊天背景，动图只保留一帧。
+- Android 相册多选导入、保存到相册（`Pictures/HappyEmoji`）、系统分享出去（保留 GIF 原文件）、整库 zip 通过系统分享导出。
+- Android 上「复制图片」入口隐藏，改为「分享 / 保存到相册」；桌面专属入口（剪贴板、全局热键、默认保存位置、数据目录、拖出）在 Android 隐藏。
+- 平台差异收敛到 `src/renderer/src/platform/`：组件只调 `platform` 与 `capabilities`，不再直接判断平台或碰 `window.happy`。
+- Android 返回键：关详情、退编辑器（带未保存确认）、收集合弹层、退多选，最后才退出应用。
 
 ## 未完成（按优先级）
 
-1. OCR 提取图中文字与自动标签。
-2. Android Capacitor 壳与分享接收。
-3. P1：双端同步、WebP/HEIC 与动图批处理。
+1. Android 编辑器触摸手势：双指缩放/平移、长按取色替代 Alt；当前仍用缩放滑杆与抓手按钮。
+2. OCR 提取图中文字与自动标签。
+3. Android 整库导入的真机验收、release 签名与商店/侧载分发。
+4. P1：双端同步、WebP/HEIC 与动图批处理。
 
 ## 已知限制
 
@@ -106,13 +131,30 @@ $env:HAPPY_DEBUG_PORT='9222'; npm run preview
 - 画笔橡皮只擦当前画笔图层的笔迹，不会擦原图或其他图层。
 - 动图编辑默认「全部帧」，也可以作用于当前帧、多选帧或指定区间；标注按帧序号记录，复制/删除/移动/拖动排序帧时会同步重映射。导出的 GIF 会重新量化颜色，画质与原图有差异。
 - 草稿保存图层和马赛克（含作用帧序号），但不保存帧的增删、排序、时长与多选状态；关闭后重新打开会按原 GIF 的帧结构恢复草稿，帧操作产生的结构差异不会保留。
-- 搜索历史最多 8 条，存在 localStorage，不随整库备份迁移；键盘导航在输入框、编辑器、设置或右键菜单打开时不生效。
+- 搜索历史最多 8 条，存在 localStorage，不随整库备份迁移；拼音只对纯英文/数字关键词生效，中文错字与语义近义词暂不支持；键盘导航在输入框、编辑器、设置或右键菜单打开时不生效。
 - 大尺寸或帧数很多的 GIF 在解码和导出时会占用较多内存与时间，P0 未做帧缓存上限。
 - 剪贴板只能拿到静态图片，复制 GIF 时通常只剩首帧；全局热键（默认 Ctrl+Shift+E）可能被其他应用占用，修改时冲突会保留旧值。
 - 批量处理只支持静态图，动图会跳过；结果是新资产，重复内容按 SHA-256 跳过；微信规格转 JPEG 时透明背景会丢，原图是否移入回收站由用户勾选。
 - 导入只做合并，不做替换；重复文件格式不一致时只修元数据，不重写已存的 Blob。
 - 微信电脑版的表情包（收藏表情）走私有格式，拖拽与复制都不提供标准图片数据，因此无法直接入库；普通聊天图片仍可拖拽。可截图后 Ctrl+V，或右键「另存为」后在导入。截图会丢失动图与透明背景。
 - 安装包未签名，SmartScreen 会提示。
+- Android 只出 debug APK，未做签名与 release 构建；侧载安装需要允许未知来源。
+- Android 的分享接收依赖对方应用授予 URI 读取权限；用 `adb am start` 手测时需 `-f 0x1` 或使用自家 FileProvider 的 URI，否则会读不到。
+- Android 的整库备份走系统分享面板，需要用户选「保存到文件」落盘；导入时用系统文件选择器挑 zip，已在代码路径接通，但要在真机上完整走一次。
+- Android 只声明 `image/*` 的分享目标；如果某个聊天软件用 `*/*` 分享图片，需要再加一条 intent-filter。
+- 微信/QQ 的表情包与图片没有「分享到其他应用」入口，表情包也没有「保存到手机」；图片走相册自动收图，静态表情只能走「同时收截图」，动图没有无损出口。
+- 微信表情存在私有目录（`/data/data/com.tencent.mm`）且是加密 `.dat`；QQ 表情在 `Android/data/com.tencent.mobileqq` 下，Android 11+ 其他应用不可读。扫文件夹无法解决，除非 root 或逆向导解密，不做。
+- 相册自动收图只匹配 `Pictures/WeiXin`、`Pictures/WeChat`、`MicroMsg`、`QQ`、`Tencent` 等目录；开启「同时收截图」后额外匹配 `Screenshots` / `截图` 目录，其他相册新图不会自动收。
+- 截图的限制：只有一帧，动图会丢动画；截图里带聊天背景，需要进编辑器裁剪；画质取决于屏幕分辨率。
+- 首次开启以当时时间为基线，之前保存的图与截图不自动补收，请用「导入图片」。
+- 如果系统只给「选择部分照片」权限，自动扫描可能漏图；设置页会提示改用相册多选。
+- 微信保存的可能是压缩图，动图/表情是否以 GIF 落盘需要在客户端实测。
+- Android WebView 的 IndexedDB 可能被系统回收，卸载/清数据必丢；目前只有整库 zip 备份作为迁移手段，没有自动云同步。
+- Android 编辑器仍会把 GIF 所有帧解码成画布常驻内存；大尺寸、长动图在低端机上可能 OOM，M2 再补帧数与边长上限。
+- Android 未做双指缩放，编辑器只能点缩放滑杆与「抓手」按钮；未做压感与自定义笔刷。
+- Android 上「复制图片」不可用（WebView 无法直接写位图剪贴板），已隐藏入口；需要发给聊天软件时用系统分享。
+- Android 深色模式下系统导航栏仍是系统默认色，未做沉浸式统一。
+- Android 端未接入相册权限的持久化读取；使用系统照片选择器，每次由用户主动选图。
 - 微信规格可能随客户端变化，正式使用前要实测 240×240、500KB、动图时长。
 - 复制动图到剪贴板只保留首帧；「分享」复制的是原文件，目标应用是否保留动画取决于它自己。
 - Windows 没有可调用的系统分享面板，「分享」落地为复制文件到剪贴板，可直接粘贴到微信/QQ 或资源管理器。
@@ -138,6 +180,7 @@ $env:HAPPY_DEBUG_PORT='9222'; npm run preview
 - 标签与收藏：给几张图加不同标签，点「标签」展开面板应看到标签与数量；点标签只显示该标签的图，再点取消；已收藏卡片右上角应出现星标，有 GIF 角标时不应重叠。
 - 标签管理：在标签面板点「管理标签」，改名后所有相关卡片与回收站标签应同步；删除标签只移除标签，不删除图片；批量栏输入标签名可批量移除。
 - 搜索历史：聚焦空搜索框应看到最近搜索；回车或点到别处后记录，点历史词能回填，清空后不再显示。
+- 搜索匹配：名称「无语」应能被「wuyu」「wy」「wuy」找到；搜「无语 表情」应同时命中两个关键词；中文错字或语义近义词暂不命中。
 - 键盘与详情：选中卡片后按 ←/→ 应切换相邻资产，↑/↓ 按行移动，Enter 打开编辑器，Delete 移入回收站，Esc 关闭详情，Ctrl+F 聚焦搜索；在详情名称输入框里按 Esc 只取消改名。
 - 回收站保留期：设置 7 天后重启应用，应自动清理超过 7 天的回收站资产；关闭后不再自动清理；「清理」按钮可立即执行。
 - 设置：关闭「悬停显示文件名」后卡片悬停不再显示名称；默认导出规格选微信后新开编辑器应默认 1:1；关闭自动保存草稿后编辑不再提示恢复。
@@ -156,9 +199,20 @@ $env:HAPPY_DEBUG_PORT='9222'; npm run preview
 - 缩放/平移：Ctrl+滚轮与滑杆能缩放，抓手模式下能拖动，适应画布可重置，取色和拖动位置仍然准确。
 - 模板：存为模板后应出现在「文字模板」列表，套用会新增一段同款文字并可删除。
 - 原生保存/打开对话框无法自动点，需要手动验证一次；取消应提示「已取消另存为」。
+- Android 构建：`npm run android:build` 应成功；`adb install -r` 后启动应看到底部导航与三列（或按缩略图设置）网格。
+- Android 分享：在系统图库/浏览器里选一张图「分享到 HappyEmoji」，冷启动与前台各试一次，应直接入库；多选分享应一次进多张；GIF 应显示 GIF 角标并能进动图编辑器。微信/QQ 没有系统分享入口，不用试。
+- Android 自动收图：设置里开启「相册自动收图」并授权；在微信长按图片「保存到手机」，切回 HappyEmoji 应自动入库；在 QQ 保存一张再试一次；之后在设置里点「立即扫描」也应能收到新图。
+- Android 自动收图边界：保存一张微信表情（GIF）到手机，确认入库后仍是动图；把一张普通截图存进相册，不应被自动收（只扫微信/QQ 目录）。
+- Android 截图收图：开启「同时收截图」后，在微信里截一张静态表情，切回 App 应自动入库；进编辑器应能用裁剪去掉聊天背景。
+- Android 导入：点「导入图片」应打开系统照片选择器，多选后回到图库并提示入库数量。
+- Android 发送：详情页「分享」应弹出系统面板并列出微信/QQ；分享出的文件名不应带时间戳前缀；「保存到相册」后系统相册应能在 `Pictures/HappyEmoji` 看到文件。
+- Android 长按卡片应只弹底部菜单，不打开详情；返回键应依次关菜单、关详情、收集合弹层、退多选，最后退出应用。
+- Android 备份：设置里「导出整库」应生成 zip 并弹出系统分享；选「保存到文件」落盘后，再用「导入整库」选择该 zip 应能合并。
+- Android 重装应用后 IndexedDB 应保留（`adb install -r` 不清数据）；`adb shell pm clear` 后会清空，属预期。
 
 ## 下一步建议
 
-1. 转 Android 壳，复用现有界面与数据层，补系统分享接收。
-2. OCR 提取图中文字，接上搜索与自动标签。
-3. 动图逐帧编辑。
+1. Android M2：编辑器双指缩放/平移、长按取色、帧缓存上限；补整库导入真机验收与 release 签名。
+2. 相册自动收图增强：可选收截图/所有新图、后台定时检查（目前只在启动与回前台扫）。
+3. 双端同步：手机收、电脑整理；先做手动整库迁移之外的最小方案（文件夹或网盘）。
+4. OCR 提取图中文字，接上搜索与自动标签。

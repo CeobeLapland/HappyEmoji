@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">HappyEmoji</string>
+    <string name="title_activity_main">HappyEmoji</string>
+    <string name="package_name">com.happyemoji.app</string>
+    <string name="custom_url_scheme">com.happyemoji.app</string>
+</resources>

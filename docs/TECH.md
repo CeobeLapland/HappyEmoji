@@ -2,7 +2,7 @@
 
 ## 一句话
 
-Electron + React + TypeScript，本地数据用 IndexedDB。Windows 直接打包；Android 后续用 Capacitor 装同一套界面。
+Electron + React + TypeScript，本地数据用 IndexedDB。Windows 直接打包；Android 用 Capacitor 8 装同一套界面，M0+M1 已落地。
 
 ## 为什么不是 Flutter
 
@@ -17,6 +17,7 @@ Electron + React + TypeScript，本地数据用 IndexedDB。Windows 直接打包
 | 界面 | React + TypeScript | 生态成熟，Canvas 编辑与列表虚拟化都好找方案 |
 | 构建 | Vite / electron-vite | 开发热更新快，主进程与界面一起构建 |
 | 桌面壳 | Electron | 系统对话框、剪贴板、拖拽能力完整 |
+| 移动壳 | Capacitor 8（Android） | 直接复用 renderer 构建产物，原生插件补系统分享/相册/文件选择 |
 | 状态 | Zustand | 轻，够用，不引入大框架 |
 | 本地库 | IndexedDB（idb） | 桌面与 Android WebView 都能用，Blob 存图 |
 | 图标 | lucide-react | 线性图标，风格统一 |
@@ -173,6 +174,11 @@ tags(string[]), collectionIds(string[]), note, createdAt, favorite, deletedAt?
 
 P0 在内存里对元数据做包含匹配，字段为名称、标签、备注、识别文字。数据量上来后再加索引或分词；先保证简单可靠。
 
+- 搜索词按空格拆成多个 token，全部命中才算匹配；token 可跨名称、标签、备注组合命中。
+- 纯英文/数字 token 额外匹配 `pinyin-pro` 生成的全拼与首字母，全拼允许按顺序跳字（如 `wuy` 命中「无语」）。
+- 搜索索引按资产 id 缓存，签名由名称、标签、备注组成；任一字段变化后下次搜索自动重建。拼音只在需要时懒计算，中文查询不触发。
+- 搜索历史最多 8 条，存 localStorage，回车或失焦记录，不参与匹配。
+
 ### 列表虚拟化与排序
 
 - 图库与回收站共用 `components/AssetGrid.tsx`，按行虚拟化：只渲染视口内的行，上下各多留 2 行缓冲。
@@ -205,17 +211,45 @@ P0 在内存里对元数据做包含匹配，字段为名称、标签、备注�
 
 ## 平台边界
 
-| 能力 | Windows（现在） | Android（后续） |
+| 能力 | Windows（现在） | Android（现在） |
 | --- | --- | --- |
-| 选文件 | Electron dialog | Capacitor FilePicker |
-| 拖拽 / 粘贴 | 界面事件 | 系统分享接收 |
-| 剪贴板 | Electron clipboard | Capacitor Clipboard |
-| 本地库 | IndexedDB | IndexedDB（WebView） |
-| 整库备份 | 导出 zip | 导出 zip |
-| 发送图片 | 复制图片、复制文件、另存为 | 系统分享、保存到相册 |
-| 保存到相册 | 另存为 | Capacitor Filesystem / Media |
+| 选文件 | Electron dialog | 系统照片选择器 / 文件选择器（`@capawesome/capacitor-file-picker`） |
+| 拖拽 / 粘贴 | 界面事件 | 不做；微信/QQ 没有系统分享入口，改用相册自动收图 |
+| 系统分享接收 | 无 | 自写 `ReceiveSharePlugin`；只对图库、浏览器等提供 `ACTION_SEND` 的应用生效 |
+| 微信/QQ 收图 | 拖拽/截图/剪贴板 | 长按「保存到手机」→ 自写 `RecentGalleryPlugin` 扫 `Pictures/WeiXin`、`Pictures/QQ` 等目录；表情包无保存入口，可选扫截图目录 |
+| 剪贴板 | Electron clipboard | 不支持写位图剪贴板，入口隐藏；改为系统分享 |
+| 本地库 | IndexedDB | IndexedDB（WebView，`https://localhost`） |
+| 整库备份 | 导出 zip | zip 写入缓存后走系统分享；导入用系统文件选择器 |
+| 发送图片 | 复制图片、复制文件、另存为 | 系统分享（保留原文件）、保存到相册（MediaStore） |
+| 保存到相册 | 另存为 | 自写 `HappyGalleryPlugin`，`Pictures/HappyEmoji` |
+| 全局热键/剪贴板监听 | 有 | 无，入口隐藏 |
+| 拖出到其他应用 | `webContents.startDrag` | 无，改为系统分享 |
 
-界面按同一套组件写，桌面三栏、窄屏切成底部导航。平台差异放在 `platform` 适配层，不散落到组件里。
+界面同一套组件，桌面三栏、窄屏切成底部导航与全屏详情。平台差异放在 `src/renderer/src/platform/` 适配层，组件只看 `platform` 与 `capabilities`，不散落到组件里。
+
+### 平台适配层
+
+`platform/index.ts` 在启动时选实现：有 `window.happy` 走 Electron，`Capacitor.isNativePlatform()` 走 Android，否则走 Web 兜底。`electron.ts` 只包装 preload 白名单；`capacitor.ts` 接 FilePicker、Share、Filesystem 与两个自写插件。所有调用都是异步方法，桌面专属能力用 `capabilities` 标记后由 UI 隐藏。
+
+### Android 原生插件
+
+- `ReceiveSharePlugin`：在 Manifest 声明 `ACTION_SEND` / `ACTION_SEND_MULTIPLE` + `image/*`，Activity 保持 `singleTask`。冷启动在 `load()` 里读 `getIntent()` 存进 `pending`，JS 挂载后调 `getPending()` 消费；前台收到新 Intent 时走 `handleOnNewIntent` 发 `shareReceived` 事件。内容 URI 通过 `ContentResolver` 读成字节再 Base64 交给现有 `importFiles`，单张上限 32MB、最多 20 张。用 `lastHandledIntent` 对象身份避免冷启动时重复处理。
+- `HappyGalleryPlugin`：API 29+ 用 MediaStore 插到 `Pictures/HappyEmoji`，带 `IS_PENDING`；API 28 及以下写公共 Pictures 目录并声明 `WRITE_EXTERNAL_STORAGE(maxSdkVersion=28)`。不依赖第三方媒体插件。
+- `RecentGalleryPlugin`：申请 `READ_MEDIA_IMAGES`（≤32 用 `READ_EXTERNAL_STORAGE`），按 `DATE_ADDED > 上次基线` 查询 MediaStore，默认只匹配 `Pictures/WeiXin`、`Pictures/WeChat`、`MicroMsg`、`QQ`、`Tencent` 目录；开启「同时收截图」后额外匹配 `Screenshots` / `截图` 目录，并排除自己的 `HappyEmoji` 目录。返回元数据，按需再按 `_ID` 读字节。App 在启动与 `resume` 时调用，JS 侧用 localStorage 存扫描基线。
+- 三个插件都在 `MainActivity.onCreate` 里 `registerPlugin`，在 `super.onCreate` 之前。
+
+### Android 构建
+
+- `capacitor.config.ts` 的 `webDir` 指 `out/renderer`；`npm run android:sync` 先 `electron-vite build` 再 `cap sync android`。
+- `android/local.properties` 写本机 SDK 路径（`D:\Android\Sdk`），被 android/.gitignore 忽略。
+- Gradle 8.14.3 包装器改为腾讯云镜像；本机 JDK 24 可直接构建。若换机器，装 JDK 21/24 与 Android SDK platform 36 即可。
+- 产物：`android/app/build/outputs/apk/debug/app-debug.apk`；目前只有 debug 签名。
+
+### Android 限制
+
+- WebView 的 IndexedDB 可能被系统回收，卸载/清数据必丢；启动时请求 `navigator.storage.persist()`，但迁移仍靠整库 zip。
+- 编辑器仍把 GIF 全部帧解成画布常驻内存，大图有 OOM 风险；M2 再加帧数与边长上限。
+- 触摸端未做双指缩放/平移，仍用缩放滑杆与抓手按钮；长按替代右键。
 
 ## 已知坑
 
@@ -249,6 +283,21 @@ $env:HAPPY_DEBUG_PORT='9222'; npm run preview
 然后用 `http://127.0.0.1:9222/json` 拿页面目标，可以用脚本注入数据、截图或检查真实 Electron 环境。2026-10-28 已验证生产模式 `file://` 下 `IndexedDB`、`crypto.subtle`、Canvas 缩略图均可用，暂不需要自定义协议。
 
 ## 决策记录
+
+### 2026-10-30
+
+- Android 先做 M0+M1：壳、窄屏、分享接收、相册导入、存相册、系统分享；编辑器触摸手势与性能上限放 M2。理由是分享接收是唯一能真正从微信收图的通道，先闭环再打磨。
+- 界面不按平台分叉，桌面与手机共用一套 React 组件；用 `data-mobile` 与 CSS 断点切布局，用 `platform.capabilities` 隐藏桌面专属入口。
+- 平台能力收进 `src/renderer/src/platform/`，组件不再直接碰 `window.happy`；新增系统能力时两端各实现一次适配器，业务逻辑仍只写一份。
+- 分享接收自写 Java 插件，不用现成社区插件：需要覆盖冷启动 `getIntent`、前台 `onNewIntent`、多图与 GIF，且要控制单张体积上限。
+- 保存到相册自写 MediaStore 插件，而非 `@capacitor-community/media`：后者在 Android 上落到 `Android/media/<包名>/HappyEmoji`，相册应用不一定能看到；自写后落到 `Pictures/HappyEmoji`。
+- Android 的「复制图片」直接隐藏，改为「分享 / 保存到相册」；不假装支持位图剪贴板。
+- Android 默认缩略图 104px（三列），桌面仍 148px；用户手动调过就沿用。
+- 整库备份沿用 zip：Android 写入缓存目录后走系统分享，导入用系统文件选择器；不引入 SAF 专用写文件流程，P0 够用。
+- 微信/QQ 的 Android 客户端不提供图片「分享到其他应用」，因此不把系统分享当作主收图路径；新增「相册自动收图」：用户在聊天里长按保存到手机，App 在启动/回前台扫描 `Pictures/WeiXin`、`Pictures/QQ` 等新图。这样只需一次相册权限，不引入无障碍或后台常驻服务。
+- 自动收图以用户开启时刻为基线，之前保存的图不自动补收；其他相册目录不扫，避免误收截图和私人照片。
+- 相册扫描用 MediaStore 的 `DATE_ADDED`，扫描成功后把基线推进到已处理图片的 `dateAdded + 1`；重复内容仍由 SHA-256 去重兜底。
+- 微信/QQ 表情包没有「保存到手机」，且文件在私有/受限目录（微信还是加密 `.dat`），扫文件夹无解；提供可选的「同时收截图」作为兜底。截图只有一帧、带聊天背景，动图会丢动画，默认关闭。
 
 ### 2026-10-29
 

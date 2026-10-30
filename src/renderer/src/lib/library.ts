@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import type { PickedImage } from '@shared/types'
+import { platform } from '../platform'
 import { backupFileName, createBackup, restoreBackup } from './backup'
 import { renderBatchImage, type BatchOptions } from './batch'
 import {
@@ -187,13 +188,13 @@ export const useLibrary = create<LibraryState>((set, get) => {
     importImages: async () => {
       if (get().importing) return
 
-      if (!window.happy?.pickImages) {
+      if (!platform.capabilities.systemDialog && platform.runtime !== 'android') {
         set({ message: '当前环境不支持系统文件选择，请用桌面端打开' })
         return
       }
 
       try {
-        const files = await window.happy.pickImages()
+        const files = await platform.pickImages()
         await runImport(files)
       } catch {
         set({ message: '选择图片失败，请重试' })
@@ -643,8 +644,14 @@ export const useLibrary = create<LibraryState>((set, get) => {
       try {
         set({ message: '正在打包整库…' })
         const data = await createBackup()
-        const saved = await window.happy.saveLibrary(data, backupFileName())
-        set({ message: saved ? '整库已导出' : '已取消导出' })
+        const saved = await platform.saveLibrary(data, backupFileName())
+        set({
+          message: saved
+            ? platform.capabilities.systemShare
+              ? '备份已生成，可在系统面板里保存或发送'
+              : '整库已导出'
+            : '已取消导出'
+        })
       } catch {
         set({ message: '导出失败，请重试' })
       }
@@ -652,7 +659,7 @@ export const useLibrary = create<LibraryState>((set, get) => {
 
     importLibrary: async () => {
       try {
-        const data = await window.happy.openLibrary()
+        const data = await platform.openLibrary()
         if (!data) return
         set({ message: '正在导入备份…' })
         const result = await restoreBackup(data)

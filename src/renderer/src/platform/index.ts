@@ -1,0 +1,57 @@
+import { Capacitor } from '@capacitor/core'
+import type { Platform } from './types'
+import { electronPlatform } from './electron'
+import { capacitorPlatform } from './capacitor'
+
+const webPlatform: Platform = {
+  runtime: 'web',
+  label: '浏览器',
+  capabilities: {
+    systemDialog: false,
+    clipboardImage: false,
+    dragOut: false,
+    clipboardWatch: false,
+    folderSettings: false,
+    saveToAlbum: false,
+    systemShare: false,
+    receiveShare: false,
+    galleryScan: false
+  },
+  pickImages: async () => [],
+  saveImage: async () => null,
+  copyImage: async () => {
+    throw new Error('当前环境不支持系统剪贴板')
+  },
+  shareFile: async () => {
+    throw new Error('当前环境不支持分享')
+  },
+  saveLibrary: async () => false,
+  openLibrary: async () => null,
+  getSettings: async () => null,
+  setClipboardWatch: async () => {},
+  setClipboardHotkey: async () => null,
+  chooseSaveDir: async () => null,
+  resetSaveDir: async () => null,
+  openSettingsDir: async () => false,
+  readClipboardImage: async () => null,
+  onClipboardImage: () => () => {},
+  onClipboardEmpty: () => () => {},
+  prepareDrag: async () => null,
+  prepareDragSync: () => null,
+  startDrag: () => {},
+  onSharedImages: () => () => {},
+  takePendingShares: async () => [],
+  galleryAccess: async () => ({ granted: false }),
+  requestGalleryAccess: async () => ({ granted: false }),
+  listRecentGallery: async (_since, _withScreenshots) => [],
+  readGalleryImage: async () => null
+}
+
+export const platform: Platform = window.happy
+  ? electronPlatform
+  : Capacitor.isNativePlatform()
+    ? capacitorPlatform
+    : webPlatform
+
+export const isMobile = platform.runtime === 'android'
+export type { Platform, PlatformCapabilities, Runtime } from './types'
