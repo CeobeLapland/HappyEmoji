@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
-import type { PickedImage } from '../shared/types'
+import type { AppSettings, HotkeyResult, PickedImage } from '../shared/types'
 
 const api = {
   pickImages: (): Promise<PickedImage[]> => ipcRenderer.invoke('dialog:pick-images'),
@@ -36,7 +36,16 @@ const api = {
     ipcRenderer.sendSync('drag:prepare-sync', data, fileName, mime),
   startDrag: (filePaths: string | string[], iconDataUrl?: string): void => {
     ipcRenderer.send('drag:start', filePaths, iconDataUrl)
-  }
+  },
+  getSettings: (): Promise<AppSettings> => ipcRenderer.invoke('settings:get'),
+  chooseSaveDir: (): Promise<AppSettings | null> =>
+    ipcRenderer.invoke('settings:choose-save-dir'),
+  resetSaveDir: (): Promise<AppSettings> =>
+    ipcRenderer.invoke('settings:reset-save-dir'),
+  setClipboardHotkey: (accelerator: string): Promise<HotkeyResult> =>
+    ipcRenderer.invoke('settings:set-hotkey', accelerator),
+  openSettingsDir: (kind: 'data' | 'save'): Promise<boolean> =>
+    ipcRenderer.invoke('settings:open-dir', kind)
 }
 
 contextBridge.exposeInMainWorld('happy', api)

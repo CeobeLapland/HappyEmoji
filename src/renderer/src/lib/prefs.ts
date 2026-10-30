@@ -1,0 +1,134 @@
+import type { ExportPreset } from './editor'
+
+const SHOW_CARD_NAME_KEY = 'happyemoji:show-card-name'
+const EXPORT_PRESET_KEY = 'happyemoji:export-preset'
+const AUTO_DRAFT_KEY = 'happyemoji:auto-draft'
+const THEME_KEY = 'happyemoji:theme'
+const ACCENT_KEY = 'happyemoji:accent'
+const SEARCH_HISTORY_KEY = 'happyemoji:search-history'
+const TRASH_RETENTION_KEY = 'happyemoji:trash-retention-days'
+
+export type ThemeMode = 'light' | 'dark' | 'system'
+
+export const ACCENT_PRESETS = [
+  { name: '朱砂', color: '#c4472b' },
+  { name: '墨蓝', color: '#33566e' },
+  { name: '松绿', color: '#2e6a56' },
+  { name: '藕紫', color: '#6f4f96' },
+  { name: '琥珀', color: '#b5791f' },
+  { name: '胭脂', color: '#b34d6d' }
+]
+
+export const DEFAULT_ACCENT = ACCENT_PRESETS[0].color
+
+export function formatHotkey(accelerator: string): string {
+  return accelerator.replace(/CommandOrControl|Control/gi, 'Ctrl').replace(/\+/g, ' + ')
+}
+
+export function readShowCardName(): boolean {
+  return window.localStorage.getItem(SHOW_CARD_NAME_KEY) !== '0'
+}
+
+export function saveShowCardName(value: boolean): void {
+  window.localStorage.setItem(SHOW_CARD_NAME_KEY, value ? '1' : '0')
+}
+
+export function readDefaultExportPreset(): ExportPreset {
+  return window.localStorage.getItem(EXPORT_PRESET_KEY) === 'wechat'
+    ? 'wechat'
+    : 'original'
+}
+
+export function saveDefaultExportPreset(value: ExportPreset): void {
+  window.localStorage.setItem(EXPORT_PRESET_KEY, value)
+}
+
+export function readAutoDraft(): boolean {
+  return window.localStorage.getItem(AUTO_DRAFT_KEY) !== '0'
+}
+
+export function saveAutoDraft(value: boolean): void {
+  window.localStorage.setItem(AUTO_DRAFT_KEY, value ? '1' : '0')
+}
+
+export function readThemeMode(): ThemeMode {
+  const value = window.localStorage.getItem(THEME_KEY)
+  return value === 'dark' || value === 'system' ? value : 'light'
+}
+
+export function saveThemeMode(value: ThemeMode): void {
+  window.localStorage.setItem(THEME_KEY, value)
+}
+
+export function readAccentColor(): string {
+  const value = window.localStorage.getItem(ACCENT_KEY)
+  return value && /^#[0-9a-f]{6}$/i.test(value) ? value : DEFAULT_ACCENT
+}
+
+export function saveAccentColor(value: string): void {
+  window.localStorage.setItem(ACCENT_KEY, value)
+}
+
+let systemThemeBound = false
+
+export function applyAppearance(
+  mode: ThemeMode = readThemeMode(),
+  accent: string = readAccentColor()
+): void {
+  const root = document.documentElement
+  const resolved =
+    mode === 'system'
+      ? window.matchMedia('(prefers-color-scheme: dark)').matches
+        ? 'dark'
+        : 'light'
+      : mode
+  root.dataset.theme = resolved
+  root.style.setProperty('--accent', accent)
+
+  if (!systemThemeBound) {
+    systemThemeBound = true
+    window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+      if (readThemeMode() === 'system') applyAppearance('system', readAccentColor())
+    })
+  }
+}
+
+export function readSearchHistory(): string[] {
+  try {
+    const raw = window.localStorage.getItem(SEARCH_HISTORY_KEY)
+    if (!raw) return []
+    const parsed: unknown = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return []
+    return parsed
+      .filter((item): item is string => typeof item === 'string')
+      .slice(0, 8)
+  } catch {
+    return []
+  }
+}
+
+export function rememberSearch(value: string): string[] {
+  const keyword = value.trim()
+  if (!keyword) return readSearchHistory()
+
+  const history = readSearchHistory().filter(
+    (item) => item.toLowerCase() !== keyword.toLowerCase()
+  )
+  const next = [keyword, ...history].slice(0, 8)
+  window.localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify(next))
+  return next
+}
+
+export function clearSearchHistory(): string[] {
+  window.localStorage.removeItem(SEARCH_HISTORY_KEY)
+  return []
+}
+
+export function readTrashRetentionDays(): number {
+  const value = Number(window.localStorage.getItem(TRASH_RETENTION_KEY))
+  return [7, 30, 90].includes(value) ? value : 0
+}
+
+export function saveTrashRetentionDays(days: number): void {
+  window.localStorage.setItem(TRASH_RETENTION_KEY, String(days))
+}

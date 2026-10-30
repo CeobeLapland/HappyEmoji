@@ -9,6 +9,8 @@ import {
 } from 'react'
 import {
   ClipboardPaste,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   FolderOpen,
   Image as ImageIcon,
@@ -21,6 +23,7 @@ import {
   Share2,
   Sparkles,
   Star,
+  Tag,
   Trash2,
   X
 } from 'lucide-react'
@@ -31,7 +34,7 @@ import Editor from './components/Editor'
 import SettingsPanel from './components/SettingsPanel'
 import SidebarCollections from './components/SidebarCollections'
 import { getOriginal } from './lib/db'
-import { ASSET_DRAG_TYPE, beginNativeAssetDrag, endNativeAssetDrag, hasDraggableAsset, readDraggableAssetIds } from './lib/drag'
+import { ASSET_DRAG_TYPE, beginNativeAssetDrag, endNativeAssetDrag, hasDraggableAsset, hasFrameDrag, readDraggableAssetIds } from './lib/drag'
 import {
   readSort,
   readTileSize,
@@ -44,6 +47,7 @@ import {
   type SortKey
 } from './lib/grid'
 import { useLibrary } from './lib/library'
+import { formatHotkey, readSearchHistory, readShowCardName, rememberSearch, clearSearchHistory, saveShowCardName } from './lib/prefs'
 import {
   baseNameOfPath,
   copyImageToClipboard,
@@ -110,6 +114,10 @@ function formatDate(timestamp: number): string {
 type DetailPanelProps = {
   asset: Asset
   inTrash: boolean
+  hasPrev: boolean
+  hasNext: boolean
+  onPrev: () => void
+  onNext: () => void
   onClose: () => void
   onEdit: (id: string) => void
   onDelete: (id: string) => void
@@ -119,6 +127,10 @@ type DetailPanelProps = {
 function DetailPanel({
   asset,
   inTrash,
+  hasPrev,
+  hasNext,
+  onPrev,
+  onNext,
   onClose,
   onEdit,
   onDelete,
@@ -290,9 +302,29 @@ function DetailPanel({
     <aside className="detail">
       <div className="detail-head">
         <span className="detail-heading">详情</span>
-        <button className="icon-button" type="button" onClick={onClose} title="关闭详情">
-          <X size={16} />
-        </button>
+        <div className="detail-nav">
+          <button
+            className="icon-button"
+            type="button"
+            onClick={onPrev}
+            disabled={!hasPrev}
+            title="上一张（←）"
+          >
+            <ChevronLeft size={16} />
+          </button>
+          <button
+            className="icon-button"
+            type="button"
+            onClick={onNext}
+            disabled={!hasNext}
+            title="下一张（→）"
+          >
+            <ChevronRight size={16} />
+          </button>
+          <button className="icon-button" type="button" onClick={onClose} title="关闭详情">
+            <X size={16} />
+          </button>
+        </div>
       </div>
 
       <div className="detail-preview">
@@ -579,6 +611,8 @@ export default function App() {
   const batchTrash = useLibrary((state) => state.batchTrash)
   const restoreAsset = useLibrary((state) => state.restoreAsset)
   const emptyTrash = useLibrary((state) => state.emptyTrash)
+  const renameTag = useLibrary((state) => state.renameTag)
+  const deleteTag = useLibrary((state) => state.deleteTag)
   const notify = useLibrary((state) => state.notify)
   const clearMessage = useLibrary((state) => state.clearMessage)
 
@@ -586,6 +620,18 @@ export default function App() {
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [query, setQuery] = useState('')
   const [favoriteOnly, setFavoriteOnly] = useState(false)
+  const [tagFilter, setTagFilter] = useState<string | null>(null)
+  const [tagPanelOpen, setTagPanelOpen] = useState(false)
+  const [tagManageMode, setTagManageMode] = useState(false)
+  const [editingTag, setEditingTag] = useState<string | null>(null)
+  const [tagEditValue, setTagEditValue] = useState('')
+  const [confirmTagDelete, setConfirmTagDelete] = useState<string | null>(null)
+  const [searchHistory, setSearchHistory] = useState(readSearchHistory)
+  const [searchFocused, setSearchFocused] = useState(false)
+  const [showCardName, setShowCardName] = useState(readShowCardName)
+  const [clipboardHotkey, setClipboardHotkey] = useState(
+    'CommandOrControl+Shift+E'
+  )
   const [dragging, setDragging] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -607,10 +653,17 @@ export default function App() {
     new Map<string, { path?: string; payload?: SendPayload; icon?: string }>()
   )
   const dragPreparingRef = useRef(new Set<string>())
+  const searchRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     void load()
   }, [load])
+
+  useEffect(() => {
+    void window.happy?.getSettings?.().then((settings) => {
+      if (settings) setClipboardHotkey(settings.clipboardHotkey)
+    })
+  }, [])
 
   useEffect(() => {
     const enabled = window.localStorage.getItem('happyemoji:clipboard-watch') === '1'
@@ -710,8 +763,21 @@ export default function App() {
 
   const all = view === 'library' ? assets : trash
   const isSearching = query.trim().length > 0
-  const hasFilter = isSearching || favoriteOnly || collectionFilter !== null
+  const hasFilter =
+    isSearching || favoriteOnly || collectionFilter !== null || tagFilter !== null
   const activeCollection = collections.find((item) => item.id === collectionFilter) ?? null
+
+  const libraryTags = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const asset of assets) {
+      for (const tag of asset.tags ?? []) {
+        counts.set(tag, (counts.get(tag) ?? 0) + 1)
+      }
+    }
+    return Array.from(counts, ([tag, count]) => ({ tag, count })).sort(
+      (a, b) => b.count - a.count || a.tag.localeCompare(b.tag, 'zh-Hans-CN')
+    )
+  }, [assets])
 
   useEffect(() => {
     if (!selectMode) return
@@ -725,6 +791,13 @@ export default function App() {
     const keyword = query.trim().toLowerCase()
     const items = all.filter((asset) => {
       if (view === 'library' && favoriteOnly && !asset.favorite) return false
+      if (
+        view === 'library' &&
+        tagFilter &&
+        !(asset.tags ?? []).includes(tagFilter)
+      ) {
+        return false
+      }
       if (
         view === 'library' &&
         collectionFilter &&
@@ -742,16 +815,88 @@ export default function App() {
     })
 
     return sortAssets(items, sort)
-  }, [all, view, favoriteOnly, collectionFilter, query, sort])
+  }, [all, view, favoriteOnly, collectionFilter, tagFilter, query, sort])
 
   const gridResetKey = `${view}|${query.trim().toLowerCase()}|${favoriteOnly}|${
     collectionFilter ?? ''
-  }|${sort}`
+  }|${tagFilter ?? ''}|${sort}`
 
   const selected = useMemo(
     () => all.find((asset) => asset.id === selectedId) ?? null,
     [all, selectedId]
   )
+  const selectedIndex = selectedId
+    ? filtered.findIndex((asset) => asset.id === selectedId)
+    : -1
+  const hasPrevAsset = selectedIndex > 0
+  const hasNextAsset = selectedIndex >= 0 && selectedIndex < filtered.length - 1
+
+  useEffect(() => {
+    if (!confirmTagDelete) return
+    const timer = window.setTimeout(() => setConfirmTagDelete(null), 3000)
+    return () => window.clearTimeout(timer)
+  }, [confirmTagDelete])
+
+  useEffect(() => {
+    function isEditable(target: EventTarget | null): boolean {
+      return (
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement ||
+        (target instanceof HTMLElement && target.isContentEditable)
+      )
+    }
+
+    function handleKeyDown(event: KeyboardEvent) {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f') {
+        event.preventDefault()
+        searchRef.current?.focus()
+        searchRef.current?.select()
+        return
+      }
+
+      if (editingId || settingsOpen || menu) return
+
+      if (event.key === 'Escape') {
+        if (isEditable(event.target)) return
+        if (selectedId) {
+          event.preventDefault()
+          setSelectedId(null)
+        }
+        return
+      }
+
+      if (isEditable(event.target) || selectMode || filtered.length === 0) return
+      const keys = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Enter', 'Delete']
+      if (!keys.includes(event.key)) return
+
+      event.preventDefault()
+
+      if (event.key === 'Enter') {
+        if (selectedId) handleEdit(selectedId)
+        else selectAdjacent(1)
+        return
+      }
+
+      if (event.key === 'Delete') {
+        if (view === 'library' && selectedId) handleDelete(selectedId)
+        return
+      }
+
+      const step =
+        event.key === 'ArrowLeft'
+          ? -1
+          : event.key === 'ArrowRight'
+            ? 1
+            : event.key === 'ArrowUp'
+              ? -(gridColumns || 1)
+              : gridColumns || 1
+      selectAdjacent(step)
+    }
+
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [filtered, selectedId, view, editingId, settingsOpen, menu, selectMode, gridColumns])
 
   const menuAsset = menu
     ? all.find((asset) => asset.id === menu.assetId) ?? null
@@ -769,10 +914,45 @@ export default function App() {
   const allSelectedFavorite =
     selectedAssets.length > 0 && selectedAssets.every((asset) => asset.favorite)
 
+  function selectAdjacent(delta: number): void {
+    if (filtered.length === 0) return
+    const index = filtered.findIndex((asset) => asset.id === selectedId)
+    if (index < 0) {
+      setSelectedId(filtered[delta < 0 ? filtered.length - 1 : 0].id)
+      return
+    }
+    const next = Math.min(filtered.length - 1, Math.max(0, index + delta))
+    setSelectedId(filtered[next].id)
+  }
+
+  async function saveTagRename(oldTag: string): Promise<void> {
+    const next = tagEditValue.trim()
+    if (!next || next === oldTag) {
+      setEditingTag(null)
+      return
+    }
+    if (libraryTags.some((item) => item.tag === next)) {
+      notify('已经有同名标签了，换个名字')
+      return
+    }
+    await renameTag(oldTag, next)
+    if (tagFilter === oldTag) setTagFilter(next)
+    setEditingTag(null)
+  }
+
+  async function removeTagGlobally(tag: string): Promise<void> {
+    await deleteTag(tag)
+    if (tagFilter === tag) setTagFilter(null)
+    if (editingTag === tag) setEditingTag(null)
+    setConfirmTagDelete(null)
+  }
+
   function switchView(next: 'library' | 'trash') {
     setView(next)
     setSelectedId(null)
     setCollectionFilter(null)
+    setTagFilter(null)
+    setTagManageMode(false)
     setSelectMode(false)
     setSelectedIds([])
     if (next === 'trash') setFavoriteOnly(false)
@@ -784,6 +964,8 @@ export default function App() {
     setCollectionFilter(id)
     setQuery('')
     setFavoriteOnly(false)
+    setTagFilter(null)
+    setTagManageMode(false)
     setSelectMode(false)
     setSelectedIds([])
   }
@@ -796,6 +978,11 @@ export default function App() {
 
   function handleDragOver(event: DragEvent<HTMLElement>) {
     if (editingId || settingsOpen) return
+    if (hasFrameDrag(event.dataTransfer)) {
+      event.preventDefault()
+      setDragging(false)
+      return
+    }
     if (hasDraggableAsset(event.dataTransfer)) {
       event.preventDefault()
       event.dataTransfer.dropEffect = 'move'
@@ -815,6 +1002,11 @@ export default function App() {
 
   async function handleDrop(event: DragEvent<HTMLElement>) {
     if (editingId || settingsOpen) return
+    if (hasFrameDrag(event.dataTransfer)) {
+      event.preventDefault()
+      setDragging(false)
+      return
+    }
     if (hasDraggableAsset(event.dataTransfer)) {
       event.preventDefault()
       setDragging(false)
@@ -1150,19 +1342,62 @@ export default function App() {
 
       <main className="main">
         <header className="topbar">
-          <div className="search">
-            <Search size={15} />
-            <input
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder="搜文字、标签、备注"
-            />
+          <div className="search-wrap">
+            <div className="search">
+              <Search size={15} />
+              <input
+                ref={searchRef}
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                onFocus={() => setSearchFocused(true)}
+                onBlur={() => {
+                  setSearchFocused(false)
+                  if (query.trim()) setSearchHistory(rememberSearch(query))
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') {
+                    event.preventDefault()
+                    setSearchHistory(rememberSearch(query))
+                  }
+                }}
+                placeholder="搜文字、标签、备注"
+              />
+            </div>
+            {searchFocused && !query.trim() && searchHistory.length > 0 && (
+              <div className="search-history">
+                <div className="search-history-head">
+                  <span>最近搜索</span>
+                  <button
+                    type="button"
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => setSearchHistory(clearSearchHistory())}
+                  >
+                    清空
+                  </button>
+                </div>
+                {searchHistory.map((keyword) => (
+                  <button
+                    className="search-history-item"
+                    key={keyword}
+                    type="button"
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => {
+                      setQuery(keyword)
+                      setSearchHistory(rememberSearch(keyword))
+                      searchRef.current?.focus()
+                    }}
+                  >
+                    {keyword}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
           <button
             className="icon-button"
             type="button"
             onClick={() => void importClipboard()}
-            title="从剪贴板导入（Ctrl+Shift+E）"
+            title={`从剪贴板导入（${formatHotkey(clipboardHotkey)}）`}
             aria-label="从剪贴板导入"
           >
             <ClipboardPaste size={16} />
@@ -1253,6 +1488,18 @@ export default function App() {
                           只看收藏
                         </button>
                         <button
+                          className={`filter-btn ${tagPanelOpen || tagFilter ? 'active' : ''}`}
+                          type="button"
+                          onClick={() => setTagPanelOpen((value) => !value)}
+                          disabled={libraryTags.length === 0}
+                          title={libraryTags.length === 0 ? '还没有可筛选的标签' : '按标签筛选'}
+                        >
+                          <Tag size={11} />
+                          {tagFilter
+                            ? `标签 · ${tagFilter}`
+                            : `标签${libraryTags.length > 0 ? ` ${libraryTags.length}` : ''}`}
+                        </button>
+                        <button
                           className="filter-btn"
                           type="button"
                           onClick={() => {
@@ -1306,12 +1553,148 @@ export default function App() {
                           setQuery('')
                           setFavoriteOnly(false)
                           setCollectionFilter(null)
+                          setTagFilter(null)
                         }}
                       >
                         清除筛选
                       </button>
                     )}
                   </div>
+                </div>
+              )}
+
+              {view === 'library' && !selectMode && tagPanelOpen && (
+                <div className="tag-filter">
+                  <div className="tag-filter-head">
+                    <span>标签筛选 · {libraryTags.length} 个</span>
+                    <div className="tag-filter-actions">
+                      {tagFilter && !tagManageMode && (
+                        <button
+                          className="editor-link"
+                          type="button"
+                          onClick={() => setTagFilter(null)}
+                        >
+                          清除标签
+                        </button>
+                      )}
+                      <button
+                        className="editor-link"
+                        type="button"
+                        onClick={() => {
+                          setTagManageMode((value) => !value)
+                          setEditingTag(null)
+                          setConfirmTagDelete(null)
+                        }}
+                      >
+                        {tagManageMode ? '完成管理' : '管理标签'}
+                      </button>
+                    </div>
+                  </div>
+                  {libraryTags.length === 0 ? (
+                    <span className="tag-filter-empty">
+                      还没有标签；在右侧详情里给表情添加标签后，就能在这里筛选。
+                    </span>
+                  ) : tagManageMode ? (
+                    <>
+                      <div className="tag-manage-list">
+                        {libraryTags.map((item) => (
+                          <div className="tag-manage-row" key={item.tag}>
+                            {editingTag === item.tag ? (
+                              <>
+                                <input
+                                  className="tag-manage-input"
+                                  autoFocus
+                                  value={tagEditValue}
+                                  onChange={(event) => setTagEditValue(event.target.value)}
+                                  onKeyDown={(event) => {
+                                    if (event.key === 'Enter') {
+                                      event.preventDefault()
+                                      void saveTagRename(item.tag)
+                                    }
+                                    if (event.key === 'Escape') {
+                                      event.preventDefault()
+                                      setEditingTag(null)
+                                    }
+                                  }}
+                                />
+                                <span className="tag-manage-count">{item.count} 张</span>
+                                <button
+                                  className="tag-manage-btn"
+                                  type="button"
+                                  onClick={() => void saveTagRename(item.tag)}
+                                >
+                                  保存
+                                </button>
+                                <button
+                                  className="tag-manage-btn"
+                                  type="button"
+                                  onClick={() => setEditingTag(null)}
+                                >
+                                  取消
+                                </button>
+                              </>
+                            ) : (
+                              <>
+                                <span className="tag-manage-name">
+                                  {item.tag}
+                                  <em>{item.count}</em>
+                                </span>
+                                <button
+                                  className="tag-manage-btn"
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingTag(item.tag)
+                                    setTagEditValue(item.tag)
+                                    setConfirmTagDelete(null)
+                                  }}
+                                >
+                                  改名
+                                </button>
+                                <button
+                                  className={`tag-manage-btn danger ${
+                                    confirmTagDelete === item.tag ? 'confirm' : ''
+                                  }`}
+                                  type="button"
+                                  onClick={() => {
+                                    if (confirmTagDelete === item.tag) {
+                                      void removeTagGlobally(item.tag)
+                                    } else {
+                                      setConfirmTagDelete(item.tag)
+                                    }
+                                  }}
+                                >
+                                  {confirmTagDelete === item.tag ? '确认删除' : '删除'}
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                      <p className="tag-manage-note">
+                        改名会同步到图库和回收站；删除只移除标签，不删除图片。
+                      </p>
+                    </>
+                  ) : (
+                    <div className="tag-filter-list">
+                      {libraryTags.map((item) => (
+                        <button
+                          className={`tag-filter-chip ${
+                            tagFilter === item.tag ? 'active' : ''
+                          }`}
+                          key={item.tag}
+                          type="button"
+                          onClick={() =>
+                            setTagFilter((current) =>
+                              current === item.tag ? null : item.tag
+                            )
+                          }
+                        >
+                          {item.tag}
+                          <span>{item.count}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -1348,6 +1731,7 @@ export default function App() {
                   tileSize={tileSize}
                   inTrash={view === 'trash'}
                   selectMode={selectMode}
+                  showName={showCardName}
                   selectedId={selectedId}
                   selectedIds={selectedIds}
                   resetKey={gridResetKey}
@@ -1371,6 +1755,10 @@ export default function App() {
         <DetailPanel
           asset={selected}
           inTrash={view === 'trash'}
+          hasPrev={hasPrevAsset}
+          hasNext={hasNextAsset}
+          onPrev={() => selectAdjacent(-1)}
+          onNext={() => selectAdjacent(1)}
           onClose={() => setSelectedId(null)}
           onEdit={handleEdit}
           onDelete={handleDelete}
@@ -1421,7 +1809,17 @@ export default function App() {
         />
       )}
 
-      {settingsOpen && <SettingsPanel onClose={() => setSettingsOpen(false)} />}
+      {settingsOpen && (
+        <SettingsPanel
+          onClose={() => setSettingsOpen(false)}
+          showCardName={showCardName}
+          onShowCardNameChange={(value) => {
+            saveShowCardName(value)
+            setShowCardName(value)
+          }}
+          onHotkeyChange={setClipboardHotkey}
+        />
+      )}
     </div>
   )
 }

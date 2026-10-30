@@ -1,4 +1,4 @@
-import type { PickedImage } from '../shared/types'
+import type { AppSettings, HotkeyResult, PickedImage } from '../shared/types'
 
 declare global {
   interface Window {
@@ -16,6 +16,11 @@ declare global {
       prepareDrag: (data: Uint8Array, fileName: string, mime: string) => Promise<string>
       prepareDragSync: (data: Uint8Array, fileName: string, mime: string) => string
       startDrag: (filePaths: string | string[], iconDataUrl?: string) => void
+      getSettings: () => Promise<AppSettings>
+      chooseSaveDir: () => Promise<AppSettings | null>
+      resetSaveDir: () => Promise<AppSettings>
+      setClipboardHotkey: (accelerator: string) => Promise<HotkeyResult>
+      openSettingsDir: (kind: 'data' | 'save') => Promise<boolean>
     }
   }
 }

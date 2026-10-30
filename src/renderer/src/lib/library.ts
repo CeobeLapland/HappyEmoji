@@ -17,6 +17,7 @@ import {
   updateAssets
 } from './db'
 import { detectImageMime, displayName, makeThumbnail, mimeOf, sha256Hex } from './image'
+import { readTrashRetentionDays } from './prefs'
 import type { Asset, Collection } from './types'
 
 type ImportOutcome = 'added' | 'duplicate' | 'updated'
@@ -89,6 +90,10 @@ type LibraryState = {
   addAssetsToCollection: (ids: string[], collectionId: string) => Promise<void>
   removeAssetFromCollection: (id: string, collectionId: string) => Promise<void>
   batchAddTag: (ids: string[], tag: string) => Promise<void>
+  batchRemoveTag: (ids: string[], tag: string) => Promise<void>
+  renameTag: (oldTag: string, newTag: string) => Promise<void>
+  deleteTag: (tag: string) => Promise<void>
+  purgeExpiredTrash: (days: number) => Promise<number>
   batchSetFavorite: (ids: string[], favorite: boolean) => Promise<void>
   batchTrash: (ids: string[]) => Promise<void>
   batchConvert: (ids: string[], options: BatchOptions) => Promise<void>
@@ -159,6 +164,20 @@ export const useLibrary = create<LibraryState>((set, get) => {
     load: async () => {
       try {
         await refresh()
+
+        const days = readTrashRetentionDays()
+        if (days > 0) {
+          const cutoff = Date.now() - days * 24 * 60 * 60 * 1000
+          const expired = get()
+            .trash.filter((asset) => asset.deletedAt !== undefined && asset.deletedAt < cutoff)
+            .map((asset) => asset.id)
+          if (expired.length > 0) {
+            await deleteAssetsPermanently(expired)
+            await refresh()
+            set({ message: `已自动清理回收站 ${expired.length} 张超过 ${days} 天的表情` })
+          }
+        }
+
         set({ loading: false })
       } catch {
         set({ loading: false, message: '图库读取失败，请重启应用再试' })
@@ -404,6 +423,84 @@ export const useLibrary = create<LibraryState>((set, get) => {
         set({ message: `已给 ${ids.length} 张加上标签「${value}」` })
       } catch {
         fail()
+      }
+    },
+
+    batchRemoveTag: async (ids, tag) => {
+      const value = tag.trim()
+      if (!value || ids.length === 0) return
+      try {
+        await updateAssets(ids, (asset) => {
+          const tags = asset.tags ?? []
+          if (!tags.includes(value)) return asset
+          return { ...asset, tags: tags.filter((item) => item !== value) }
+        })
+        await refresh()
+        set({ message: `已从 ${ids.length} 张移除标签「${value}」` })
+      } catch {
+        fail()
+      }
+    },
+
+    renameTag: async (oldTag, newTag) => {
+      const from = oldTag.trim()
+      const to = newTag.trim()
+      if (!from || !to || from === to) return
+
+      try {
+        const ids = [...get().assets, ...get().trash].map((asset) => asset.id)
+        let changed = 0
+        await updateAssets(ids, (asset) => {
+          const tags = asset.tags ?? []
+          if (!tags.includes(from)) return asset
+          changed += 1
+          return {
+            ...asset,
+            tags: Array.from(new Set(tags.map((tag) => (tag === from ? to : tag))))
+          }
+        })
+        await refresh()
+        set({ message: `已把标签「${from}」改名为「${to}」，共 ${changed} 张` })
+      } catch {
+        fail()
+      }
+    },
+
+    deleteTag: async (tag) => {
+      const value = tag.trim()
+      if (!value) return
+      try {
+        const ids = [...get().assets, ...get().trash].map((asset) => asset.id)
+        let changed = 0
+        await updateAssets(ids, (asset) => {
+          const tags = asset.tags ?? []
+          if (!tags.includes(value)) return asset
+          changed += 1
+          return { ...asset, tags: tags.filter((item) => item !== value) }
+        })
+        await refresh()
+        set({ message: `已删除标签「${value}」，共 ${changed} 张` })
+      } catch {
+        fail()
+      }
+    },
+
+    purgeExpiredTrash: async (days) => {
+      if (days <= 0) return 0
+      const cutoff = Date.now() - days * 24 * 60 * 60 * 1000
+      const ids = get()
+        .trash.filter((asset) => asset.deletedAt !== undefined && asset.deletedAt < cutoff)
+        .map((asset) => asset.id)
+      if (ids.length === 0) return 0
+
+      try {
+        await deleteAssetsPermanently(ids)
+        await refresh()
+        set({ message: `已清理 ${ids.length} 张超过 ${days} 天的表情` })
+        return ids.length
+      } catch {
+        fail()
+        return 0
       }
     },
 

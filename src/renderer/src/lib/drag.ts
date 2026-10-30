@@ -1,4 +1,5 @@
 export const ASSET_DRAG_TYPE = 'application/x-happyemoji-assets'
+export const FRAME_DRAG_TYPE = 'application/x-happyemoji-frame'
 
 const NATIVE_DRAG_TTL = 10_000
 
@@ -7,6 +8,10 @@ let nativeDragAt = 0
 
 export function hasAssetDrag(dataTransfer: DataTransfer): boolean {
   return Array.from(dataTransfer.types).includes(ASSET_DRAG_TYPE)
+}
+
+export function hasFrameDrag(dataTransfer: DataTransfer): boolean {
+  return Array.from(dataTransfer.types).includes(FRAME_DRAG_TYPE)
 }
 
 export function readAssetDragIds(dataTransfer: DataTransfer): string[] {

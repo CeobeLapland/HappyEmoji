@@ -11,11 +11,12 @@ import {
   Menu
 } from 'electron'
 import { createHash } from 'crypto'
-import { mkdirSync, writeFileSync } from 'fs'
+import { existsSync, mkdirSync, writeFileSync } from 'fs'
 import { basename, join } from 'path'
 import { mkdir, readFile, rm, writeFile } from 'fs/promises'
 import { pathToFileURL } from 'url'
-import type { PickedImage } from '../shared/types'
+import type { AppSettings, HotkeyResult, PickedImage } from '../shared/types'
+import { readMainSettings, updateMainSettings } from './settings'
 
 const debugPort = process.env['HAPPY_DEBUG_PORT']
 if (debugPort) {
@@ -48,7 +49,7 @@ async function saveLibrary(
 ): Promise<boolean> {
   const result = await dialog.showSaveDialog({
     title: '导出 HappyEmoji 整库',
-    defaultPath: join(app.getPath('documents'), fileName),
+    defaultPath: join(preferredSaveDir(app.getPath('documents')), fileName),
     filters: [{ name: 'HappyEmoji 备份', extensions: ['zip'] }]
   })
 
@@ -91,7 +92,7 @@ function safeImageFileName(fileName: string, extension: string): string {
   return `${(base || '表情包').slice(0, 100)}.${extension}`
 }
 
-const CLIPBOARD_HOTKEY = 'CommandOrControl+Shift+E'
+const DEFAULT_CLIPBOARD_HOTKEY = 'CommandOrControl+Shift+E'
 
 let mainWindow: BrowserWindow | null = null
 let watchRunning = false
@@ -190,6 +191,89 @@ async function captureClipboardImage(): Promise<void> {
   }
   lastClipboardHash = hashImage(image.data)
   window?.webContents.send('clipboard:image', image)
+}
+
+let activeHotkey = ''
+
+function tryRegisterClipboardHotkey(accelerator: string): boolean {
+  try {
+    return globalShortcut.register(accelerator, () => {
+      void captureClipboardImage()
+    })
+  } catch {
+    return false
+  }
+}
+
+function initializeClipboardHotkey(): void {
+  const stored = readMainSettings().clipboardHotkey || DEFAULT_CLIPBOARD_HOTKEY
+  if (tryRegisterClipboardHotkey(stored)) {
+    activeHotkey = stored
+    return
+  }
+
+  if (stored !== DEFAULT_CLIPBOARD_HOTKEY && tryRegisterClipboardHotkey(DEFAULT_CLIPBOARD_HOTKEY)) {
+    activeHotkey = DEFAULT_CLIPBOARD_HOTKEY
+    updateMainSettings({ clipboardHotkey: DEFAULT_CLIPBOARD_HOTKEY })
+    console.warn(`热键 ${stored} 不可用，已回退到 ${DEFAULT_CLIPBOARD_HOTKEY}`)
+    return
+  }
+
+  console.warn(`全局热键 ${stored} 注册失败，可能被其他应用占用`)
+}
+
+function setClipboardHotkey(accelerator: unknown): HotkeyResult {
+  const next = typeof accelerator === 'string' ? accelerator.trim() : ''
+  if (!next || next.length > 80) {
+    return {
+      ok: false,
+      hotkey: activeHotkey || DEFAULT_CLIPBOARD_HOTKEY,
+      message: '快捷键格式不正确'
+    }
+  }
+  if (next === activeHotkey) return { ok: true, hotkey: next }
+
+  const registered = tryRegisterClipboardHotkey(next)
+  if (!registered) {
+    return {
+      ok: false,
+      hotkey: activeHotkey || DEFAULT_CLIPBOARD_HOTKEY,
+      message: '这个组合键被其他应用占用，换一个试试'
+    }
+  }
+
+  if (activeHotkey) globalShortcut.unregister(activeHotkey)
+  activeHotkey = next
+  updateMainSettings({ clipboardHotkey: next })
+  return { ok: true, hotkey: next }
+}
+
+function currentAppSettings(): AppSettings {
+  const settings = readMainSettings()
+  return {
+    defaultSaveDir: settings.defaultSaveDir,
+    clipboardHotkey: activeHotkey || settings.clipboardHotkey,
+    dataDir: app.getPath('userData'),
+    picturesDir: app.getPath('pictures')
+  }
+}
+
+function preferredSaveDir(fallback: string): string {
+  const dir = readMainSettings().defaultSaveDir
+  return dir && existsSync(dir) ? dir : fallback
+}
+
+async function chooseSaveDir(): Promise<AppSettings | null> {
+  const settings = readMainSettings()
+  const result = await dialog.showOpenDialog({
+    title: '选择默认保存位置',
+    defaultPath: settings.defaultSaveDir ?? app.getPath('pictures'),
+    properties: ['openDirectory', 'createDirectory']
+  })
+  if (result.canceled || result.filePaths.length === 0) return null
+
+  updateMainSettings({ defaultSaveDir: result.filePaths[0] })
+  return currentAppSettings()
 }
 
 async function copyImage(_event: unknown, data: Uint8Array, mime: string): Promise<void> {
@@ -296,7 +380,10 @@ async function saveImage(
   const extension = EXTENSION_BY_MIME[mime] ?? 'png'
   const result = await dialog.showSaveDialog({
     title: '保存表情包',
-    defaultPath: join(app.getPath('pictures'), safeImageFileName(fileName, extension)),
+    defaultPath: join(
+      preferredSaveDir(app.getPath('pictures')),
+      safeImageFileName(fileName, extension)
+    ),
     filters: [{ name: FORMAT_NAME_BY_EXTENSION[extension], extensions: [extension] }]
   })
 
@@ -362,19 +449,32 @@ app.whenReady().then(() => {
   ipcMain.handle('drag:prepare', prepareDrag)
   ipcMain.on('drag:prepare-sync', prepareDragSync)
   ipcMain.on('drag:start', startDrag)
+  ipcMain.handle('settings:get', () => currentAppSettings())
+  ipcMain.handle('settings:choose-save-dir', chooseSaveDir)
+  ipcMain.handle('settings:reset-save-dir', () => {
+    updateMainSettings({ defaultSaveDir: null })
+    return currentAppSettings()
+  })
+  ipcMain.handle('settings:set-hotkey', (_event, accelerator: unknown) =>
+    setClipboardHotkey(accelerator)
+  )
+  ipcMain.handle('settings:open-dir', async (_event, kind: 'data' | 'save') => {
+    const settings = readMainSettings()
+    const dir = kind === 'save' ? settings.defaultSaveDir : app.getPath('userData')
+    if (!dir) return false
+    const error = await shell.openPath(dir)
+    return !error
+  })
   void rm(join(app.getPath('temp'), 'HappyEmoji', 'drag'), {
     recursive: true,
     force: true
   })
+  void rm(join(app.getPath('temp'), 'HappyEmoji', 'share'), {
+    recursive: true,
+    force: true
+  })
   createWindow()
-
-  if (
-    !globalShortcut.register(CLIPBOARD_HOTKEY, () => {
-      void captureClipboardImage()
-    })
-  ) {
-    console.warn(`全局热键 ${CLIPBOARD_HOTKEY} 注册失败，可能被其他应用占用`)
-  }
+  initializeClipboardHotkey()
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()

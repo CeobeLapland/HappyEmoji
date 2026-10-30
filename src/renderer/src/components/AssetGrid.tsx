@@ -7,6 +7,7 @@ import {
   type PointerEvent,
   type ReactNode
 } from 'react'
+import { Star } from 'lucide-react'
 import { getThumb } from '../lib/db'
 import { GRID_GAP } from '../lib/grid'
 import type { Asset } from '../lib/types'
@@ -76,6 +77,7 @@ type AssetGridProps = {
   tileSize: number
   inTrash: boolean
   selectMode: boolean
+  showName: boolean
   selectedId: string | null
   selectedIds: string[]
   resetKey: string
@@ -92,6 +94,7 @@ export default function AssetGrid({
   tileSize,
   inTrash,
   selectMode,
+  showName,
   selectedId,
   selectedIds,
   resetKey,
@@ -229,11 +232,16 @@ export default function AssetGrid({
                 onClick={() => onSelect(asset.id)}
               >
                 <Thumb id={asset.id} />
-                <span className="card-name">{asset.name}</span>
+                {showName && <span className="card-name">{asset.name}</span>}
+                {asset.favorite && (
+                  <span className="card-favorite" title="已收藏">
+                    <Star size={11} fill="currentColor" />
+                  </span>
+                )}
                 {inTrash ? (
-                  <span className="card-badge">回收站</span>
+                  <span className={`card-badge ${asset.favorite ? 'below' : ''}`}>回收站</span>
                 ) : asset.type === 'animated' ? (
-                  <span className="card-badge">GIF</span>
+                  <span className={`card-badge ${asset.favorite ? 'below' : ''}`}>GIF</span>
                 ) : null}
                 {selectMode && (
                   <span className={`card-check ${checked ? 'on' : ''}`}>

@@ -1,22 +1,98 @@
 import { useEffect, useState } from 'react'
-import { Database, Download, Upload, X } from 'lucide-react'
+import { Database, Download, FolderOpen, Upload, X } from 'lucide-react'
+import type { AppSettings } from '../../../shared/types'
+import type { ExportPreset } from '../lib/editor'
 import { useLibrary } from '../lib/library'
+import {
+  ACCENT_PRESETS,
+  applyAppearance,
+  formatHotkey,
+  readAccentColor,
+  readAutoDraft,
+  readDefaultExportPreset,
+  readThemeMode,
+  readTrashRetentionDays,
+  saveAccentColor,
+  saveAutoDraft,
+  saveDefaultExportPreset,
+  saveThemeMode,
+  saveTrashRetentionDays,
+  type ThemeMode
+} from '../lib/prefs'
 
 type Props = {
   onClose: () => void
+  showCardName: boolean
+  onShowCardNameChange: (value: boolean) => void
+  onHotkeyChange: (value: string) => void
 }
 
-export default function SettingsPanel({ onClose }: Props) {
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+}
+
+function hotkeyFromEvent(event: KeyboardEvent): string | null {
+  if (['Control', 'Shift', 'Alt', 'Meta'].includes(event.key)) return null
+
+  let key = ''
+  if (/^[a-z]$/i.test(event.key)) key = event.key.toUpperCase()
+  else if (/^[0-9]$/.test(event.key)) key = event.key
+  else if (/^F([1-9]|1[0-9]|2[0-4])$/.test(event.key)) key = event.key
+  if (!key) return null
+
+  if (!event.ctrlKey && !event.altKey && !event.metaKey) return null
+
+  const parts: string[] = []
+  if (event.ctrlKey || event.metaKey) parts.push('CommandOrControl')
+  if (event.altKey) parts.push('Alt')
+  if (event.shiftKey) parts.push('Shift')
+  parts.push(key)
+  return parts.join('+')
+}
+
+export default function SettingsPanel({
+  onClose,
+  showCardName,
+  onShowCardNameChange,
+  onHotkeyChange
+}: Props) {
   const assets = useLibrary((state) => state.assets)
   const trash = useLibrary((state) => state.trash)
   const collections = useLibrary((state) => state.collections)
   const exportLibrary = useLibrary((state) => state.exportLibrary)
   const importLibrary = useLibrary((state) => state.importLibrary)
+  const purgeExpiredTrash = useLibrary((state) => state.purgeExpiredTrash)
+  const notify = useLibrary((state) => state.notify)
 
   const [busy, setBusy] = useState<'export' | 'import' | null>(null)
+  const [dirBusy, setDirBusy] = useState(false)
+  const [settings, setSettings] = useState<AppSettings | null>(null)
+  const [hotkeyRecording, setHotkeyRecording] = useState(false)
+  const [hotkeyBusy, setHotkeyBusy] = useState(false)
+  const [trashRetention, setTrashRetention] = useState(readTrashRetentionDays)
   const [clipboardWatch, setClipboardWatch] = useState(
     () => window.localStorage.getItem('happyemoji:clipboard-watch') === '1'
   )
+  const [defaultPreset, setDefaultPreset] = useState<ExportPreset>(readDefaultExportPreset)
+  const [autoDraft, setAutoDraft] = useState(readAutoDraft)
+  const [theme, setTheme] = useState<ThemeMode>(readThemeMode)
+  const [accent, setAccent] = useState(readAccentColor)
+
+  const libraryBytes = assets.reduce((total, asset) => total + asset.bytes, 0)
+  const trashBytes = trash.reduce((total, asset) => total + asset.bytes, 0)
+  const hotkey = settings?.clipboardHotkey ?? 'CommandOrControl+Shift+E'
+
+  useEffect(() => {
+    let alive = true
+    void window.happy?.getSettings?.().then((value) => {
+      if (alive && value) setSettings(value)
+    })
+    return () => {
+      alive = false
+    }
+  }, [])
 
   useEffect(() => {
     window.localStorage.setItem(
@@ -27,12 +103,83 @@ export default function SettingsPanel({ onClose }: Props) {
   }, [clipboardWatch])
 
   useEffect(() => {
+    if (!hotkeyRecording) return
+
     function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === 'Escape') onClose()
+      event.preventDefault()
+      event.stopPropagation()
+      if (event.key === 'Escape') {
+        setHotkeyRecording(false)
+        return
+      }
+      const accelerator = hotkeyFromEvent(event)
+      if (!accelerator) return
+      setHotkeyRecording(false)
+      void applyHotkey(accelerator)
+    }
+
+    window.addEventListener('keydown', handleKeyDown, true)
+    return () => window.removeEventListener('keydown', handleKeyDown, true)
+  }, [hotkeyRecording])
+
+  useEffect(() => {
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape' && !hotkeyRecording) onClose()
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [onClose])
+  }, [onClose, hotkeyRecording])
+
+  async function applyHotkey(accelerator: string): Promise<void> {
+    if (hotkeyBusy) return
+    setHotkeyBusy(true)
+    try {
+      const result = await window.happy?.setClipboardHotkey?.(accelerator)
+      if (!result) return
+      if (!result.ok) {
+        notify(result.message ?? '快捷键设置失败，换一个组合试试')
+        return
+      }
+      setSettings((prev) => (prev ? { ...prev, clipboardHotkey: result.hotkey } : prev))
+      onHotkeyChange(result.hotkey)
+      notify(`全局热键已改为 ${formatHotkey(result.hotkey)}`)
+    } finally {
+      setHotkeyBusy(false)
+    }
+  }
+
+  async function handleChooseSaveDir(): Promise<void> {
+    if (dirBusy) return
+    setDirBusy(true)
+    try {
+      const next = await window.happy?.chooseSaveDir?.()
+      if (next) {
+        setSettings(next)
+        notify('默认保存位置已更新')
+      }
+    } finally {
+      setDirBusy(false)
+    }
+  }
+
+  async function handleResetSaveDir(): Promise<void> {
+    if (dirBusy) return
+    setDirBusy(true)
+    try {
+      const next = await window.happy?.resetSaveDir?.()
+      if (next) {
+        setSettings(next)
+        notify('默认保存位置已恢复为系统文件夹')
+      }
+    } finally {
+      setDirBusy(false)
+    }
+  }
+
+  async function handleOpenDir(kind: 'data' | 'save'): Promise<void> {
+    const opened = await window.happy?.openSettingsDir?.(kind)
+    if (!opened) notify(kind === 'data' ? '打开数据目录失败' : '先选择默认保存位置')
+  }
 
   async function handleExport() {
     if (busy) return
@@ -54,6 +201,24 @@ export default function SettingsPanel({ onClose }: Props) {
     }
   }
 
+  function chooseTheme(next: ThemeMode): void {
+    setTheme(next)
+    saveThemeMode(next)
+    applyAppearance(next, accent)
+  }
+
+  function chooseAccent(next: string): void {
+    setAccent(next)
+    saveAccentColor(next)
+    applyAppearance(theme, next)
+  }
+
+  function chooseTrashRetention(days: number): void {
+    setTrashRetention(days)
+    saveTrashRetentionDays(days)
+    if (days > 0) void purgeExpiredTrash(days)
+  }
+
   return (
     <div
       className="settings-overlay"
@@ -65,7 +230,7 @@ export default function SettingsPanel({ onClose }: Props) {
         <div className="settings-head">
           <div>
             <h2>设置</h2>
-            <p>备份、迁移与本地数据</p>
+            <p>外观、收集、编辑与本地数据</p>
           </div>
           <button className="icon-button" type="button" onClick={onClose} title="关闭设置">
             <X size={16} />
@@ -79,7 +244,7 @@ export default function SettingsPanel({ onClose }: Props) {
               <strong>剪贴板自动入库</strong>
               <p>
                 复制图片后自动收进图库，只读取图片，不读取文字内容，也不会上传。
-                按 Ctrl+Shift+E 可随时把剪贴板里的图片收下并切换到前台。
+                按全局热键可随时把剪贴板里的图片收下并切换到前台。
               </p>
             </div>
             <button
@@ -91,13 +256,226 @@ export default function SettingsPanel({ onClose }: Props) {
               {clipboardWatch ? '已开启' : '已关闭'}
             </button>
           </div>
+          <div className="settings-row">
+            <div>
+              <strong>全局收集热键</strong>
+              <p>
+                当前 {formatHotkey(hotkey)}；需包含 Ctrl 或 Alt，避免和输入框里打字冲突。
+              </p>
+            </div>
+            <div className="settings-segment">
+              <button
+                className={hotkeyRecording ? 'active' : ''}
+                type="button"
+                disabled={hotkeyBusy}
+                onClick={() => setHotkeyRecording((value) => !value)}
+              >
+                {hotkeyRecording ? '请按组合键…' : '修改'}
+              </button>
+              <button
+                type="button"
+                disabled={hotkeyBusy}
+                onClick={() => void applyHotkey('CommandOrControl+Shift+E')}
+              >
+                默认
+              </button>
+            </div>
+          </div>
           <p className="settings-note">
-            关闭时仍可用右上角剪贴板按钮或 Ctrl+Shift+E 手动收集。
+            关闭自动入库时，仍可用右上角剪贴板按钮或全局热键手动收集。
           </p>
         </section>
 
         <section className="settings-section">
-          <h5>数据管理</h5>
+          <h5>外观</h5>
+          <div className="settings-row">
+            <div>
+              <strong>界面模式</strong>
+              <p>可固定浅色或深色，也可以跟随 Windows 的深浅色设置自动切换。</p>
+            </div>
+            <div className="settings-segment">
+              <button
+                className={theme === 'light' ? 'active' : ''}
+                type="button"
+                onClick={() => chooseTheme('light')}
+              >
+                浅色
+              </button>
+              <button
+                className={theme === 'dark' ? 'active' : ''}
+                type="button"
+                onClick={() => chooseTheme('dark')}
+              >
+                深色
+              </button>
+              <button
+                className={theme === 'system' ? 'active' : ''}
+                type="button"
+                onClick={() => chooseTheme('system')}
+              >
+                跟随系统
+              </button>
+            </div>
+          </div>
+          <div className="settings-row">
+            <div>
+              <strong>主题色</strong>
+              <p>按钮、选中状态与强调元素会使用这个颜色，立即生效。</p>
+            </div>
+            <div className="accent-swatches">
+              {ACCENT_PRESETS.map((preset) => (
+                <button
+                  className={accent.toLowerCase() === preset.color ? 'active' : ''}
+                  key={preset.color}
+                  type="button"
+                  title={preset.name}
+                  style={{ background: preset.color }}
+                  onClick={() => chooseAccent(preset.color)}
+                />
+              ))}
+            </div>
+          </div>
+        </section>
+
+        <section className="settings-section">
+          <h5>浏览与显示</h5>
+          <div className="settings-row">
+            <div>
+              <strong>悬停显示文件名</strong>
+              <p>关闭后缩略图只显示画面，悬停也不再出现名称；不影响搜索与详情页。</p>
+            </div>
+            <button
+              className={`settings-btn ${showCardName ? 'active' : ''}`}
+              type="button"
+              onClick={() => onShowCardNameChange(!showCardName)}
+              aria-pressed={showCardName}
+            >
+              {showCardName ? '已开启' : '已关闭'}
+            </button>
+          </div>
+        </section>
+
+        <section className="settings-section">
+          <h5>编辑器</h5>
+          <div className="settings-row">
+            <div>
+              <strong>默认导出规格</strong>
+              <p>打开编辑器时默认选中的规格；导出前仍可在编辑器里临时切换。</p>
+            </div>
+            <div className="settings-segment">
+              <button
+                className={defaultPreset === 'original' ? 'active' : ''}
+                type="button"
+                onClick={() => {
+                  setDefaultPreset('original')
+                  saveDefaultExportPreset('original')
+                }}
+              >
+                原图尺寸
+              </button>
+              <button
+                className={defaultPreset === 'wechat' ? 'active' : ''}
+                type="button"
+                onClick={() => {
+                  setDefaultPreset('wechat')
+                  saveDefaultExportPreset('wechat')
+                }}
+              >
+                微信表情
+              </button>
+            </div>
+          </div>
+          <div className="settings-row">
+            <div>
+              <strong>自动保存编辑草稿</strong>
+              <p>编辑后约 1 秒把当前状态存到本地，重新打开同一张图时可恢复；关闭后未导出的修改不会保留。</p>
+            </div>
+            <button
+              className={`settings-btn ${autoDraft ? 'active' : ''}`}
+              type="button"
+              onClick={() => {
+                const next = !autoDraft
+                setAutoDraft(next)
+                saveAutoDraft(next)
+              }}
+              aria-pressed={autoDraft}
+            >
+              {autoDraft ? '已开启' : '已关闭'}
+            </button>
+          </div>
+        </section>
+
+        <section className="settings-section">
+          <h5>本地数据与位置</h5>
+          <div className="settings-row">
+            <div>
+              <strong>回收站保留期</strong>
+              <p>超过保留期的表情会在启动时自动永久删除；关闭则永不自动清理。</p>
+            </div>
+            <div className="settings-segment">
+              {[
+                { value: 0, label: '关闭' },
+                { value: 7, label: '7天' },
+                { value: 30, label: '30天' },
+                { value: 90, label: '90天' }
+              ].map((option) => (
+                <button
+                  className={trashRetention === option.value ? 'active' : ''}
+                  key={option.value}
+                  type="button"
+                  onClick={() => chooseTrashRetention(option.value)}
+                >
+                  {option.label}
+                </button>
+              ))}
+              <button
+                type="button"
+                disabled={trashRetention === 0}
+                onClick={() => void purgeExpiredTrash(trashRetention)}
+              >
+                清理
+              </button>
+            </div>
+          </div>
+          <div className="settings-row">
+            <div>
+              <strong>默认保存位置</strong>
+              <p>另存为与整库备份的默认文件夹。</p>
+              <span className="settings-path">
+                {settings?.defaultSaveDir ?? '跟随系统（图片到「图片」，备份到「文档」）'}
+              </span>
+            </div>
+            <div className="settings-segment">
+              <button type="button" disabled={dirBusy} onClick={() => void handleChooseSaveDir()}>
+                选择
+              </button>
+              <button type="button" disabled={dirBusy} onClick={() => void handleResetSaveDir()}>
+                默认
+              </button>
+              <button
+                type="button"
+                disabled={dirBusy || !settings?.defaultSaveDir}
+                onClick={() => void handleOpenDir('save')}
+              >
+                打开
+              </button>
+            </div>
+          </div>
+          <div className="settings-row">
+            <div>
+              <strong>数据目录</strong>
+              <p>表情包原图与缩略图存放在应用本地数据库里，不读取外部原文件。</p>
+              <span className="settings-path">{settings?.dataDir ?? '读取中…'}</span>
+            </div>
+            <button
+              className="settings-btn"
+              type="button"
+              onClick={() => void handleOpenDir('data')}
+            >
+              <FolderOpen size={14} />
+              打开
+            </button>
+          </div>
           <div className="settings-row">
             <div>
               <strong>导出整库</strong>
@@ -116,7 +494,6 @@ export default function SettingsPanel({ onClose }: Props) {
               {busy === 'export' ? '导出中…' : '导出'}
             </button>
           </div>
-
           <div className="settings-row">
             <div>
               <strong>导入整库</strong>
@@ -132,9 +509,9 @@ export default function SettingsPanel({ onClose }: Props) {
               {busy === 'import' ? '导入中…' : '导入'}
             </button>
           </div>
-
           <p className="settings-note">
-            回收站里的 {trash.length} 张不会进入备份。备份包含原图与缩略图。
+            当前库 {assets.length} 张 · 原图约 {formatBytes(libraryBytes)}；回收站 {trash.length}{' '}
+            张 · 约 {formatBytes(trashBytes)}。备份不含回收站，包含原图与缩略图。
           </p>
         </section>
 
@@ -146,6 +523,8 @@ export default function SettingsPanel({ onClose }: Props) {
               HappyEmoji v0.0.1 · 桌面端
               <br />
               本地优先，图片和文字不会上传。
+              <br />
+              全局收集热键 {formatHotkey(hotkey)}。
             </p>
           </div>
         </section>

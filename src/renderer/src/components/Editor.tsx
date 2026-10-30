@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
 import {
   AlertCircle,
   ArrowDown,
+  ArrowLeft,
   ArrowRight,
   ArrowUp,
   ArrowUpRight,
@@ -43,6 +44,7 @@ import {
 } from '../lib/db'
 import { useLibrary } from '../lib/library'
 import type { Asset } from '../lib/types'
+import { readAutoDraft, readDefaultExportPreset } from '../lib/prefs'
 import {
   baseNameOfPath,
   copyImageToClipboard,
@@ -60,6 +62,7 @@ import {
   drawEditor,
   FONT_OPTIONS,
   hitTestLayer,
+  layerOnFrame,
   mosaicWorkToSource,
   renderAnimatedExport,
   renderExport,
@@ -76,6 +79,7 @@ import {
   type ExportPreset,
   type Layer,
   type MosaicState,
+  type MosaicStroke,
   type Rect,
   type StickerKind,
   type StickerLayer,
@@ -83,6 +87,7 @@ import {
   type TextLayer
 } from '../lib/editor'
 import { decodeGif, type DecodedGif } from '../lib/gif'
+import { FRAME_DRAG_TYPE } from '../lib/drag'
 import {
   deleteTextTemplate,
   readTextTemplates,
@@ -147,14 +152,63 @@ const BRUSH_SWATCHES = [
   '#8a8a8a'
 ]
 
+const FRAME_THUMB_CACHE = new WeakMap<HTMLCanvasElement, string>()
+
+function frameThumb(canvas: HTMLCanvasElement): string {
+  const cached = FRAME_THUMB_CACHE.get(canvas)
+  if (cached) return cached
+
+  const size = 48
+  const thumb = document.createElement('canvas')
+  thumb.width = size
+  thumb.height = size
+  const ctx = thumb.getContext('2d')
+  if (!ctx) return ''
+
+  const scale = Math.min(size / canvas.width, size / canvas.height)
+  const width = Math.max(1, Math.round(canvas.width * scale))
+  const height = Math.max(1, Math.round(canvas.height * scale))
+  ctx.drawImage(
+    canvas,
+    Math.round((size - width) / 2),
+    Math.round((size - height) / 2),
+    width,
+    height
+  )
+  const url = thumb.toDataURL('image/webp', 0.6)
+  FRAME_THUMB_CACHE.set(canvas, url)
+  return url
+}
+
+function cloneCanvas(source: HTMLCanvasElement): HTMLCanvasElement {
+  const canvas = document.createElement('canvas')
+  canvas.width = source.width
+  canvas.height = source.height
+  canvas.getContext('2d')?.drawImage(source, 0, 0)
+  return canvas
+}
+
 type EditorSnapshot = EditorDraftState & {
   selectedLayerId: string | null
+  gif: DecodedGif | null
+  frameIndex: number
+  frameSelection: number[]
 }
 
 function layerLabel(layer: Layer): string {
   if (layer.kind === 'text') return layer.text.trim() || '空文字'
   if (layer.kind === 'brush') return `画笔 · ${layer.strokes.length} 笔`
   return STICKER_LABELS[layer.sticker]
+}
+
+function frameBadge(frames: number[]): string {
+  const sorted = Array.from(new Set(frames)).sort((a, b) => a - b)
+  if (sorted.length === 0) return ''
+  if (sorted.length <= 2) return sorted.map((frame) => `帧${frame + 1}`).join(' ')
+
+  const contiguous = sorted.every((frame, index) => index === 0 || frame === sorted[index - 1] + 1)
+  if (contiguous) return `帧${sorted[0] + 1}-${sorted[sorted.length - 1] + 1}`
+  return `帧${sorted[0] + 1}…`
 }
 
 export default function Editor({ asset, onClose, onSaved }: EditorProps) {
@@ -164,6 +218,14 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
   const [bitmap, setBitmap] = useState<ImageBitmap | null>(null)
   const [gif, setGif] = useState<DecodedGif | null>(null)
   const [frameIndex, setFrameIndex] = useState(0)
+  const [frameSelection, setFrameSelection] = useState<number[]>([])
+  const [frameDropIndex, setFrameDropIndex] = useState<number | null>(null)
+  const [layerScope, setLayerScope] = useState<'all' | 'current' | 'range' | 'selection'>(
+    'all'
+  )
+  const [rangeStart, setRangeStart] = useState(1)
+  const [rangeEnd, setRangeEnd] = useState(1)
+  const [delayInput, setDelayInput] = useState('100')
   const [playing, setPlaying] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [exportError, setExportError] = useState<string | null>(null)
@@ -192,7 +254,8 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
   const [paintSize, setPaintSize] = useState(0.05)
   const [paintOpacity, setPaintOpacity] = useState(1)
   const [eyedropper, setEyedropper] = useState(false)
-  const [preset, setPreset] = useState<ExportPreset>('original')
+  const [preset, setPreset] = useState<ExportPreset>(() => readDefaultExportPreset())
+  const autoDraft = useMemo(() => readAutoDraft(), [])
   const [saving, setSaving] = useState(false)
   const [sending, setSending] = useState<'copy' | 'save' | 'share' | null>(null)
   const [tab, setTab] = useState<Tab>('view')
@@ -211,6 +274,8 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
   const [, setHistoryTick] = useState(0)
   const coalesceRef = useRef<{ key: string; at: number } | null>(null)
   const skipWorkResetRef = useRef(false)
+  const lastWorkResetRef = useRef('')
+  const lastViewRef = useRef({ rotation, flipH, flipV })
   const undoRef = useRef<() => void>(() => {})
   const redoRef = useRef<() => void>(() => {})
   const requestCloseRef = useRef<() => void>(() => {})
@@ -231,6 +296,7 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
   const mosaicDragRef = useRef(false)
   const mosaicLastRef = useRef<{ x: number; y: number } | null>(null)
   const brushDragRef = useRef<{ layerId: string; strokeIndex: number } | null>(null)
+  const frameDragRef = useRef<number | null>(null)
 
   useEffect(() => {
     function isEditable(target: EventTarget | null): boolean {
@@ -277,6 +343,7 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
     setBitmap(null)
     setGif(null)
     setFrameIndex(0)
+    setFrameSelection([])
     setPlaying(false)
     setLoadError(null)
 
@@ -289,6 +356,7 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
           if (disposed) return
           if (decoded && decoded.frames.length > 1) {
             setGif(decoded)
+            setFrameSelection([0])
             setPlaying(true)
             return
           }
@@ -326,6 +394,7 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
   useEffect(() => {
     let disposed = false
     setDraftPrompt(null)
+    if (!autoDraft) return
 
     void getDraft(asset.id)
       .then((draft) => {
@@ -336,7 +405,7 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
     return () => {
       disposed = true
     }
-  }, [asset.id])
+  }, [asset.id, autoDraft])
 
   useEffect(() => {
     const stage = stageRef.current
@@ -376,6 +445,24 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
   const previewWork = gifWorks
     ? gifWorks[Math.min(frameIndex, gifWorks.length - 1)] ?? work
     : work
+  const frameThumbs = useMemo(
+    () => (gifWorks ? gifWorks.map((frame) => frameThumb(frame)) : []),
+    [gifWorks]
+  )
+  const currentFrame = gif?.frames[Math.min(frameIndex, gif.frames.length - 1)] ?? null
+  const workResetKey = `${asset.id}:${rotation}:${flipH}:${flipV}:${
+    gif ? 'gif' : 'static'
+  }:${work ? `${work.width}x${work.height}` : 'none'}`
+
+  useEffect(() => {
+    setDelayInput(String(currentFrame?.delay ?? 100))
+  }, [currentFrame, frameIndex])
+
+  useEffect(() => {
+    if (!gif) return
+    setRangeStart((value) => clamp(value, 1, gif.frames.length))
+    setRangeEnd((value) => clamp(value, 1, gif.frames.length))
+  }, [gif])
 
   useEffect(() => {
     if (!gif || !playing || gif.frames.length < 2 || tab !== 'view') return
@@ -390,13 +477,34 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
     if (!work) return
     if (skipWorkResetRef.current) {
       skipWorkResetRef.current = false
+      lastWorkResetRef.current = workResetKey
+      lastViewRef.current = { rotation, flipH, flipV }
       return
     }
-    setCrop({ x: 0, y: 0, w: work.width, h: work.height })
-    setAspectMode('free')
+    if (lastWorkResetRef.current === workResetKey) return
+    lastWorkResetRef.current = workResetKey
+
+    const viewChanged =
+      lastViewRef.current.rotation !== rotation ||
+      lastViewRef.current.flipH !== flipH ||
+      lastViewRef.current.flipV !== flipV
+    lastViewRef.current = { rotation, flipH, flipV }
+
+    const nextPreset: ExportPreset = viewChanged ? 'original' : readDefaultExportPreset()
+
+    setAspectMode(nextPreset === 'wechat' ? 'square' : 'free')
+    setCrop(
+      nextPreset === 'wechat'
+        ? squareCrop(
+            { x: 0, y: 0, w: work.width, h: work.height },
+            work.width,
+            work.height
+          )
+        : { x: 0, y: 0, w: work.width, h: work.height }
+    )
     setCropBackup(null)
-    setPreset('original')
-  }, [work])
+    setPreset(nextPreset)
+  }, [work, workResetKey])
 
   useEffect(() => {
     setCropWInput(String(Math.round(crop.w)))
@@ -404,6 +512,7 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
   }, [crop.w, crop.h])
 
   useEffect(() => {
+    if (!autoDraft) return
     if ((!bitmap && !gif) || draftPrompt || !touched) return
     const timer = window.setTimeout(() => {
       void saveDraft(asset.id, currentDraft()).catch(() => {})
@@ -415,6 +524,7 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
     gif,
     draftPrompt,
     touched,
+    autoDraft,
     title,
     rotation,
     flipH,
@@ -444,13 +554,44 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
   const selectedSticker = selectedLayer?.kind === 'sticker' ? selectedLayer : null
   const textLayers = layers.filter((layer) => layer.kind === 'text')
   const activeBrushLayer = useMemo((): BrushLayer | null => {
-    if (selectedLayer?.kind === 'brush') return selectedLayer
+    let targets: number[] | undefined
+    if (gif) {
+      if (layerScope === 'current') {
+        targets = [Math.min(frameIndex, gif.frames.length - 1)]
+      } else if (layerScope === 'selection') {
+        targets = frameSelection
+          .filter((index) => index >= 0 && index < gif.frames.length)
+          .sort((a, b) => a - b)
+        if (targets.length === 0) targets = [Math.min(frameIndex, gif.frames.length - 1)]
+      } else if (layerScope === 'range') {
+        const start = clamp(Math.min(rangeStart, rangeEnd) - 1, 0, gif.frames.length - 1)
+        const end = clamp(Math.max(rangeStart, rangeEnd) - 1, 0, gif.frames.length - 1)
+        targets = []
+        for (let index = start; index <= end; index += 1) targets.push(index)
+      }
+    }
+
+    const matchesScope = (layer: BrushLayer): boolean => {
+      const layerFrames = layer.frames?.length
+        ? Array.from(new Set(layer.frames)).sort((a, b) => a - b)
+        : null
+      if (!targets) return !layerFrames
+      if (!layerFrames) return false
+      return (
+        layerFrames.length === targets.length &&
+        layerFrames.every((frame, index) => frame === targets[index])
+      )
+    }
+
+    if (selectedLayer?.kind === 'brush' && matchesScope(selectedLayer)) {
+      return selectedLayer
+    }
     for (let index = layers.length - 1; index >= 0; index -= 1) {
       const layer = layers[index]
-      if (layer.kind === 'brush') return layer
+      if (layer.kind === 'brush' && matchesScope(layer)) return layer
     }
     return null
-  }, [layers, selectedLayer])
+  }, [layers, selectedLayer, gif, frameIndex, layerScope, rangeStart, rangeEnd, frameSelection])
   const canUndo = historyRef.current.past.length > 0
   const canRedo = historyRef.current.future.length > 0
 
@@ -460,15 +601,21 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
     if (tab === 'crop') {
       drawCropEditor(canvas, work, crop)
     } else {
-      drawEditor(canvas, previewWork, {
-        crop,
-        layers,
-        mosaic,
-        selectedLayerId,
-        rotation,
-        flipH,
-        flipV
-      })
+      drawEditor(
+        canvas,
+        previewWork,
+        {
+          crop,
+          layers,
+          mosaic,
+          selectedLayerId,
+          rotation,
+          flipH,
+          flipV
+        },
+        900,
+        gif ? frameIndex : undefined
+      )
     }
   }, [
     work,
@@ -480,7 +627,9 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
     rotation,
     flipH,
     flipV,
-    tab
+    tab,
+    gif,
+    frameIndex
   ])
 
   function currentDraft(): EditorDraftState {
@@ -498,7 +647,13 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
   }
 
   function currentSnapshot(): EditorSnapshot {
-    return { ...currentDraft(), selectedLayerId }
+    return {
+      ...currentDraft(),
+      selectedLayerId,
+      gif,
+      frameIndex,
+      frameSelection: [...frameSelection]
+    }
   }
 
   function applySnapshot(snapshot: EditorSnapshot | EditorDraftState): void {
@@ -517,6 +672,21 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
     setMosaic(structuredClone(snapshot.mosaic))
     setSelectedLayerId(snapshot.selectedLayerId ?? null)
     setCropBackup(null)
+
+    if ('gif' in snapshot) {
+      const nextGif = snapshot.gif
+      setGif(nextGif)
+      setFrameIndex(
+        nextGif ? Math.min(snapshot.frameIndex, nextGif.frames.length - 1) : 0
+      )
+      setFrameSelection(
+        nextGif
+          ? snapshot.frameSelection.filter(
+              (frame) => frame >= 0 && frame < nextGif.frames.length
+            )
+          : []
+      )
+    }
   }
 
   function pushHistory(key?: string): void {
@@ -555,6 +725,279 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
     applySnapshot(entry)
     coalesceRef.current = null
     setHistoryTick((value) => value + 1)
+  }
+
+  function currentFrameIndex(): number {
+    if (!gif) return 0
+    return Math.min(frameIndex, gif.frames.length - 1)
+  }
+
+  function rangeFrameIndices(): number[] {
+    if (!gif) return []
+    const start = clamp(Math.min(rangeStart, rangeEnd) - 1, 0, gif.frames.length - 1)
+    const end = clamp(Math.max(rangeStart, rangeEnd) - 1, 0, gif.frames.length - 1)
+    const frames: number[] = []
+    for (let index = start; index <= end; index += 1) frames.push(index)
+    return frames
+  }
+
+  function scopedFrames(): number[] | undefined {
+    if (!gif || layerScope === 'all') return undefined
+    if (layerScope === 'current') return [currentFrameIndex()]
+    if (layerScope === 'selection') {
+      const selected = frameSelection
+        .filter((index) => index >= 0 && index < gif.frames.length)
+        .sort((a, b) => a - b)
+      return selected.length > 0 ? selected : [currentFrameIndex()]
+    }
+    return rangeFrameIndices()
+  }
+
+  function chooseScope(scope: 'all' | 'current' | 'range' | 'selection'): void {
+    setLayerScope(scope)
+    if (scope !== 'range' || !gif) return
+    if (rangeStart === 1 && rangeEnd === 1) {
+      const start = currentFrameIndex()
+      setRangeStart(start + 1)
+      setRangeEnd(Math.min(start + 10, gif.frames.length - 1) + 1)
+    }
+  }
+
+  function updateRangeStart(value: number): void {
+    if (!gif || !Number.isFinite(value)) return
+    setRangeStart(clamp(Math.round(value), 1, gif.frames.length))
+  }
+
+  function updateRangeEnd(value: number): void {
+    if (!gif || !Number.isFinite(value)) return
+    setRangeEnd(clamp(Math.round(value), 1, gif.frames.length))
+  }
+
+  function focusFrame(frames?: number[]): void {
+    if (!gif || !frames?.length) return
+    if (frames.includes(currentFrameIndex())) return
+    setPlaying(false)
+    setFrameIndex(clamp(frames[0], 0, gif.frames.length - 1))
+  }
+
+  function ensureFrameInScope(): void {
+    if (!gif) return
+    const frames = scopedFrames()
+    if (!frames?.length || frames.includes(currentFrameIndex())) return
+    focusFrame(frames)
+    notify(`当前帧不在标注范围，已切到第 ${frames[0] + 1} 帧`)
+  }
+
+  function goToFrame(index: number): void {
+    if (!gif) return
+    const target = clamp(index, 0, gif.frames.length - 1)
+    setPlaying(false)
+    setFrameIndex(target)
+    setFrameSelection([target])
+
+    if (selectedLayerId) {
+      const layer = layers.find((item) => item.id === selectedLayerId)
+      if (layer && !layerOnFrame(layer.frames, target)) setSelectedLayerId(null)
+    }
+  }
+
+  function selectFrame(
+    index: number,
+    event?: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }
+  ): void {
+    if (!gif) return
+    const target = clamp(index, 0, gif.frames.length - 1)
+    setPlaying(false)
+    setFrameIndex(target)
+
+    if (event?.shiftKey) {
+      const anchor = frameIndex
+      const start = Math.min(anchor, target)
+      const end = Math.max(anchor, target)
+      const range: number[] = []
+      for (let item = start; item <= end; item += 1) range.push(item)
+      setFrameSelection(range)
+      return
+    }
+
+    if (event?.ctrlKey || event?.metaKey) {
+      setFrameSelection((prev) => {
+        const next = prev.includes(target)
+          ? prev.filter((item) => item !== target)
+          : [...prev, target].sort((a, b) => a - b)
+        return next.length > 0 ? next : [target]
+      })
+      return
+    }
+
+    setFrameSelection([target])
+  }
+
+  function remapFrameAnnotations(mapper: (frames: number[]) => number[]): void {
+    const nextLayers: Layer[] = []
+    for (const layer of layers) {
+      if (!layer.frames?.length) {
+        nextLayers.push(layer)
+        continue
+      }
+      const next = Array.from(new Set(mapper(layer.frames))).sort((a, b) => a - b)
+      if (next.length === 0) continue
+      nextLayers.push({ ...layer, frames: next })
+    }
+    setLayers(nextLayers)
+    if (selectedLayerId && !nextLayers.some((layer) => layer.id === selectedLayerId)) {
+      setSelectedLayerId(null)
+    }
+
+    const nextStrokes: MosaicStroke[] = []
+    for (const stroke of mosaic.strokes) {
+      if (!stroke.frames?.length) {
+        nextStrokes.push(stroke)
+        continue
+      }
+      const next = Array.from(new Set(mapper(stroke.frames))).sort((a, b) => a - b)
+      if (next.length === 0) continue
+      nextStrokes.push({ ...stroke, frames: next })
+    }
+    setMosaic({ ...mosaic, strokes: nextStrokes })
+  }
+
+  function duplicateFrame(): void {
+    if (!gif) return
+    const index = currentFrameIndex()
+    const source = gif.frames[index]
+    if (!source) return
+
+    pushHistory()
+    const frames = [
+      ...gif.frames.slice(0, index + 1),
+      { canvas: cloneCanvas(source.canvas), delay: source.delay },
+      ...gif.frames.slice(index + 1)
+    ]
+    setGif({ ...gif, frames })
+    remapFrameAnnotations((list) =>
+      list.flatMap((frame) =>
+        frame === index ? [frame, frame + 1] : frame > index ? [frame + 1] : [frame]
+      )
+    )
+    setFrameIndex(index + 1)
+    setFrameSelection([index + 1])
+    setPlaying(false)
+  }
+
+  function deleteFrame(): void {
+    if (!gif) return
+    if (gif.frames.length <= 1) {
+      notify('至少要保留一帧')
+      return
+    }
+    const index = currentFrameIndex()
+    pushHistory()
+    const frames = gif.frames.filter((_, item) => item !== index)
+    setGif({ ...gif, frames })
+    remapFrameAnnotations((list) =>
+      list.filter((frame) => frame !== index).map((frame) => (frame > index ? frame - 1 : frame))
+    )
+    setFrameIndex(Math.min(index, frames.length - 1))
+    setFrameSelection((prev) => {
+      const next = prev
+        .filter((frame) => frame !== index)
+        .map((frame) => (frame > index ? frame - 1 : frame))
+      return next.length > 0 ? next : [Math.min(index, frames.length - 1)]
+    })
+    setPlaying(false)
+  }
+
+  function moveFrame(delta: number): void {
+    if (!gif) return
+    const source = currentFrameIndex()
+    const target = source + delta
+    if (target < 0 || target >= gif.frames.length) return
+
+    pushHistory()
+    const frames = [...gif.frames]
+    ;[frames[source], frames[target]] = [frames[target], frames[source]]
+    setGif({ ...gif, frames })
+    remapFrameAnnotations((list) =>
+      list.map((frame) =>
+        frame === source ? target : frame === target ? source : frame
+      )
+    )
+    setFrameIndex(target)
+    setFrameSelection((prev) =>
+      prev.map((frame) =>
+        frame === source ? target : frame === target ? source : frame
+      )
+    )
+    setPlaying(false)
+  }
+
+  function reorderFrame(from: number, to: number): void {
+    if (!gif) return
+    const count = gif.frames.length
+    if (from < 0 || from >= count || to < 0 || to >= count || from === to) return
+
+    pushHistory()
+    const frames = [...gif.frames]
+    const [moved] = frames.splice(from, 1)
+    frames.splice(to, 0, moved)
+
+    const order = Array.from({ length: count }, (_, index) => index)
+    const [movedIndex] = order.splice(from, 1)
+    order.splice(to, 0, movedIndex)
+    const oldToNew = new Map(order.map((oldIndex, newIndex) => [oldIndex, newIndex]))
+
+    setGif({ ...gif, frames })
+    remapFrameAnnotations((list) =>
+      list.map((frame) => oldToNew.get(frame) ?? frame)
+    )
+    setFrameSelection((prev) =>
+      prev
+        .map((frame) => oldToNew.get(frame) ?? frame)
+        .sort((a, b) => a - b)
+    )
+    setFrameIndex(oldToNew.get(from) ?? to)
+    setPlaying(false)
+  }
+
+  function updateFrameDelay(value: number): void {
+    if (!gif) return
+    const delay = clamp(Math.round(value), 20, 2000)
+    if (delay === currentFrame?.delay) {
+      setDelayInput(String(delay))
+      return
+    }
+    pushHistory()
+    setGif({
+      ...gif,
+      frames: gif.frames.map((frame, index) =>
+        index === currentFrameIndex() ? { ...frame, delay } : frame
+      )
+    })
+  }
+
+  function commitFrameDelay(): void {
+    const value = Number(delayInput)
+    if (!Number.isFinite(value)) {
+      setDelayInput(String(currentFrame?.delay ?? 100))
+      return
+    }
+    updateFrameDelay(value)
+  }
+
+  function applyDelayToAll(): void {
+    if (!gif) return
+    const delay = gif.frames[currentFrameIndex()]?.delay
+    if (!delay) return
+    pushHistory()
+    setGif({ ...gif, frames: gif.frames.map((frame) => ({ ...frame, delay })) })
+  }
+
+  function setLayerFrames(id: string, frames?: number[]): void {
+    pushHistory()
+    setLayers((prev) =>
+      prev.map((layer) => (layer.id === id ? { ...layer, frames } : layer))
+    )
   }
 
   function requestClose(): void {
@@ -723,6 +1166,7 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
       { x: 0.5, y: 0.58 }
     ]
     const spot = spots[textCount % spots.length]
+    const frames = scopedFrames()
     const layer: TextLayer = {
       id: crypto.randomUUID(),
       kind: 'text',
@@ -740,10 +1184,12 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
       wrapWidth: 0.86,
       rotation: 0,
       visible: true,
-      locked: false
+      locked: false,
+      frames
     }
     setLayers((prev) => [...prev, layer])
     setSelectedLayerId(layer.id)
+    focusFrame(frames)
     setTab('text')
   }
 
@@ -773,14 +1219,17 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
 
   function applyTextTemplate(template: TextTemplate): void {
     pushHistory()
+    const frames = scopedFrames()
     const layer: TextLayer = {
       ...template.layer,
       id: crypto.randomUUID(),
       visible: true,
-      locked: false
+      locked: false,
+      frames
     }
     setLayers((prev) => [...prev, layer])
     setSelectedLayerId(layer.id)
+    focusFrame(frames)
     setTab('text')
   }
 
@@ -811,6 +1260,7 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
       { x: 0.42, y: 0.44 }
     ]
     const spot = spots[stickerCount % spots.length]
+    const frames = scopedFrames()
     const layer: StickerLayer = {
       id: crypto.randomUUID(),
       kind: 'sticker',
@@ -823,10 +1273,12 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
       strokeColor: '#111111',
       strokeWidth: 0.012,
       visible: true,
-      locked: false
+      locked: false,
+      frames
     }
     setLayers((prev) => [...prev, layer])
     setSelectedLayerId(layer.id)
+    focusFrame(frames)
     setTab('sticker')
   }
 
@@ -919,6 +1371,7 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
 
   function addBrushLayer(): void {
     pushHistory()
+    const frames = scopedFrames()
     const layer: BrushLayer = {
       id: crypto.randomUUID(),
       kind: 'brush',
@@ -927,10 +1380,12 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
       y: 0.5,
       rotation: 0,
       visible: true,
-      locked: false
+      locked: false,
+      frames
     }
     setLayers((prev) => [...prev, layer])
     setSelectedLayerId(layer.id)
+    focusFrame(frames)
   }
 
   function pointFromEvent(event: PointerEvent<HTMLCanvasElement>) {
@@ -962,7 +1417,11 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
 
     mosaicLastRef.current = { x: workPoint.x, y: workPoint.y }
     const source = mosaicWorkToSource(workPoint, rotation, flipH, flipV)
-    setMosaic((prev) => ({ ...prev, strokes: [...prev.strokes, source] }))
+    const frames = scopedFrames()
+    setMosaic((prev) => ({
+      ...prev,
+      strokes: [...prev.strokes, frames ? { ...source, frames } : source]
+    }))
   }
 
   function canvasToWorkPoint(
@@ -999,6 +1458,7 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
     pointerId: number
   ): void {
     if (!work) return
+    ensureFrameInScope()
 
     const workPoint = canvasToWorkPoint(point, canvas)
     if (!workPoint) return
@@ -1037,7 +1497,8 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
         y: 0.5,
         rotation: 0,
         visible: true,
-        locked: false
+        locked: false,
+        frames: scopedFrames()
       }
       brushDragRef.current = { layerId: layer.id, strokeIndex: 0 }
       setLayers((prev) => [...prev, layer])
@@ -1124,6 +1585,7 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
 
     if (tab === 'mosaic' && mosaicActive) {
       if (!work) return
+      ensureFrameInScope()
       pushHistory()
       mosaicDragRef.current = true
       mosaicLastRef.current = null
@@ -1136,7 +1598,15 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
     if (!ctx) return
 
     const point = pointFromEvent(event)
-    const hit = hitTestLayer(ctx, layers, canvas.width, canvas.height, point.x, point.y)
+    const hit = hitTestLayer(
+      ctx,
+      layers,
+      canvas.width,
+      canvas.height,
+      point.x,
+      point.y,
+      gif ? frameIndex : undefined
+    )
     if (!hit) {
       setSelectedLayerId(null)
       return
@@ -1500,17 +1970,221 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
                       <button
                         className="editor-tool"
                         type="button"
-                        onClick={() => {
-                          setPlaying(false)
-                          setFrameIndex(0)
-                        }}
+                        onClick={() => goToFrame(0)}
                       >
                         回到首帧
                       </button>
                     </div>
+
+                    <div className="frame-strip" role="listbox" aria-label="动图帧">
+                      {gif.frames.map((frame, index) => (
+                        <button
+                          className={`frame-chip ${
+                            index === frameIndex ? 'active' : ''
+                          } ${frameSelection.includes(index) ? 'selected' : ''} ${
+                            frameDropIndex === index ? 'drop-target' : ''
+                          }`}
+                          key={index}
+                          type="button"
+                          draggable
+                          aria-selected={frameSelection.includes(index)}
+                          title={`第 ${index + 1} 帧 · ${frame.delay}ms；Ctrl 点击多选，Shift 点击选范围，拖动排序`}
+                          onClick={(event) => selectFrame(index, event)}
+                          onDragStart={(event) => {
+                            frameDragRef.current = index
+                            event.dataTransfer.setData(FRAME_DRAG_TYPE, String(index))
+                            event.dataTransfer.setData('text/plain', String(index))
+                            event.dataTransfer.effectAllowed = 'move'
+                          }}
+                          onDragOver={(event) => {
+                            if (frameDragRef.current === null) return
+                            event.preventDefault()
+                            event.dataTransfer.dropEffect = 'move'
+                            setFrameDropIndex(index)
+                          }}
+                          onDragLeave={() => {
+                            setFrameDropIndex((current) =>
+                              current === index ? null : current
+                            )
+                          }}
+                          onDrop={(event) => {
+                            event.preventDefault()
+                            const from = frameDragRef.current
+                            frameDragRef.current = null
+                            setFrameDropIndex(null)
+                            if (from !== null) reorderFrame(from, index)
+                          }}
+                          onDragEnd={() => {
+                            frameDragRef.current = null
+                            setFrameDropIndex(null)
+                          }}
+                        >
+                          {frameThumbs[index] ? (
+                            <img src={frameThumbs[index]} alt="" draggable={false} />
+                          ) : (
+                            <span className="frame-chip-empty" />
+                          )}
+                          <span className="frame-chip-no">{index + 1}</span>
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="frame-nav">
+                      <button
+                        className="frame-nav-btn"
+                        type="button"
+                        title="上一帧"
+                        disabled={frameIndex <= 0}
+                        onClick={() => goToFrame(frameIndex - 1)}
+                      >
+                        <ArrowLeft size={14} />
+                      </button>
+                      <span className="frame-counter">
+                        {frameIndex + 1} / {gif.frames.length}
+                      </span>
+                      <button
+                        className="frame-nav-btn"
+                        type="button"
+                        title="下一帧"
+                        disabled={frameIndex >= gif.frames.length - 1}
+                        onClick={() => goToFrame(frameIndex + 1)}
+                      >
+                        <ArrowRight size={14} />
+                      </button>
+                    </div>
+
+                    <div className="frame-actions">
+                      <button className="editor-tool" type="button" onClick={duplicateFrame}>
+                        <Copy size={12} />
+                        复制帧
+                      </button>
+                      <button
+                        className="editor-tool"
+                        type="button"
+                        disabled={gif.frames.length <= 1}
+                        onClick={deleteFrame}
+                      >
+                        <Trash2 size={12} />
+                        删除帧
+                      </button>
+                      <button
+                        className="editor-tool"
+                        type="button"
+                        title="当前帧左移"
+                        disabled={frameIndex <= 0}
+                        onClick={() => moveFrame(-1)}
+                      >
+                        <ArrowLeft size={12} />
+                      </button>
+                      <button
+                        className="editor-tool"
+                        type="button"
+                        title="当前帧右移"
+                        disabled={frameIndex >= gif.frames.length - 1}
+                        onClick={() => moveFrame(1)}
+                      >
+                        <ArrowRight size={12} />
+                      </button>
+                    </div>
+
+                    <div className="frame-delay-row">
+                      <label>
+                        时长
+                        <input
+                          type="number"
+                          min={20}
+                          max={2000}
+                          step={10}
+                          value={delayInput}
+                          onFocus={() => setPlaying(false)}
+                          onChange={(event) => setDelayInput(event.target.value)}
+                          onBlur={commitFrameDelay}
+                          onKeyDown={(event) => {
+                            if (event.key === 'Enter') {
+                              event.preventDefault()
+                              event.currentTarget.blur()
+                            }
+                          }}
+                        />
+                        ms
+                      </label>
+                      <button
+                        className="editor-link"
+                        type="button"
+                        onClick={applyDelayToAll}
+                      >
+                        应用到全部帧
+                      </button>
+                    </div>
+
+                    <div className="editor-options">
+                      <button
+                        className={layerScope === 'all' ? 'active' : ''}
+                        type="button"
+                        onClick={() => chooseScope('all')}
+                      >
+                        标注：全部帧
+                      </button>
+                      <button
+                        className={layerScope === 'current' ? 'active' : ''}
+                        type="button"
+                        onClick={() => chooseScope('current')}
+                      >
+                        标注：当前帧
+                      </button>
+                      <button
+                        className={layerScope === 'selection' ? 'active' : ''}
+                        type="button"
+                        onClick={() => chooseScope('selection')}
+                        title="先在时间轴上用 Ctrl/Shift 多选帧"
+                      >
+                        标注：多选帧
+                        {frameSelection.length > 1 ? ` (${frameSelection.length})` : ''}
+                      </button>
+                      <button
+                        className={layerScope === 'range' ? 'active' : ''}
+                        type="button"
+                        onClick={() => chooseScope('range')}
+                      >
+                        标注：指定帧
+                      </button>
+                    </div>
+
+                    {layerScope === 'range' && (
+                      <div className="frame-range-row">
+                        <label>
+                          第
+                          <input
+                            type="number"
+                            min={1}
+                            max={gif.frames.length}
+                            value={rangeStart}
+                            onChange={(event) => updateRangeStart(Number(event.target.value))}
+                          />
+                          到
+                          <input
+                            type="number"
+                            min={1}
+                            max={gif.frames.length}
+                            value={rangeEnd}
+                            onChange={(event) => updateRangeEnd(Number(event.target.value))}
+                          />
+                          帧
+                        </label>
+                        <span className="frame-range-count">{rangeFrameIndices().length} 帧</span>
+                        <button
+                          className="editor-link"
+                          type="button"
+                          onClick={() => goToFrame(rangeFrameIndices()[0] ?? 0)}
+                        >
+                          跳到首帧
+                        </button>
+                      </div>
+                    )}
+
                     <p className="editor-note">
-                      动图共 {gif.frames.length} 帧，约 {gifDuration.toFixed(1)} 秒；当前第{' '}
-                      {frameIndex + 1} 帧。文字、贴纸、画笔和马赛克会应用到每一帧。
+                      共 {gif.frames.length} 帧，约 {gifDuration.toFixed(1)} 秒；当前第{' '}
+                      {frameIndex + 1} 帧。时间轴支持 Ctrl 多选、Shift 连选和拖动排序；标注可作用于全部帧、当前帧、多选帧或指定范围。帧增删、排序和时长修改也可以撤销。
                     </p>
                   </>
                 )}
@@ -2241,10 +2915,25 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
                         <button
                           className="layer-main"
                           type="button"
-                          onClick={() => setSelectedLayerId(layer.id)}
+                          onClick={() => {
+                            setSelectedLayerId(layer.id)
+                            if (gif && layer.frames?.length) {
+                              setPlaying(false)
+                              const target = clamp(
+                                layer.frames[0],
+                                0,
+                                gif.frames.length - 1
+                              )
+                              setFrameIndex(target)
+                              setFrameSelection([target])
+                            }
+                          }}
                         >
                           <Icon size={12} />
                           <span>{layerLabel(layer)}</span>
+                          {layer.frames?.length ? (
+                            <span className="layer-frames">{frameBadge(layer.frames)}</span>
+                          ) : null}
                         </button>
                         <button
                           className="layer-btn"
@@ -2293,8 +2982,50 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
                   })}
                 </div>
               )}
+              {gif && selectedLayer && (
+                <div className="layer-scope">
+                  <span className="layer-scope-label">作用帧</span>
+                  <div className="editor-options">
+                    <button
+                      className={!selectedLayer.frames?.length ? 'active' : ''}
+                      type="button"
+                      onClick={() => setLayerFrames(selectedLayer.id, undefined)}
+                    >
+                      全部帧
+                    </button>
+                    <button
+                      className={selectedLayer.frames?.length ? 'active' : ''}
+                      type="button"
+                      onClick={() => setLayerFrames(selectedLayer.id, [currentFrameIndex()])}
+                    >
+                      仅当前帧
+                    </button>
+                    <button
+                      type="button"
+                      disabled={frameSelection.length === 0}
+                      onClick={() =>
+                        setLayerFrames(
+                          selectedLayer.id,
+                          frameSelection
+                            .filter((frame) => frame >= 0 && frame < (gif?.frames.length ?? 0))
+                            .sort((a, b) => a - b)
+                        )
+                      }
+                    >
+                      多选帧
+                    </button>
+                    <button
+                      type="button"
+                      title={`应用到画面页选定的帧范围（第 ${Math.min(rangeStart, rangeEnd)}-${Math.max(rangeStart, rangeEnd)} 帧）`}
+                      onClick={() => setLayerFrames(selectedLayer.id, rangeFrameIndices())}
+                    >
+                      指定范围
+                    </button>
+                  </div>
+                </div>
+              )}
               <p className="editor-note">
-                列表从上到下对应画面的上层到下层。锁定的图层不能拖动。
+                列表从上到下对应画面的上层到下层。锁定的图层不能拖动；标有「帧N」的图层只在对应帧显示。
               </p>
             </section>
           )}

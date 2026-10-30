@@ -21,6 +21,7 @@ export default function BatchBar({
 }: Props) {
   const collections = useLibrary((state) => state.collections)
   const batchAddTag = useLibrary((state) => state.batchAddTag)
+  const batchRemoveTag = useLibrary((state) => state.batchRemoveTag)
   const batchSetFavorite = useLibrary((state) => state.batchSetFavorite)
   const batchTrash = useLibrary((state) => state.batchTrash)
   const restoreAssets = useLibrary((state) => state.restoreAssets)
@@ -45,6 +46,13 @@ export default function BatchBar({
     const value = tag.trim()
     if (!value || none) return
     await batchAddTag(selectedIds, value)
+    setTag('')
+  }
+
+  async function removeTag() {
+    const value = tag.trim()
+    if (!value || none) return
+    await batchRemoveTag(selectedIds, value)
     setTag('')
   }
 
@@ -148,7 +156,7 @@ export default function BatchBar({
                   void addTag()
                 }
               }}
-              placeholder="给这批加标签"
+              placeholder="标签名（可加可移除）"
               disabled={none}
             />
             <button
@@ -158,6 +166,14 @@ export default function BatchBar({
               disabled={none || !tag.trim()}
             >
               加标签
+            </button>
+            <button
+              className="batch-btn"
+              type="button"
+              onClick={() => void removeTag()}
+              disabled={none || !tag.trim()}
+            >
+              移除标签
             </button>
             <button
               className="batch-btn"

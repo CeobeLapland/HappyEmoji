@@ -21,6 +21,8 @@ export type LayerBase = {
   rotation: number
   visible: boolean
   locked: boolean
+  // 只在这些动图帧上显示；不填表示全部帧。
+  frames?: number[]
 }
 
 export type TextLayer = LayerBase & {
@@ -50,6 +52,7 @@ export type MosaicStroke = {
   x: number
   y: number
   r: number
+  frames?: number[]
 }
 
 export type MosaicState = {
@@ -649,6 +652,16 @@ export type LayerView = {
   rotation: number
   flipH: boolean
   flipV: boolean
+  frameIndex?: number
+}
+
+export function layerOnFrame(
+  frames: number[] | undefined,
+  frameIndex: number | undefined
+): boolean {
+  if (!frames || frames.length === 0) return true
+  if (frameIndex === undefined) return true
+  return frames.includes(frameIndex)
 }
 
 export function drawLayers(
@@ -661,6 +674,7 @@ export function drawLayers(
 ): void {
   for (const layer of layers) {
     if (!layer.visible) continue
+    if (!layerOnFrame(layer.frames, view.frameIndex)) continue
     if (layer.kind === 'text') {
       drawTextLayer(ctx, layer, width, height)
     } else if (layer.kind === 'sticker') {
@@ -681,7 +695,14 @@ export function drawLayers(
 
   if (!selectedId) return
   const selected = layers.find((layer) => layer.id === selectedId)
-  if (!selected || !selected.visible || selected.kind === 'brush') return
+  if (
+    !selected ||
+    !selected.visible ||
+    selected.kind === 'brush' ||
+    !layerOnFrame(selected.frames, view.frameIndex)
+  ) {
+    return
+  }
 
   drawLayerSelection(ctx, selected, width, height)
 }
@@ -729,9 +750,13 @@ export function drawMosaic(
   mosaic: MosaicState,
   rotation: number,
   flipH: boolean,
-  flipV: boolean
+  flipV: boolean,
+  frameIndex?: number
 ): void {
-  if (mosaic.strokes.length === 0) return
+  const strokes = mosaic.strokes.filter((stroke) =>
+    layerOnFrame(stroke.frames, frameIndex)
+  )
+  if (strokes.length === 0) return
 
   const ctx = base.getContext('2d')
   if (!ctx) return
@@ -751,7 +776,7 @@ export function drawMosaic(
 
   ctx.save()
   ctx.beginPath()
-  for (const stroke of mosaic.strokes) {
+  for (const stroke of strokes) {
     const mapped = mosaicSourceToWork(stroke, rotation, flipH, flipV)
     const cx = (mapped.x * work.width - crop.x) * scaleX
     const cy = (mapped.y * work.height - crop.y) * scaleY
@@ -908,13 +933,15 @@ export function hitTestLayer(
   width: number,
   height: number,
   x: number,
-  y: number
+  y: number,
+  frameIndex?: number
 ): string | null {
   const pad = Math.max(6, height * 0.012)
 
   for (let index = layers.length - 1; index >= 0; index -= 1) {
     const layer = layers[index]
     if (!layer.visible || layer.kind === 'brush') continue
+    if (!layerOnFrame(layer.frames, frameIndex)) continue
 
     const dx = x - layer.x * width
     const dy = y - layer.y * height
@@ -954,7 +981,8 @@ export function drawEditor(
   canvas: HTMLCanvasElement,
   work: HTMLCanvasElement,
   state: EditorRenderState,
-  maxSide = 900
+  maxSide = 900,
+  frameIndex?: number
 ): PreviewInfo {
   const crop = clampCrop(state.crop, work.width, work.height)
   const scale = Math.min(1, maxSide / Math.max(crop.w, crop.h))
@@ -970,14 +998,15 @@ export function drawEditor(
   ctx.clearRect(0, 0, width, height)
   ctx.imageSmoothingQuality = 'high'
   ctx.drawImage(work, crop.x, crop.y, crop.w, crop.h, 0, 0, width, height)
-  drawMosaic(canvas, work, crop, state.mosaic, state.rotation, state.flipH, state.flipV)
+  drawMosaic(canvas, work, crop, state.mosaic, state.rotation, state.flipH, state.flipV, frameIndex)
   drawLayers(ctx, state.layers, width, height, state.selectedLayerId, {
     crop,
     workWidth: work.width,
     workHeight: work.height,
     rotation: state.rotation,
     flipH: state.flipH,
-    flipV: state.flipV
+    flipV: state.flipV,
+    frameIndex
   })
 
   return { crop, width, height }
@@ -1073,7 +1102,8 @@ function resizeSquare(source: HTMLCanvasElement, size: number): HTMLCanvasElemen
 function drawExportFrame(
   work: HTMLCanvasElement,
   state: EditorRenderState,
-  crop: Rect
+  crop: Rect,
+  frameIndex?: number
 ): HTMLCanvasElement {
   const base = document.createElement('canvas')
   base.width = Math.max(1, Math.round(crop.w))
@@ -1084,14 +1114,24 @@ function drawExportFrame(
 
   ctx.imageSmoothingQuality = 'high'
   ctx.drawImage(work, crop.x, crop.y, crop.w, crop.h, 0, 0, base.width, base.height)
-  drawMosaic(base, work, crop, state.mosaic, state.rotation, state.flipH, state.flipV)
+  drawMosaic(
+    base,
+    work,
+    crop,
+    state.mosaic,
+    state.rotation,
+    state.flipH,
+    state.flipV,
+    frameIndex
+  )
   drawLayers(ctx, state.layers, base.width, base.height, null, {
     crop,
     workWidth: work.width,
     workHeight: work.height,
     rotation: state.rotation,
     flipH: state.flipH,
-    flipV: state.flipV
+    flipV: state.flipV,
+    frameIndex
   })
 
   return base
@@ -1154,7 +1194,7 @@ export async function renderAnimatedExport(
       : clampCrop(state.crop, first.width, first.height)
 
   const frames = workFrames.map((work, index) => {
-    const base = drawExportFrame(work, state, crop)
+    const base = drawExportFrame(work, state, crop, index)
     return {
       canvas: preset === 'wechat' ? resizeSquare(base, 240) : base,
       delay: Math.max(20, delays[index] ?? 100)
