@@ -10,6 +10,8 @@ const TRASH_RETENTION_KEY = 'happyemoji:trash-retention-days'
 const AUTO_COLLECT_GALLERY_KEY = 'happyemoji:auto-collect-gallery'
 const AUTO_COLLECT_SCREENSHOTS_KEY = 'happyemoji:auto-collect-screenshots'
 const GALLERY_SCAN_AT_KEY = 'happyemoji:gallery-scan-at'
+const LAN_ADDRESS_KEY = 'happyemoji:lan-address'
+const LAN_PIN_KEY = 'happyemoji:lan-pin'
 
 export type ThemeMode = 'light' | 'dark' | 'system'
 
@@ -159,4 +161,20 @@ export function readGalleryScanAt(): number {
 
 export function saveGalleryScanAt(seconds: number): void {
   window.localStorage.setItem(GALLERY_SCAN_AT_KEY, String(Math.floor(seconds)))
+}
+
+export function readLanAddress(): string {
+  return window.localStorage.getItem(LAN_ADDRESS_KEY) ?? '127.0.0.1:38473'
+}
+
+export function saveLanAddress(value: string): void {
+  window.localStorage.setItem(LAN_ADDRESS_KEY, value)
+}
+
+export function readLanPin(): string {
+  return window.localStorage.getItem(LAN_PIN_KEY) ?? ''
+}
+
+export function saveLanPin(value: string): void {
+  window.localStorage.setItem(LAN_PIN_KEY, value)
 }

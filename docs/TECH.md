@@ -224,8 +224,17 @@ P0 在内存里对元数据做包含匹配，字段为名称、标签、备注�
 | 保存到相册 | 另存为 | 自写 `HappyGalleryPlugin`，`Pictures/HappyEmoji` |
 | 全局热键/剪贴板监听 | 有 | 无，入口隐藏 |
 | 拖出到其他应用 | `webContents.startDrag` | 无，改为系统分享 |
+| 双端互传 | 主进程本地 HTTP 服务 + PIN + `adb reverse` | 设置里填地址/PIN，POST 整库 zip |
 
 界面同一套组件，桌面三栏、窄屏切成底部导航与全屏详情。平台差异放在 `src/renderer/src/platform/` 适配层，组件只看 `platform` 与 `capabilities`，不散落到组件里。
+
+### 双端互传（第一版）
+
+- 电脑端 `src/main/lan.ts` 在用户手动开启后监听 `0.0.0.0`，端口从 38473 起顺延，生成 6 位 PIN；只提供 `GET /api/ping` 与 `POST /api/backup`，后者校验 `X-Happy-Pin`，流式收包上限 512MB，收到后通过 IPC 把字节交给渲染层复用 `restoreBackup`。
+- 手机端在设置里填地址与 PIN；发送时调用 `createBackup` 生成整库 zip，`fetch` POST 到 `/api/backup`，请求头带 PIN 与文件名。Android 为本地 HTTP 开启了 `usesCleartextTraffic` 与 WebView `allowMixedContent`，页面本身只加载本地资源。
+- USB 模式：电脑启动服务时自动查找 adb（`ADB_PATH`、`ANDROID_HOME`、`ANDROID_SDK_ROOT`、常见 SDK 路径），取第一台已授权设备执行 `adb reverse tcp:<port> tcp:<port>`；手机地址填 `127.0.0.1:<port>`。停止服务时移除映射。
+- 校园网/公司网常开客户端隔离，手机无法直连电脑的局域网 IP；USB 模式不受 AP 隔离和 Windows 防火墙影响，作为首选。普通家庭/办公 Wi-Fi 可直接用局域网地址。
+- 第一版只做手机→电脑、整库 zip、无断点续传、无 TLS；下一步是 manifest + hash 增量同步与反向传输。
 
 ### 平台适配层
 
@@ -298,6 +307,9 @@ $env:HAPPY_DEBUG_PORT='9222'; npm run preview
 - 自动收图以用户开启时刻为基线，之前保存的图不自动补收；其他相册目录不扫，避免误收截图和私人照片。
 - 相册扫描用 MediaStore 的 `DATE_ADDED`，扫描成功后把基线推进到已处理图片的 `dateAdded + 1`；重复内容仍由 SHA-256 去重兜底。
 - 微信/QQ 表情包没有「保存到手机」，且文件在私有/受限目录（微信还是加密 `.dat`），扫文件夹无解；提供可选的「同时收截图」作为兜底。截图只有一帧、带聊天背景，动图会丢动画，默认关闭。
+- 双端互传第一版先传整库 zip，而不是一上来做增量协议：复用现成的备份与合并逻辑，先把两端接通；协议抽象放在 `platform`，后面换 manifest + hash 或云端 API 时不用改 UI。
+- USB `adb reverse` 作为校园网首选：校园 Wi-Fi 常开客户端隔离，手机直连电脑 IP 会失败；USB 映射既能绕过 AP 隔离，也不受 Windows 防火墙影响。
+- 互传只在本机局域网/USB 使用，不做账号与 TLS；PIN 只用于防误连，不承担公网安全。
 
 ### 2026-10-29
 

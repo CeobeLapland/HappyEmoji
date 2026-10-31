@@ -35,6 +35,7 @@ $env:HAPPY_DEBUG_PORT='9222'; npm run preview
 | 路径 | 作用 |
 | --- | --- |
 | `src/main/index.ts` | 窗口、文件对话框、图片选择、备份保存/打开、剪贴板与另存为 |
+| `src/main/lan.ts` | 手机互传：本地 HTTP 服务、PIN、局域网地址、USB `adb reverse`、接收备份 |
 | `src/preload/index.ts` / `index.d.ts` | 白名单桥接，只暴露具体能力 |
 | `src/renderer/src/platform/` | 平台适配层：`electron` 包装 `window.happy`，`capacitor` 接系统分享/相册/文件选择，组件只依赖 `platform` 与 `capabilities` |
 | `android/app/src/main/java/com/happyemoji/app/ReceiveSharePlugin.java` | 原生分享接收：`ACTION_SEND` / `SEND_MULTIPLE`，冷启动与前台两路 |
@@ -106,6 +107,7 @@ $env:HAPPY_DEBUG_PORT='9222'; npm run preview
 - Android 上「复制图片」入口隐藏，改为「分享 / 保存到相册」；桌面专属入口（剪贴板、全局热键、默认保存位置、数据目录、拖出）在 Android 隐藏。
 - 平台差异收敛到 `src/renderer/src/platform/`：组件只调 `platform` 与 `capabilities`，不再直接判断平台或碰 `window.happy`。
 - Android 返回键：关详情、退编辑器（带未保存确认）、收集合弹层、退多选，最后才退出应用。
+- 双端互传（手机→电脑）：电脑设置里开启服务后生成 6 位 PIN，并自动尝试 USB `adb reverse`；手机设置里填地址与 PIN，把整库 zip 推到电脑，电脑复用 `restoreBackup` 合并。USB 模式在校园网可用，局域网模式供普通家庭/办公 Wi-Fi。
 
 ## 未完成（按优先级）
 
@@ -154,6 +156,12 @@ $env:HAPPY_DEBUG_PORT='9222'; npm run preview
 - Android 未做双指缩放，编辑器只能点缩放滑杆与「抓手」按钮；未做压感与自定义笔刷。
 - Android 上「复制图片」不可用（WebView 无法直接写位图剪贴板），已隐藏入口；需要发给聊天软件时用系统分享。
 - Android 深色模式下系统导航栏仍是系统默认色，未做沉浸式统一。
+- 双端互传目前只有「手机→电脑」单向，且是整库 zip；反向与增量同步未做。
+- 校园网/公司网常开客户端隔离，局域网地址通常连不上；优先用 USB 模式，电脑需能检测到 adb 与已授权设备。
+- 互传服务只在电脑 App 打开且手动开启时监听；关闭窗口或停止服务即断开。传输无断点续传，zip 上限 512MB。
+- 互传走 HTTP + PIN，没有 TLS；只适合同一局域网/USB，不要暴露到公网。
+- Android 为互传开启了 `usesCleartextTraffic` 与 WebView `allowMixedContent`，页面只加载本地资源，但仍属于安全面放宽。
+- Windows 防火墙可能拦截局域网端口；USB 模式走 `adb reverse`，不受防火墙影响。
 - Android 端未接入相册权限的持久化读取；使用系统照片选择器，每次由用户主动选图。
 - 微信规格可能随客户端变化，正式使用前要实测 240×240、500KB、动图时长。
 - 复制动图到剪贴板只保留首帧；「分享」复制的是原文件，目标应用是否保留动画取决于它自己。
@@ -209,10 +217,14 @@ $env:HAPPY_DEBUG_PORT='9222'; npm run preview
 - Android 长按卡片应只弹底部菜单，不打开详情；返回键应依次关菜单、关详情、收集合弹层、退多选，最后退出应用。
 - Android 备份：设置里「导出整库」应生成 zip 并弹出系统分享；选「保存到文件」落盘后，再用「导入整库」选择该 zip 应能合并。
 - Android 重装应用后 IndexedDB 应保留（`adb install -r` 不清数据）；`adb shell pm clear` 后会清空，属预期。
+- 双端互传：电脑设置 →「手机互传」开启，应显示 PIN、USB 地址与局域网地址；手机设置 →「发送到电脑」填 `127.0.0.1:<端口>` 和 PIN，点发送后电脑应提示「已从手机导入：新增 N 张」。
+- 互传异常：PIN 输错应提示「PIN 不正确」；电脑服务未开启或地址不对应提示「连不上电脑」；停止服务后 `adb reverse --list` 应为空。
+- 互传重复：同一整库再发一次，电脑应提示跳过重复，不产生重复资产。
 
 ## 下一步建议
 
 1. Android M2：编辑器双指缩放/平移、长按取色、帧缓存上限；补整库导入真机验收与 release 签名。
-2. 相册自动收图增强：可选收截图/所有新图、后台定时检查（目前只在启动与回前台扫）。
-3. 双端同步：手机收、电脑整理；先做手动整库迁移之外的最小方案（文件夹或网盘）。
-4. OCR 提取图中文字，接上搜索与自动标签。
+2. 双端互传第二阶段：电脑→手机反向、manifest + hash 增量同步，避免每次整库搬。
+3. 相册自动收图增强：可选收截图/所有新图、后台定时检查（目前只在启动与回前台扫）。
+4. 云端账号与同步：在云服务器上做登录、元数据同步与对象存储；跑通后再做社区表情包。
+5. OCR 提取图中文字，接上搜索与自动标签。

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Database, Download, FolderOpen, Upload, X } from 'lucide-react'
-import type { AppSettings } from '../../../shared/types'
+import type { AppSettings, LanInfo } from '../../../shared/types'
 import type { ExportPreset } from '../lib/editor'
 import { useLibrary } from '../lib/library'
 import { platform } from '../platform'
@@ -11,11 +11,15 @@ import {
   readAccentColor,
   readAutoDraft,
   readDefaultExportPreset,
+  readLanAddress,
+  readLanPin,
   readThemeMode,
   readTrashRetentionDays,
   saveAccentColor,
   saveAutoDraft,
   saveDefaultExportPreset,
+  saveLanAddress,
+  saveLanPin,
   saveThemeMode,
   saveTrashRetentionDays,
   type ThemeMode
@@ -74,6 +78,7 @@ export default function SettingsPanel({
   const collections = useLibrary((state) => state.collections)
   const exportLibrary = useLibrary((state) => state.exportLibrary)
   const importLibrary = useLibrary((state) => state.importLibrary)
+  const sendLibraryToLan = useLibrary((state) => state.sendLibraryToLan)
   const purgeExpiredTrash = useLibrary((state) => state.purgeExpiredTrash)
   const notify = useLibrary((state) => state.notify)
 
@@ -92,6 +97,11 @@ export default function SettingsPanel({
   const [accent, setAccent] = useState(readAccentColor)
   const [galleryAccess, setGalleryAccess] = useState<boolean | null>(null)
   const [galleryBusy, setGalleryBusy] = useState(false)
+  const [lanInfo, setLanInfo] = useState<LanInfo | null>(null)
+  const [lanBusy, setLanBusy] = useState(false)
+  const [lanAddress, setLanAddress] = useState(readLanAddress)
+  const [lanPin, setLanPin] = useState(readLanPin)
+  const [lanSending, setLanSending] = useState(false)
 
   const libraryBytes = assets.reduce((total, asset) => total + asset.bytes, 0)
   const trashBytes = trash.reduce((total, asset) => total + asset.bytes, 0)
@@ -125,6 +135,17 @@ export default function SettingsPanel({
       alive = false
     }
   }, [autoCollectGallery])
+
+  useEffect(() => {
+    if (!platform.capabilities.lanServer) return
+    let alive = true
+    void platform.getLanInfo().then((info) => {
+      if (alive) setLanInfo(info)
+    })
+    return () => {
+      alive = false
+    }
+  }, [])
 
   useEffect(() => {
     if (!hotkeyRecording) return
@@ -247,6 +268,53 @@ export default function SettingsPanel({
       setGalleryBusy(false)
       const access = await platform.galleryAccess()
       setGalleryAccess(access.granted)
+    }
+  }
+
+  async function toggleLanServer(): Promise<void> {
+    if (lanBusy) return
+    setLanBusy(true)
+    try {
+      if (lanInfo?.running) {
+        await platform.stopLanServer()
+        setLanInfo(null)
+        notify('手机互传服务已关闭')
+        return
+      }
+      const info = await platform.startLanServer()
+      if (!info) {
+        notify('启动互传服务失败')
+        return
+      }
+      setLanInfo(info)
+      notify('手机互传服务已开启，把地址和 PIN 填到手机上')
+    } catch {
+      notify('启动互传服务失败，请重试')
+    } finally {
+      setLanBusy(false)
+    }
+  }
+
+  async function sendToComputer(): Promise<void> {
+    if (lanSending) return
+    const address = lanAddress.trim()
+    const value = lanPin.trim()
+    if (!address) {
+      notify('先填电脑地址')
+      return
+    }
+    if (!/^\d{6}$/.test(value)) {
+      notify('PIN 是电脑上显示的 6 位数字')
+      return
+    }
+
+    setLanSending(true)
+    saveLanAddress(address)
+    saveLanPin(value)
+    try {
+      await sendLibraryToLan(address, value)
+    } finally {
+      setLanSending(false)
     }
   }
 
@@ -373,6 +441,57 @@ export default function SettingsPanel({
             </div>
             <p className="settings-note">
               若系统只允许「选择部分照片」，自动收图可能漏图；也可以用「导入图片」手动多选。
+            </p>
+          </section>
+        )}
+
+        {platform.capabilities.lanSend && (
+          <section className="settings-section">
+            <h5>发送到电脑</h5>
+            <div className="settings-row">
+              <div>
+                <strong>电脑地址</strong>
+                <p>电脑端「设置 → 手机互传」开启后显示。USB 模式填 127.0.0.1 和电脑上的端口。</p>
+              </div>
+              <input
+                className="lan-input"
+                value={lanAddress}
+                onChange={(event) => setLanAddress(event.target.value)}
+                placeholder="127.0.0.1:38473"
+                aria-label="电脑地址"
+              />
+            </div>
+            <div className="settings-row">
+              <div>
+                <strong>PIN</strong>
+                <p>电脑上显示的 6 位数字。</p>
+              </div>
+              <input
+                className="lan-input"
+                value={lanPin}
+                onChange={(event) => setLanPin(event.target.value.slice(0, 6))}
+                inputMode="numeric"
+                maxLength={6}
+                placeholder="6 位数字"
+                aria-label="电脑 PIN"
+              />
+            </div>
+            <div className="settings-row">
+              <div>
+                <strong>发送整库</strong>
+                <p>把本机图库打包成 zip 发到电脑合并；不含回收站，重复图片会跳过。</p>
+              </div>
+              <button
+                className="settings-btn"
+                type="button"
+                disabled={lanSending}
+                onClick={() => void sendToComputer()}
+              >
+                {lanSending ? '发送中…' : '发送'}
+              </button>
+            </div>
+            <p className="settings-note">
+              校园网常开客户端隔离，手机连不上电脑时用 USB 模式：数据线连电脑、打开 USB 调试，地址填 127.0.0.1，端口抄电脑上的。
             </p>
           </section>
         )}
@@ -548,6 +667,80 @@ export default function SettingsPanel({
             </button>
           </div>
         </section>
+
+        {platform.capabilities.lanServer && (
+          <section className="settings-section">
+            <h5>手机互传</h5>
+            <div className="settings-row">
+              <div>
+                <strong>接收手机整库</strong>
+                <p>
+                  开启后手机端在「设置 → 发送到电脑」填地址和 PIN，把整库 zip 推到这里自动合并。
+                </p>
+              </div>
+              <button
+                className={`settings-btn ${lanInfo?.running ? 'active' : ''}`}
+                type="button"
+                disabled={lanBusy}
+                onClick={() => void toggleLanServer()}
+                aria-pressed={Boolean(lanInfo?.running)}
+              >
+                {lanBusy ? '处理中…' : lanInfo?.running ? '已开启' : '已关闭'}
+              </button>
+            </div>
+
+            {lanInfo?.running && (
+              <>
+                <div className="settings-row">
+                  <div>
+                    <strong>PIN</strong>
+                    <p className="lan-pin">{lanInfo.pin}</p>
+                  </div>
+                  <div className="settings-segment">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(lanInfo.pin)
+                        notify('PIN 已复制')
+                      }}
+                    >
+                      复制
+                    </button>
+                  </div>
+                </div>
+
+                <div className="settings-row">
+                  <div>
+                    <strong>USB 模式（校园网推荐）</strong>
+                    <p>手机地址填下面这个，端口和 PIN 抄给手机。</p>
+                    <p className="lan-url">{lanInfo.usbUrl}</p>
+                    {lanInfo.usbMessage && <p className="lan-hint">{lanInfo.usbMessage}</p>}
+                  </div>
+                </div>
+
+                <div className="settings-row">
+                  <div>
+                    <strong>局域网模式</strong>
+                    <p>手机和电脑在同一个 Wi-Fi、且网络没有隔离时使用。</p>
+                    {lanInfo.urls.length === 0 ? (
+                      <p className="lan-hint">没有检测到可用的局域网地址</p>
+                    ) : (
+                      lanInfo.urls.map((item) => (
+                        <p className="lan-url" key={item.url}>
+                          {item.label}：{item.url}
+                        </p>
+                      ))
+                    )}
+                  </div>
+                </div>
+              </>
+            )}
+
+            <p className="settings-note">
+              手机端在「发送到电脑」里填地址和 PIN。校园网/公司网经常禁止设备互访，优先用 USB 模式；不开启服务时不会监听端口。
+            </p>
+          </section>
+        )}
 
         <section className="settings-section">
           <h5>本地数据与位置</h5>

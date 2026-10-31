@@ -5,7 +5,7 @@ const config: CapacitorConfig = {
   appName: 'HappyEmoji',
   webDir: 'out/renderer',
   android: {
-    allowMixedContent: false
+    allowMixedContent: true
   }
 }
 

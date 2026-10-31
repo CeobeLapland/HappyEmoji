@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
-import type { AppSettings, HotkeyResult, PickedImage } from '../shared/types'
+import type { AppSettings, HotkeyResult, LanBackup, LanInfo, PickedImage } from '../shared/types'
 
 const api = {
   pickImages: (): Promise<PickedImage[]> => ipcRenderer.invoke('dialog:pick-images'),
@@ -45,7 +45,15 @@ const api = {
   setClipboardHotkey: (accelerator: string): Promise<HotkeyResult> =>
     ipcRenderer.invoke('settings:set-hotkey', accelerator),
   openSettingsDir: (kind: 'data' | 'save'): Promise<boolean> =>
-    ipcRenderer.invoke('settings:open-dir', kind)
+    ipcRenderer.invoke('settings:open-dir', kind),
+  startLanServer: (): Promise<LanInfo> => ipcRenderer.invoke('lan:start'),
+  stopLanServer: (): Promise<void> => ipcRenderer.invoke('lan:stop'),
+  getLanInfo: (): Promise<LanInfo | null> => ipcRenderer.invoke('lan:info'),
+  onLanBackup: (callback: (backup: LanBackup) => void): (() => void) => {
+    const listener = (_event: IpcRendererEvent, backup: LanBackup) => callback(backup)
+    ipcRenderer.on('lan:backup', listener)
+    return () => ipcRenderer.removeListener('lan:backup', listener)
+  }
 }
 
 contextBridge.exposeInMainWorld('happy', api)

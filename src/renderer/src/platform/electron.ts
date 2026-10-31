@@ -14,7 +14,9 @@ export const electronPlatform: Platform = {
     saveToAlbum: false,
     systemShare: false,
     receiveShare: false,
-    galleryScan: false
+    galleryScan: false,
+    lanServer: true,
+    lanSend: false
   },
 
   pickImages: () => bridge.pickImages(),
@@ -44,5 +46,13 @@ export const electronPlatform: Platform = {
   galleryAccess: async () => ({ granted: false }),
   requestGalleryAccess: async () => ({ granted: false }),
   listRecentGallery: async (_since, _withScreenshots) => [],
-  readGalleryImage: async () => null
+  readGalleryImage: async () => null,
+
+  startLanServer: () => bridge.startLanServer(),
+  stopLanServer: () => bridge.stopLanServer(),
+  getLanInfo: () => bridge.getLanInfo(),
+  onLanBackup: (callback) => bridge.onLanBackup(callback),
+  sendLanBackup: async () => {
+    throw new Error('电脑端不需要发送整库')
+  }
 }

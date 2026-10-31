@@ -1,4 +1,4 @@
-import type { AppSettings, HotkeyResult, PickedImage } from '../shared/types'
+import type { AppSettings, HotkeyResult, LanBackup, LanInfo, PickedImage } from '../shared/types'
 
 declare global {
   interface Window {
@@ -21,6 +21,10 @@ declare global {
       resetSaveDir: () => Promise<AppSettings>
       setClipboardHotkey: (accelerator: string) => Promise<HotkeyResult>
       openSettingsDir: (kind: 'data' | 'save') => Promise<boolean>
+      startLanServer: () => Promise<LanInfo>
+      stopLanServer: () => Promise<void>
+      getLanInfo: () => Promise<LanInfo | null>
+      onLanBackup: (callback: (backup: LanBackup) => void) => () => void
     }
   }
 }

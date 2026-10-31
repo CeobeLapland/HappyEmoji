@@ -1,4 +1,4 @@
-import type { AppSettings, HotkeyResult, PickedImage } from '@shared/types'
+import type { AppSettings, HotkeyResult, LanBackup, LanInfo, PickedImage } from '@shared/types'
 
 export type Runtime = 'desktop' | 'android' | 'web'
 
@@ -32,6 +32,10 @@ export type PlatformCapabilities = {
   receiveShare: boolean
   /** 能扫描系统相册的新图 */
   galleryScan: boolean
+  /** 能作为电脑端开启互传服务 */
+  lanServer: boolean
+  /** 能向电脑发送整库 */
+  lanSend: boolean
 }
 
 export interface Platform {
@@ -67,4 +71,10 @@ export interface Platform {
   requestGalleryAccess: () => Promise<GalleryAccess>
   listRecentGallery: (since: number, withScreenshots?: boolean) => Promise<GalleryEntry[]>
   readGalleryImage: (id: number, name: string) => Promise<PickedImage | null>
+
+  startLanServer: () => Promise<LanInfo | null>
+  stopLanServer: () => Promise<void>
+  getLanInfo: () => Promise<LanInfo | null>
+  onLanBackup: (callback: (backup: LanBackup) => void) => () => void
+  sendLanBackup: (data: Uint8Array, fileName: string, url: string, pin: string) => Promise<void>
 }

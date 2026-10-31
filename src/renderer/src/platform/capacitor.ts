@@ -80,7 +80,9 @@ export const capacitorPlatform: Platform = {
     saveToAlbum: true,
     systemShare: true,
     receiveShare: true,
-    galleryScan: true
+    galleryScan: true,
+    lanServer: false,
+    lanSend: true
   },
 
   async pickImages() {
@@ -246,6 +248,40 @@ export const capacitorPlatform: Platform = {
       return { name: result.name || name, data: decodeBase64(result.data) }
     } catch {
       return null
+    }
+  },
+
+  startLanServer: async () => null,
+  stopLanServer: async () => {},
+  getLanInfo: async () => null,
+  onLanBackup: () => () => {},
+
+  async sendLanBackup(data, fileName, url, pin) {
+    const target = url.replace(/\/+$/, '')
+    let response: Response
+    try {
+      response = await fetch(`${target}/api/backup`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'X-Happy-Pin': pin,
+          'X-Happy-File-Name': encodeURIComponent(fileName)
+        },
+        body: data as unknown as BodyInit
+      })
+    } catch {
+      throw new Error('连不上电脑，检查地址和端口；校园网请用 USB 模式填 127.0.0.1')
+    }
+
+    let payload: { ok?: boolean; error?: string } | null = null
+    try {
+      payload = await response.json()
+    } catch {
+      payload = null
+    }
+
+    if (!response.ok || !payload?.ok) {
+      throw new Error(payload?.error ?? `电脑返回 ${response.status}`)
     }
   }
 }

@@ -15,7 +15,9 @@ const webPlatform: Platform = {
     saveToAlbum: false,
     systemShare: false,
     receiveShare: false,
-    galleryScan: false
+    galleryScan: false,
+    lanServer: false,
+    lanSend: false
   },
   pickImages: async () => [],
   saveImage: async () => null,
@@ -44,7 +46,14 @@ const webPlatform: Platform = {
   galleryAccess: async () => ({ granted: false }),
   requestGalleryAccess: async () => ({ granted: false }),
   listRecentGallery: async (_since, _withScreenshots) => [],
-  readGalleryImage: async () => null
+  readGalleryImage: async () => null,
+  startLanServer: async () => null,
+  stopLanServer: async () => {},
+  getLanInfo: async () => null,
+  onLanBackup: () => () => {},
+  sendLanBackup: async () => {
+    throw new Error('当前环境不支持互传')
+  }
 }
 
 export const platform: Platform = window.happy

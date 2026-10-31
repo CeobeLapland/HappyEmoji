@@ -102,6 +102,8 @@ type LibraryState = {
   emptyTrash: () => Promise<void>
   exportLibrary: () => Promise<void>
   importLibrary: () => Promise<void>
+  sendLibraryToLan: (url: string, pin: string) => Promise<void>
+  importLanBackup: (data: Uint8Array) => Promise<void>
   clearMessage: () => void
 }
 
@@ -670,6 +672,38 @@ export const useLibrary = create<LibraryState>((set, get) => {
         set({ message: `导入完成：${parts.join('，')}` })
       } catch {
         set({ message: '导入失败，备份可能已损坏' })
+      }
+    },
+
+    sendLibraryToLan: async (url, pin) => {
+      try {
+        const target = /^http/i.test(url.trim()) ? url.trim() : `http://${url.trim()}`
+        set({ message: '正在打包整库…' })
+        const data = await createBackup()
+        set({ message: '正在发送到电脑…' })
+        await platform.sendLanBackup(data, backupFileName(), target, pin)
+        set({ message: '已发送到电脑，正在合并' })
+      } catch (error) {
+        set({
+          message:
+            error instanceof Error
+              ? `发送失败：${error.message}`
+              : '发送失败，请检查地址、PIN 和网络'
+        })
+      }
+    },
+
+    importLanBackup: async (data) => {
+      try {
+        set({ message: '电脑收到备份，正在合并…' })
+        const result = await restoreBackup(data)
+        await refresh()
+        const parts = [`新增 ${result.added} 张`, `跳过 ${result.skipped} 张重复`]
+        if (result.failed > 0) parts.push(`失败 ${result.failed} 张`)
+        if (result.collections > 0) parts.push(`新建 ${result.collections} 个合集`)
+        set({ message: `已从手机导入：${parts.join('，')}` })
+      } catch {
+        set({ message: '收到手机备份，但导入失败：备份可能损坏' })
       }
     },
 

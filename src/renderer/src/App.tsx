@@ -810,6 +810,13 @@ export default function App() {
   }, [editingId, importFiles])
 
   useEffect(() => {
+    const dispose = platform.onLanBackup((backup) => {
+      void useLibrary.getState().importLanBackup(backup.data)
+    })
+    return dispose
+  }, [])
+
+  useEffect(() => {
     rememberTileSize(tileSize)
   }, [tileSize])
 

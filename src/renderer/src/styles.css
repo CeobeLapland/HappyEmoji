@@ -3025,3 +3025,54 @@ body {
 .mobile-sheet .collection-empty {
   font-size: 12px;
 }
+
+.lan-input {
+  flex: none;
+  width: 260px;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  outline: none;
+  background: var(--surface);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 12px;
+}
+
+.lan-input:focus {
+  border-color: var(--accent);
+}
+
+.lan-url {
+  margin: 4px 0 0;
+  color: var(--ink);
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.6;
+  user-select: text;
+  word-break: break-all;
+}
+
+.lan-pin {
+  margin: 4px 0 0;
+  color: var(--accent);
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: 0.18em;
+  user-select: text;
+}
+
+.lan-hint {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.app[data-mobile='true'] .lan-input {
+  width: 100%;
+  height: 38px;
+  font-size: 16px;
+}
