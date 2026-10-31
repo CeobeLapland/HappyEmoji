@@ -15,6 +15,7 @@ import BatchBar from './components/BatchBar'
 import Editor from './components/Editor'
 import SettingsPanel from './components/SettingsPanel'
 import SidebarCollections from './components/SidebarCollections'
+import { applyMetadataPatch, createBackup, createManifest } from './lib/backup'
 import { getOriginal } from './lib/db'
 import { ASSET_DRAG_TYPE, beginNativeAssetDrag, endNativeAssetDrag, hasDraggableAsset, hasFrameDrag, readDraggableAssetIds } from './lib/drag'
 import {
@@ -152,6 +153,7 @@ function DetailPanel({
   const dragPayloadRef = useRef<SendPayload | null>(null)
   const dragIconRef = useRef<string | null>(null)
   const [note, setNote] = useState(asset.note ?? '')
+  const noteRef = useRef<HTMLTextAreaElement>(null)
   const [tagDraft, setTagDraft] = useState('')
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [confirmPurge, setConfirmPurge] = useState(false)
@@ -180,6 +182,11 @@ function DetailPanel({
   useEffect(() => {
     setName(asset.name)
   }, [asset.name])
+
+  useEffect(() => {
+    if (noteRef.current && document.activeElement === noteRef.current) return
+    setNote(asset.note ?? '')
+  }, [asset.id, asset.note])
 
   useEffect(() => {
     if (!confirmDelete) return
@@ -539,6 +546,7 @@ function DetailPanel({
         <h5>备注</h5>
         <textarea
           className="note-input"
+          ref={noteRef}
           value={note}
           onChange={(event) => setNote(event.target.value)}
           onBlur={commitNote}
@@ -812,6 +820,39 @@ export default function App() {
   useEffect(() => {
     const dispose = platform.onLanBackup((backup) => {
       void useLibrary.getState().importLanBackup(backup.data)
+    })
+    return dispose
+  }, [])
+
+  useEffect(() => {
+    const dispose = platform.onLanExportRequest((request) => {
+      void (async () => {
+        try {
+          if (request.kind === 'metadata') {
+            const result = await applyMetadataPatch(
+              request.metadata ?? { assets: [], collections: [] }
+            )
+            await useLibrary.getState().refreshLibrary()
+            if (result.updated > 0 || result.collections > 0) {
+              const parts: string[] = []
+              if (result.updated > 0) parts.push(`${result.updated} 张图片资料`)
+              if (result.collections > 0) parts.push(`${result.collections} 个新合集`)
+              useLibrary.getState().notify(`手机更新了 ${parts.join('、')}`)
+            }
+            const data = new TextEncoder().encode(JSON.stringify(result))
+            await platform.respondLanExport(request.requestId, data)
+            return
+          }
+
+          const data =
+            request.kind === 'manifest'
+              ? await createManifest()
+              : await createBackup(request.hashes ? new Set(request.hashes) : undefined)
+          await platform.respondLanExport(request.requestId, data)
+        } catch {
+          await platform.respondLanExport(request.requestId, null)
+        }
+      })()
     })
     return dispose
   }, [])

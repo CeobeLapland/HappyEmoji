@@ -1,5 +1,5 @@
 import { BrowserWindow } from 'electron'
-import { randomInt } from 'crypto'
+import { randomInt, randomUUID } from 'crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'http'
 import { execFile } from 'child_process'
 import { existsSync } from 'fs'
@@ -11,6 +11,9 @@ const MAX_BYTES = 512 * 1024 * 1024
 const BASE_PORT = 38473
 const MAX_PORT_TRIES = 12
 const REQUEST_TIMEOUT = 180000
+const EXPORT_TIMEOUT = 120000
+const MAX_JSON_BYTES = 8 * 1024 * 1024
+const MAX_HASHES = 20000
 
 let server: Server | null = null
 let listeningPort = 0
@@ -20,6 +23,7 @@ let adbSerial: string | null = null
 let usbConnected = false
 let usbMessage: string | undefined
 let activeUrls: LanUrl[] = []
+const pendingExports = new Map<string, (data: Uint8Array | null) => void>()
 
 function generatePin(): string {
   return String(randomInt(100000, 1000000))
@@ -176,6 +180,160 @@ function notifyBackup(data: Uint8Array, fileName: string): boolean {
   return true
 }
 
+function requestExportFromRenderer(
+  kind: 'manifest' | 'backup' | 'metadata',
+  hashes?: string[],
+  metadata?: unknown
+): Promise<Uint8Array | null> {
+  const windows = BrowserWindow.getAllWindows()
+  if (windows.length === 0) return Promise.resolve(null)
+
+  const requestId = randomUUID()
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      pendingExports.delete(requestId)
+      resolve(null)
+    }, EXPORT_TIMEOUT)
+
+    pendingExports.set(requestId, (data) => {
+      clearTimeout(timer)
+      resolve(data)
+    })
+
+    for (const window of windows) {
+      window.webContents.send('lan:export-request', { requestId, kind, hashes, metadata })
+    }
+  })
+}
+
+export function completeLanExport(requestId: string, data: Uint8Array | null): boolean {
+  const finish = pendingExports.get(requestId)
+  if (!finish) return false
+  pendingExports.delete(requestId)
+  finish(data)
+  return true
+}
+
+async function serveLibraryExport(res: ServerResponse, hashes: string[]): Promise<void> {
+  const data = await requestExportFromRenderer('backup', hashes)
+  if (!data || data.length === 0) {
+    sendJson(res, 500, { ok: false, error: '电脑端打包失败，请确认桌面窗口开着' })
+    return
+  }
+
+  const buffer = Buffer.from(data)
+  res.writeHead(200, {
+    'Content-Type': 'application/zip',
+    'Content-Length': String(buffer.length),
+    'Content-Disposition': 'attachment; filename="happyemoji-backup.zip"',
+    'Cache-Control': 'no-store'
+  })
+  res.end(buffer)
+}
+
+async function serveManifestExport(res: ServerResponse): Promise<void> {
+  const data = await requestExportFromRenderer('manifest')
+  if (!data || data.length === 0) {
+    sendJson(res, 500, { ok: false, error: '电脑端读取清单失败，请确认桌面窗口开着' })
+    return
+  }
+
+  const buffer = Buffer.from(data)
+  res.writeHead(200, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': String(buffer.length),
+    'Cache-Control': 'no-store'
+  })
+  res.end(buffer)
+}
+
+function readJsonBody(req: IncomingMessage): Promise<unknown> {
+  return new Promise((resolve) => {
+    const chunks: Buffer[] = []
+    let size = 0
+    let settled = false
+
+    const finish = (value: unknown): void => {
+      if (settled) return
+      settled = true
+      resolve(value)
+    }
+
+    req.on('data', (chunk: Buffer) => {
+      if (settled) return
+      size += chunk.length
+      if (size > MAX_JSON_BYTES) {
+        finish(null)
+        req.destroy()
+        return
+      }
+      chunks.push(chunk)
+    })
+
+    req.on('end', () => {
+      if (settled) return
+      try {
+        finish(JSON.parse(Buffer.concat(chunks).toString('utf8')))
+      } catch {
+        finish(null)
+      }
+    })
+
+    req.on('error', () => finish(null))
+  })
+}
+
+async function handleLibraryRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  const body = await readJsonBody(req)
+  const hashes =
+    body && typeof body === 'object' && Array.isArray((body as { hashes?: unknown }).hashes)
+      ? ((body as { hashes: unknown[] }).hashes
+          .filter((hash): hash is string => typeof hash === 'string' && hash.length > 0)
+          .slice(0, MAX_HASHES))
+      : []
+
+  if (hashes.length === 0) {
+    sendJson(res, 400, { ok: false, error: '没有请求任何图片' })
+    return
+  }
+
+  await serveLibraryExport(res, hashes)
+}
+
+async function handleMetadataRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  const body = await readJsonBody(req)
+  const patch =
+    body && typeof body === 'object'
+      ? {
+          assets: Array.isArray((body as { assets?: unknown }).assets)
+            ? (body as { assets: unknown[] }).assets.slice(0, MAX_HASHES)
+            : [],
+          collections: Array.isArray((body as { collections?: unknown }).collections)
+            ? (body as { collections: unknown[] }).collections.slice(0, 5000)
+            : []
+        }
+      : null
+
+  if (!patch || patch.assets.length === 0) {
+    sendJson(res, 400, { ok: false, error: '没有需要更新的资料' })
+    return
+  }
+
+  const data = await requestExportFromRenderer('metadata', undefined, patch)
+  if (!data || data.length === 0) {
+    sendJson(res, 500, { ok: false, error: '电脑端合并资料失败，请确认桌面窗口开着' })
+    return
+  }
+
+  const buffer = Buffer.from(data)
+  res.writeHead(200, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': String(buffer.length),
+    'Cache-Control': 'no-store'
+  })
+  res.end(buffer)
+}
+
 function handleRequest(req: IncomingMessage, res: ServerResponse): void {
   cors(res)
 
@@ -188,6 +346,50 @@ function handleRequest(req: IncomingMessage, res: ServerResponse): void {
   const url = new URL(req.url ?? '/', 'http://localhost')
   if (req.method === 'GET' && url.pathname === '/api/ping') {
     sendJson(res, 200, { ok: true, app: 'HappyEmoji' })
+    return
+  }
+
+  if (req.method === 'GET' && url.pathname === '/api/manifest') {
+    const exportPin = req.headers['x-happy-pin']
+    if (typeof exportPin !== 'string' || exportPin !== pin) {
+      sendJson(res, 401, { ok: false, error: 'PIN 不正确' })
+      return
+    }
+
+    void serveManifestExport(res).catch(() => {
+      if (!res.headersSent) sendJson(res, 500, { ok: false, error: '读取清单失败' })
+      else res.destroy()
+    })
+    return
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/library') {
+    const exportPin = req.headers['x-happy-pin']
+    if (typeof exportPin !== 'string' || exportPin !== pin) {
+      sendJson(res, 401, { ok: false, error: 'PIN 不正确' })
+      req.resume()
+      return
+    }
+
+    void handleLibraryRequest(req, res).catch(() => {
+      if (!res.headersSent) sendJson(res, 500, { ok: false, error: '打包失败' })
+      else res.destroy()
+    })
+    return
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/metadata') {
+    const metadataPin = req.headers['x-happy-pin']
+    if (typeof metadataPin !== 'string' || metadataPin !== pin) {
+      sendJson(res, 401, { ok: false, error: 'PIN 不正确' })
+      req.resume()
+      return
+    }
+
+    void handleMetadataRequest(req, res).catch(() => {
+      if (!res.headersSent) sendJson(res, 500, { ok: false, error: '合并资料失败' })
+      else res.destroy()
+    })
     return
   }
 
@@ -309,6 +511,8 @@ export async function startLanServer(): Promise<LanInfo> {
 }
 
 export async function stopLanServer(): Promise<void> {
+  for (const finish of pendingExports.values()) finish(null)
+  pendingExports.clear()
   await clearUsbForward()
   if (server) {
     await new Promise<void>((resolve) => {

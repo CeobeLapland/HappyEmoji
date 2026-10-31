@@ -133,7 +133,11 @@ export async function deleteCollection(id: string): Promise<void> {
     if (!current.includes(id)) continue
     await tx
       .objectStore('assets')
-      .put({ ...asset, collectionIds: current.filter((item) => item !== id) })
+      .put({
+        ...asset,
+        collectionIds: current.filter((item) => item !== id),
+        updatedAt: Date.now()
+      })
   }
   await tx.objectStore('collections').delete(id)
   await tx.done
@@ -145,10 +149,13 @@ export async function updateAssets(
 ): Promise<void> {
   const db = await getDb()
   const tx = db.transaction('assets', 'readwrite')
+  const now = Date.now()
   for (const id of ids) {
     const asset = await tx.store.get(id)
     if (!asset) continue
-    await tx.store.put(update(asset))
+    const next = update(asset)
+    if (next === asset) continue
+    await tx.store.put({ ...next, updatedAt: now })
   }
   await tx.done
 }

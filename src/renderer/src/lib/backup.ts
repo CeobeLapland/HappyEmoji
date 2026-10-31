@@ -1,9 +1,12 @@
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
+import type { LanMetadataPatch, LanMetadataResult } from '@shared/types'
 import {
+  findByHash,
   getOriginal,
   getThumb,
   listAssets,
   listCollections,
+  putAsset,
   saveAsset,
   saveCollection
 } from './db'
@@ -46,12 +49,13 @@ export function backupFileName(): string {
   return `HappyEmoji-备份-${stamp}.zip`
 }
 
-export async function createBackup(): Promise<Uint8Array> {
+export async function createBackup(onlyHashes?: Set<string>): Promise<Uint8Array> {
   const [assets, collections] = await Promise.all([listAssets(), listCollections()])
   const files: Record<string, Uint8Array> = {}
   const exportedAssets: Asset[] = []
 
   for (const asset of assets) {
+    if (onlyHashes && !onlyHashes.has(asset.hash)) continue
     const original = await getOriginal(asset.id)
     if (!original) continue
 
@@ -75,6 +79,86 @@ export async function createBackup(): Promise<Uint8Array> {
   files['manifest.json'] = strToU8(JSON.stringify(manifest))
 
   return zipSync(files, { level: 6 })
+}
+
+export async function createManifest(): Promise<Uint8Array> {
+  const [assets, collections] = await Promise.all([listAssets(), listCollections()])
+  const manifest: BackupManifest = {
+    version: 1,
+    exportedAt: Date.now(),
+    assets,
+    collections
+  }
+  return strToU8(JSON.stringify(manifest))
+}
+
+function metaStamp(meta: { updatedAt?: number; createdAt?: number }): number {
+  return Number(meta.updatedAt) || Number(meta.createdAt) || 0
+}
+
+export async function applyMetadataPatch(
+  patch: LanMetadataPatch
+): Promise<LanMetadataResult> {
+  const existingCollections = await listCollections()
+  const collectionByName = new Map(existingCollections.map((item) => [item.name, item]))
+  const validCollectionIds = new Set(existingCollections.map((item) => item.id))
+  const collectionIdMap = new Map<string, string>()
+  let collections = 0
+
+  for (const collection of patch.collections ?? []) {
+    if (!collection || !collection.name) continue
+    const existing = collectionByName.get(collection.name)
+    if (existing) {
+      collectionIdMap.set(collection.id, existing.id)
+      continue
+    }
+
+    let id = collection.id || crypto.randomUUID()
+    if (validCollectionIds.has(id)) id = crypto.randomUUID()
+
+    const created: Collection = {
+      id,
+      name: collection.name,
+      createdAt: Number(collection.createdAt) || Date.now()
+    }
+    await saveCollection(created)
+    validCollectionIds.add(id)
+    collectionByName.set(created.name, created)
+    collectionIdMap.set(collection.id, created.id)
+    collections += 1
+  }
+
+  let updated = 0
+
+  for (const meta of patch.assets ?? []) {
+    if (!meta || !meta.hash) continue
+    const local = await findByHash(meta.hash)
+    if (!local || local.deletedAt !== undefined) continue
+
+    const remoteStamp = metaStamp(meta)
+    if (remoteStamp <= metaStamp(local)) continue
+
+    const collectionIds = Array.from(
+      new Set(
+        (meta.collectionIds ?? [])
+          .map((collectionId) => collectionIdMap.get(collectionId) ?? collectionId)
+          .filter((collectionId) => validCollectionIds.has(collectionId))
+      )
+    )
+
+    await putAsset({
+      ...local,
+      name: meta.name || local.name,
+      favorite: Boolean(meta.favorite),
+      tags: Array.isArray(meta.tags) ? meta.tags : [],
+      note: typeof meta.note === 'string' ? meta.note : '',
+      collectionIds,
+      updatedAt: remoteStamp
+    })
+    updated += 1
+  }
+
+  return { updated, collections }
 }
 
 export async function restoreBackup(data: Uint8Array): Promise<RestoreResult> {
@@ -175,6 +259,7 @@ export async function restoreBackup(data: Uint8Array): Promise<RestoreResult> {
         bytes: original.size,
         hash: meta.hash,
         createdAt: Number(meta.createdAt) || Date.now(),
+        updatedAt: Number(meta.updatedAt) || Number(meta.createdAt) || Date.now(),
         favorite: Boolean(meta.favorite),
         tags: Array.isArray(meta.tags) ? meta.tags : [],
         note: typeof meta.note === 'string' ? meta.note : '',

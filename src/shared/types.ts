@@ -37,3 +37,50 @@ export type LanBackup = {
   data: Uint8Array
   fileName: string
 }
+
+export type LanAssetMeta = {
+  id: string
+  hash: string
+  name: string
+  type: 'static' | 'animated'
+  format: string
+  width: number
+  height: number
+  bytes: number
+  createdAt: number
+  updatedAt?: number
+  favorite?: boolean
+  tags?: string[]
+  note?: string
+  collectionIds?: string[]
+}
+
+export type LanCollectionMeta = {
+  id: string
+  name: string
+  createdAt: number
+}
+
+export type LanManifest = {
+  version: number
+  exportedAt: number
+  assets: LanAssetMeta[]
+  collections?: LanCollectionMeta[]
+}
+
+export type LanMetadataPatch = {
+  assets: LanAssetMeta[]
+  collections: LanCollectionMeta[]
+}
+
+export type LanMetadataResult = {
+  updated: number
+  collections: number
+}
+
+export type LanExportRequest = {
+  requestId: string
+  kind: 'manifest' | 'backup' | 'metadata'
+  hashes?: string[]
+  metadata?: LanMetadataPatch
+}

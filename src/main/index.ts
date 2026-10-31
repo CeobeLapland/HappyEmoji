@@ -16,7 +16,7 @@ import { basename, join } from 'path'
 import { mkdir, readFile, rm, writeFile } from 'fs/promises'
 import { pathToFileURL } from 'url'
 import type { AppSettings, HotkeyResult, PickedImage } from '../shared/types'
-import { getLanInfo, shutdownLanServer, startLanServer, stopLanServer } from './lan'
+import { completeLanExport, getLanInfo, shutdownLanServer, startLanServer, stopLanServer } from './lan'
 import { readMainSettings, updateMainSettings } from './settings'
 
 const debugPort = process.env['HAPPY_DEBUG_PORT']
@@ -469,6 +469,11 @@ app.whenReady().then(() => {
   ipcMain.handle('lan:start', () => startLanServer())
   ipcMain.handle('lan:stop', () => stopLanServer())
   ipcMain.handle('lan:info', () => getLanInfo())
+  ipcMain.handle(
+    'lan:export-result',
+    (_event, requestId: string, data: Uint8Array | null) =>
+      completeLanExport(requestId, data ?? null)
+  )
   void rm(join(app.getPath('temp'), 'HappyEmoji', 'drag'), {
     recursive: true,
     force: true

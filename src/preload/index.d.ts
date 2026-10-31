@@ -1,4 +1,11 @@
-import type { AppSettings, HotkeyResult, LanBackup, LanInfo, PickedImage } from '../shared/types'
+import type {
+  AppSettings,
+  HotkeyResult,
+  LanBackup,
+  LanExportRequest,
+  LanInfo,
+  PickedImage
+} from '../shared/types'
 
 declare global {
   interface Window {
@@ -25,6 +32,8 @@ declare global {
       stopLanServer: () => Promise<void>
       getLanInfo: () => Promise<LanInfo | null>
       onLanBackup: (callback: (backup: LanBackup) => void) => () => void
+      onLanExportRequest: (callback: (request: LanExportRequest) => void) => () => void
+      respondLanExport: (requestId: string, data: Uint8Array | null) => Promise<boolean>
     }
   }
 }

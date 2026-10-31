@@ -1,5 +1,12 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
-import type { AppSettings, HotkeyResult, LanBackup, LanInfo, PickedImage } from '../shared/types'
+import type {
+  AppSettings,
+  HotkeyResult,
+  LanBackup,
+  LanExportRequest,
+  LanInfo,
+  PickedImage
+} from '../shared/types'
 
 const api = {
   pickImages: (): Promise<PickedImage[]> => ipcRenderer.invoke('dialog:pick-images'),
@@ -53,7 +60,14 @@ const api = {
     const listener = (_event: IpcRendererEvent, backup: LanBackup) => callback(backup)
     ipcRenderer.on('lan:backup', listener)
     return () => ipcRenderer.removeListener('lan:backup', listener)
-  }
+  },
+  onLanExportRequest: (callback: (request: LanExportRequest) => void): (() => void) => {
+    const listener = (_event: IpcRendererEvent, request: LanExportRequest) => callback(request)
+    ipcRenderer.on('lan:export-request', listener)
+    return () => ipcRenderer.removeListener('lan:export-request', listener)
+  },
+  respondLanExport: (requestId: string, data: Uint8Array | null): Promise<boolean> =>
+    ipcRenderer.invoke('lan:export-result', requestId, data)
 }
 
 contextBridge.exposeInMainWorld('happy', api)

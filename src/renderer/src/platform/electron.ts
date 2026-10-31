@@ -52,7 +52,18 @@ export const electronPlatform: Platform = {
   stopLanServer: () => bridge.stopLanServer(),
   getLanInfo: () => bridge.getLanInfo(),
   onLanBackup: (callback) => bridge.onLanBackup(callback),
+  onLanExportRequest: (callback) => bridge.onLanExportRequest(callback),
+  respondLanExport: (requestId, data) => bridge.respondLanExport(requestId, data),
   sendLanBackup: async () => {
     throw new Error('电脑端不需要发送整库')
+  },
+  fetchLanManifest: async () => {
+    throw new Error('电脑端不需要拉取清单')
+  },
+  fetchLanBackup: async () => {
+    throw new Error('电脑端不需要接收整库')
+  },
+  pushLanMetadata: async () => {
+    throw new Error('电脑端不需要推送资料')
   }
 }

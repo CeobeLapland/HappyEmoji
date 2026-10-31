@@ -16,6 +16,7 @@ export type Asset = {
   bytes: number
   hash: string
   createdAt: number
+  updatedAt?: number
   favorite: boolean
   tags: string[]
   note: string

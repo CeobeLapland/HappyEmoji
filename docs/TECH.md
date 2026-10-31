@@ -224,17 +224,17 @@ P0 在内存里对元数据做包含匹配，字段为名称、标签、备注�
 | 保存到相册 | 另存为 | 自写 `HappyGalleryPlugin`，`Pictures/HappyEmoji` |
 | 全局热键/剪贴板监听 | 有 | 无，入口隐藏 |
 | 拖出到其他应用 | `webContents.startDrag` | 无，改为系统分享 |
-| 双端互传 | 主进程本地 HTTP 服务 + PIN + `adb reverse` | 设置里填地址/PIN，POST 整库 zip |
+| 双端互传 | 主进程本地 HTTP 服务 + PIN + `adb reverse` | 设置里填地址/PIN，先换清单，只传新增图片与资料更新 |
 
 界面同一套组件，桌面三栏、窄屏切成底部导航与全屏详情。平台差异放在 `src/renderer/src/platform/` 适配层，组件只看 `platform` 与 `capabilities`，不散落到组件里。
 
 ### 双端互传（第一版）
 
-- 电脑端 `src/main/lan.ts` 在用户手动开启后监听 `0.0.0.0`，端口从 38473 起顺延，生成 6 位 PIN；只提供 `GET /api/ping` 与 `POST /api/backup`，后者校验 `X-Happy-Pin`，流式收包上限 512MB，收到后通过 IPC 把字节交给渲染层复用 `restoreBackup`。
-- 手机端在设置里填地址与 PIN；发送时调用 `createBackup` 生成整库 zip，`fetch` POST 到 `/api/backup`，请求头带 PIN 与文件名。Android 为本地 HTTP 开启了 `usesCleartextTraffic` 与 WebView `allowMixedContent`，页面本身只加载本地资源。
+- 电脑端 `src/main/lan.ts` 在用户手动开启后监听 `0.0.0.0`，端口从 38473 起顺延，生成 6 位 PIN；提供 `GET /api/ping`、`GET /api/manifest`、`POST /api/backup`、`POST /api/library` 与 `POST /api/metadata`。数据接口都校验 `X-Happy-Pin`：`POST /api/backup` 流式收包（上限 512MB），收到后通过 IPC 把字节交给渲染层复用 `restoreBackup`；`GET /api/manifest`、`POST /api/library` 与 `POST /api/metadata` 由主进程通过 `lan:export-request` / `lan:export-result` IPC 让渲染层处理，manifest 只读 IndexedDB 元数据，library 按 hash 子集调用 `createBackup`，metadata 调用 `applyMetadataPatch` 合并资料，120 秒内没拿到结果就超时。
+- 手机端发送和接收都先 `GET /api/manifest` 取电脑清单：图片按 hash 求差，发送时只把电脑没有的图片打包 `POST /api/backup`，接收时把手机没有的 hash 列表 `POST /api/library` 拿回子集 zip（60 秒超时）再 `restoreBackup`；资料按 `updatedAt` 与 `createdAt` 比较，手机较新的改名、标签、备注、收藏、合集加入会 `POST /api/metadata` 推给电脑，电脑较新的则由手机在接收时 `applyMetadataPatch` 落地。没有差异就不再传数据，直接提示已是最新。Android 为本地 HTTP 开启了 `usesCleartextTraffic` 与 WebView `allowMixedContent`，页面本身只加载本地资源。
 - USB 模式：电脑启动服务时自动查找 adb（`ADB_PATH`、`ANDROID_HOME`、`ANDROID_SDK_ROOT`、常见 SDK 路径），取第一台已授权设备执行 `adb reverse tcp:<port> tcp:<port>`；手机地址填 `127.0.0.1:<port>`。停止服务时移除映射。
 - 校园网/公司网常开客户端隔离，手机无法直连电脑的局域网 IP；USB 模式不受 AP 隔离和 Windows 防火墙影响，作为首选。普通家庭/办公 Wi-Fi 可直接用局域网地址。
-- 第一版只做手机→电脑、整库 zip、无断点续传、无 TLS；下一步是 manifest + hash 增量同步与反向传输。
+- 现在支持双向增量同步：图片按 hash 只传新增，资料按 `updatedAt` 最近修改优先双向合并；合集按名称映射，加入关系随资产走。删除与回收站状态没有墓碑、不参与同步；仍未做断点续传与 TLS。
 
 ### 平台适配层
 
@@ -293,6 +293,14 @@ $env:HAPPY_DEBUG_PORT='9222'; npm run preview
 
 ## 决策记录
 
+### 2026-10-31
+
+- 增量同步以图片 hash 为判据：两端先交换 manifest（复用备份格式里的资产元数据），只传缺失 hash 的图片，不再整库打包。
+- 资料同步用 `updatedAt`（缺省回退 `createdAt`）做最近修改优先：改名、标签、备注、收藏、合集加入都参与；合集按名称映射到本地 id。时钟依赖两端系统时间大致同步，后续接云端时再换服务端时间戳与冲突副本。
+- 详情页的备注草稿在外部资料更新到达时，如果输入框没有焦点就同步显示新值，避免旧草稿把刚合并的备注又写回去。
+- 反向拉取从 GET 全库改为 `POST /api/library` + hash 列表：避免 URL 过长，也避免把不需要的图片打包；主进程仍通过 IPC 让渲染层打包，手机不监听端口。
+- 互传 UI 保留「发送 / 接收」两个按钮，各自内部做清单比对；不做自动双向轮询，避免两端同时写入的复杂度。
+
 ### 2026-10-30
 
 - Android 先做 M0+M1：壳、窄屏、分享接收、相册导入、存相册、系统分享；编辑器触摸手势与性能上限放 M2。理由是分享接收是唯一能真正从微信收图的通道，先闭环再打磨。
@@ -309,6 +317,7 @@ $env:HAPPY_DEBUG_PORT='9222'; npm run preview
 - 微信/QQ 表情包没有「保存到手机」，且文件在私有/受限目录（微信还是加密 `.dat`），扫文件夹无解；提供可选的「同时收截图」作为兜底。截图只有一帧、带聊天背景，动图会丢动画，默认关闭。
 - 双端互传第一版先传整库 zip，而不是一上来做增量协议：复用现成的备份与合并逻辑，先把两端接通；协议抽象放在 `platform`，后面换 manifest + hash 或云端 API 时不用改 UI。
 - USB `adb reverse` 作为校园网首选：校园 Wi-Fi 常开客户端隔离，手机直连电脑 IP 会失败；USB 映射既能绕过 AP 隔离，也不受 Windows 防火墙影响。
+- 反向互传（电脑→手机）不另开端口，复用同一服务的数据接口：主进程访问不到渲染层的 IndexedDB，所以通过 IPC 让渲染层打包后回传。手机只负责拉取，不需要在手机上再监听端口，校园网 USB 模式同样有效。
 - 互传只在本机局域网/USB 使用，不做账号与 TLS；PIN 只用于防误连，不承担公网安全。
 
 ### 2026-10-29

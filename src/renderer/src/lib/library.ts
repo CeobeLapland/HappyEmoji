@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import type { PickedImage } from '@shared/types'
 import { platform } from '../platform'
-import { backupFileName, createBackup, restoreBackup } from './backup'
+import { applyMetadataPatch, backupFileName, createBackup, restoreBackup } from './backup'
 import { renderBatchImage, type BatchOptions } from './batch'
 import {
   deleteAssetsPermanently,
@@ -24,6 +24,10 @@ import type { Asset, Collection } from './types'
 type ImportOutcome = 'added' | 'duplicate' | 'updated'
 type AssetPatch = Partial<Pick<Asset, 'name' | 'note' | 'tags'>>
 
+function assetStamp(asset: { updatedAt?: number; createdAt: number }): number {
+  return Number(asset.updatedAt) || Number(asset.createdAt) || 0
+}
+
 async function importOne(file: PickedImage): Promise<ImportOutcome> {
   const data = new Uint8Array(file.data)
   const mime = detectImageMime(data) ?? mimeOf(file.name)
@@ -35,7 +39,12 @@ async function importOne(file: PickedImage): Promise<ImportOutcome> {
     const expectedType = mime === 'image/gif' ? 'animated' : 'static'
     const expectedFormat = mime.replace('image/', '')
     if (existing.format.toLowerCase() !== expectedFormat || existing.type !== expectedType) {
-      await putAsset({ ...existing, format: expectedFormat, type: expectedType })
+      await putAsset({
+        ...existing,
+        format: expectedFormat,
+        type: expectedType,
+        updatedAt: Date.now()
+      })
       return 'updated'
     }
     return 'duplicate'
@@ -43,6 +52,7 @@ async function importOne(file: PickedImage): Promise<ImportOutcome> {
 
   const original = new Blob([data], { type: mime })
   const decoded = await makeThumbnail(original)
+  const now = Date.now()
 
   const asset: Asset = {
     id: crypto.randomUUID(),
@@ -53,7 +63,8 @@ async function importOne(file: PickedImage): Promise<ImportOutcome> {
     height: decoded.height,
     bytes: original.size,
     hash,
-    createdAt: Date.now(),
+    createdAt: now,
+    updatedAt: now,
     favorite: false,
     tags: [],
     note: '',
@@ -73,6 +84,7 @@ type LibraryState = {
   message: string | null
   batchProgress: { done: number; total: number } | null
   load: () => Promise<void>
+  refreshLibrary: () => Promise<void>
   importImages: () => Promise<void>
   importFiles: (files: PickedImage[]) => Promise<void>
   saveExport: (blob: Blob, name: string) => Promise<string>
@@ -103,6 +115,7 @@ type LibraryState = {
   exportLibrary: () => Promise<void>
   importLibrary: () => Promise<void>
   sendLibraryToLan: (url: string, pin: string) => Promise<void>
+  receiveLibraryFromLan: (url: string, pin: string) => Promise<void>
   importLanBackup: (data: Uint8Array) => Promise<void>
   clearMessage: () => void
 }
@@ -187,6 +200,10 @@ export const useLibrary = create<LibraryState>((set, get) => {
       }
     },
 
+    refreshLibrary: async () => {
+      await refresh()
+    },
+
     importImages: async () => {
       if (get().importing) return
 
@@ -226,6 +243,7 @@ export const useLibrary = create<LibraryState>((set, get) => {
       }
 
       const decoded = await makeThumbnail(blob)
+      const now = Date.now()
       const asset: Asset = {
         id: crypto.randomUUID(),
         name,
@@ -235,7 +253,8 @@ export const useLibrary = create<LibraryState>((set, get) => {
         height: decoded.height,
         bytes: blob.size,
         hash,
-        createdAt: Date.now(),
+        createdAt: now,
+        updatedAt: now,
         favorite: false,
         tags: [],
         note: '',
@@ -254,7 +273,7 @@ export const useLibrary = create<LibraryState>((set, get) => {
       try {
         const asset = await getAsset(id)
         if (!asset) return
-        await putAsset({ ...asset, favorite: !asset.favorite })
+        await putAsset({ ...asset, favorite: !asset.favorite, updatedAt: Date.now() })
         await refresh()
         set({ message: asset.favorite ? '已取消收藏' : '已收藏' })
       } catch {
@@ -292,7 +311,7 @@ export const useLibrary = create<LibraryState>((set, get) => {
       try {
         const asset = await getAsset(id)
         if (!asset) return
-        await putAsset({ ...asset, ...patch })
+        await putAsset({ ...asset, ...patch, updatedAt: Date.now() })
         await refresh()
       } catch {
         fail()
@@ -345,7 +364,7 @@ export const useLibrary = create<LibraryState>((set, get) => {
         if (!asset) return
         const tags = asset.tags ?? []
         if (tags.includes(value)) return
-        await putAsset({ ...asset, tags: [...tags, value] })
+        await putAsset({ ...asset, tags: [...tags, value], updatedAt: Date.now() })
         await refresh()
       } catch {
         fail()
@@ -356,7 +375,11 @@ export const useLibrary = create<LibraryState>((set, get) => {
       try {
         const asset = await getAsset(id)
         if (!asset) return
-        await putAsset({ ...asset, tags: (asset.tags ?? []).filter((item) => item !== tag) })
+        await putAsset({
+          ...asset,
+          tags: (asset.tags ?? []).filter((item) => item !== tag),
+          updatedAt: Date.now()
+        })
         await refresh()
       } catch {
         fail()
@@ -565,6 +588,7 @@ export const useLibrary = create<LibraryState>((set, get) => {
                 options.mode === 'wechat'
                   ? '微信'
                   : String(Math.max(result.width, result.height))
+              const now = Date.now()
               const next: Asset = {
                 id: crypto.randomUUID(),
                 name: `${asset.name}_${suffix}`.slice(0, 80),
@@ -574,7 +598,8 @@ export const useLibrary = create<LibraryState>((set, get) => {
                 height: decoded.height,
                 bytes: result.blob.size,
                 hash,
-                createdAt: Date.now(),
+                createdAt: now,
+                updatedAt: now,
                 favorite: false,
                 tags: [],
                 note: '',
@@ -678,17 +703,108 @@ export const useLibrary = create<LibraryState>((set, get) => {
     sendLibraryToLan: async (url, pin) => {
       try {
         const target = /^http/i.test(url.trim()) ? url.trim() : `http://${url.trim()}`
-        set({ message: '正在打包整库…' })
-        const data = await createBackup()
-        set({ message: '正在发送到电脑…' })
-        await platform.sendLanBackup(data, backupFileName(), target, pin)
-        set({ message: '已发送到电脑，正在合并' })
+        set({ message: '正在读取电脑清单…' })
+        const manifest = await platform.fetchLanManifest(target, pin)
+        const remoteByHash = new Map(manifest.assets.map((asset) => [asset.hash, asset]))
+        const local = await listAssets()
+        const missing = local.filter((asset) => !remoteByHash.has(asset.hash))
+        const metaUpdates = local.filter((asset) => {
+          const remote = remoteByHash.get(asset.hash)
+          return remote ? assetStamp(asset) > assetStamp(remote) : false
+        })
+
+        if (missing.length === 0 && metaUpdates.length === 0) {
+          set({ message: '电脑已是最新，没有需要同步的内容' })
+          return
+        }
+
+        if (missing.length > 0) {
+          set({ message: `正在打包 ${missing.length} 张新增…` })
+          const data = await createBackup(new Set(missing.map((asset) => asset.hash)))
+          set({ message: `正在发送 ${missing.length} 张新增到电脑…` })
+          await platform.sendLanBackup(data, backupFileName(), target, pin)
+        }
+
+        let updated = 0
+        let collections = 0
+        if (metaUpdates.length > 0) {
+          set({ message: `正在同步 ${metaUpdates.length} 张图片资料…` })
+          const result = await platform.pushLanMetadata(target, pin, {
+            assets: metaUpdates,
+            collections: await listCollections()
+          })
+          updated = result.updated
+          collections = result.collections
+        }
+
+        const parts: string[] = []
+        if (missing.length > 0) parts.push(`新增 ${missing.length} 张`)
+        if (updated > 0) parts.push(`更新 ${updated} 张资料`)
+        if (collections > 0) parts.push(`新建 ${collections} 个合集`)
+        set({
+          message: parts.length > 0 ? `已同步到电脑：${parts.join('，')}` : '电脑已是最新'
+        })
       } catch (error) {
         set({
           message:
             error instanceof Error
               ? `发送失败：${error.message}`
               : '发送失败，请检查地址、PIN 和网络'
+        })
+      }
+    },
+
+    receiveLibraryFromLan: async (url, pin) => {
+      try {
+        const target = /^http/i.test(url.trim()) ? url.trim() : `http://${url.trim()}`
+        set({ message: '正在读取电脑清单…' })
+        const manifest = await platform.fetchLanManifest(target, pin)
+        const local = await listAssets()
+        const localHashes = new Set(local.map((asset) => asset.hash))
+        const missing = manifest.assets
+          .map((asset) => asset.hash)
+          .filter((hash) => !localHashes.has(hash))
+
+        let added = 0
+        let skipped = 0
+        let failed = 0
+        if (missing.length > 0) {
+          set({ message: `正在下载 ${missing.length} 张新增…` })
+          const backup = await platform.fetchLanBackup(target, pin, missing)
+          set({ message: '下载完成，正在合并…' })
+          const result = await restoreBackup(backup.data)
+          added = result.added
+          skipped = result.skipped
+          failed = result.failed
+        }
+
+        set({ message: '正在合并电脑图片资料…' })
+        const meta = await applyMetadataPatch({
+          assets: manifest.assets,
+          collections: manifest.collections ?? []
+        })
+        await refresh()
+
+        if (missing.length === 0 && meta.updated === 0 && meta.collections === 0) {
+          set({ message: '手机已是最新，没有需要同步的内容' })
+          return
+        }
+
+        const parts: string[] = []
+        if (added > 0) parts.push(`新增 ${added} 张`)
+        if (skipped > 0) parts.push(`跳过 ${skipped} 张重复`)
+        if (failed > 0) parts.push(`失败 ${failed} 张`)
+        if (meta.updated > 0) parts.push(`更新 ${meta.updated} 张资料`)
+        if (meta.collections > 0) parts.push(`新建 ${meta.collections} 个合集`)
+        set({
+          message: parts.length > 0 ? `已从电脑同步：${parts.join('，')}` : '手机已是最新'
+        })
+      } catch (error) {
+        set({
+          message:
+            error instanceof Error
+              ? `接收失败：${error.message}`
+              : '接收失败，请检查地址、PIN 和网络'
         })
       }
     },

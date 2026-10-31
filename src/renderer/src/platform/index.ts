@@ -51,7 +51,18 @@ const webPlatform: Platform = {
   stopLanServer: async () => {},
   getLanInfo: async () => null,
   onLanBackup: () => () => {},
+  onLanExportRequest: () => () => {},
+  respondLanExport: async () => undefined,
   sendLanBackup: async () => {
+    throw new Error('当前环境不支持互传')
+  },
+  fetchLanManifest: async () => {
+    throw new Error('当前环境不支持互传')
+  },
+  fetchLanBackup: async () => {
+    throw new Error('当前环境不支持互传')
+  },
+  pushLanMetadata: async () => {
     throw new Error('当前环境不支持互传')
   }
 }

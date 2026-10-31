@@ -2,7 +2,7 @@ import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor
 import { FilePicker, type PickedFile } from '@capawesome/capacitor-file-picker'
 import { Filesystem, Directory } from '@capacitor/filesystem'
 import { Share } from '@capacitor/share'
-import type { PickedImage } from '@shared/types'
+import type { LanManifest, LanMetadataPatch, LanMetadataResult, PickedImage } from '@shared/types'
 import type { GalleryEntry, Platform } from './types'
 
 type SharedPayload = {
@@ -255,6 +255,8 @@ export const capacitorPlatform: Platform = {
   stopLanServer: async () => {},
   getLanInfo: async () => null,
   onLanBackup: () => () => {},
+  onLanExportRequest: () => () => {},
+  respondLanExport: async () => undefined,
 
   async sendLanBackup(data, fileName, url, pin) {
     const target = url.replace(/\/+$/, '')
@@ -283,5 +285,116 @@ export const capacitorPlatform: Platform = {
     if (!response.ok || !payload?.ok) {
       throw new Error(payload?.error ?? `电脑返回 ${response.status}`)
     }
+  },
+
+  async fetchLanManifest(url, pin) {
+    const target = url.replace(/\/+$/, '')
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 30000)
+    let response: Response
+    try {
+      response = await fetch(`${target}/api/manifest`, {
+        headers: { 'X-Happy-Pin': pin },
+        cache: 'no-store',
+        signal: controller.signal
+      })
+    } catch {
+      throw new Error('连不上电脑，检查地址和端口；校园网请用 USB 模式填 127.0.0.1')
+    } finally {
+      clearTimeout(timer)
+    }
+
+    if (!response.ok) {
+      let payload: { error?: string } | null = null
+      try {
+        payload = await response.json()
+      } catch {
+        payload = null
+      }
+      throw new Error(payload?.error ?? `电脑返回 ${response.status}`)
+    }
+
+    let manifest: LanManifest
+    try {
+      manifest = (await response.json()) as LanManifest
+    } catch {
+      throw new Error('电脑返回的清单无法解析')
+    }
+    if (!manifest || manifest.version !== 1 || !Array.isArray(manifest.assets)) {
+      throw new Error('电脑返回的清单版本不支持')
+    }
+    return manifest
+  },
+
+  async fetchLanBackup(url, pin, hashes) {
+    const target = url.replace(/\/+$/, '')
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 60000)
+    let response: Response
+    try {
+      response = await fetch(`${target}/api/library`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Happy-Pin': pin
+        },
+        body: JSON.stringify({ hashes }),
+        cache: 'no-store',
+        signal: controller.signal
+      })
+    } catch {
+      throw new Error('连不上电脑，检查地址和端口；校园网请用 USB 模式填 127.0.0.1')
+    } finally {
+      clearTimeout(timer)
+    }
+
+    if (!response.ok) {
+      let payload: { error?: string } | null = null
+      try {
+        payload = await response.json()
+      } catch {
+        payload = null
+      }
+      throw new Error(payload?.error ?? `电脑返回 ${response.status}`)
+    }
+
+    const data = new Uint8Array(await response.arrayBuffer())
+    if (data.byteLength === 0) throw new Error('电脑返回了空备份')
+    return { data, fileName: '电脑新增.zip' }
+  },
+
+  async pushLanMetadata(url, pin, patch) {
+    const target = url.replace(/\/+$/, '')
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 30000)
+    let response: Response
+    try {
+      response = await fetch(`${target}/api/metadata`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Happy-Pin': pin
+        },
+        body: JSON.stringify(patch),
+        cache: 'no-store',
+        signal: controller.signal
+      })
+    } catch {
+      throw new Error('连不上电脑，检查地址和端口；校园网请用 USB 模式填 127.0.0.1')
+    } finally {
+      clearTimeout(timer)
+    }
+
+    let payload: (LanMetadataResult & { ok?: boolean; error?: string }) | null = null
+    try {
+      payload = await response.json()
+    } catch {
+      payload = null
+    }
+
+    if (!response.ok || !payload) {
+      throw new Error(payload?.error ?? `电脑返回 ${response.status}`)
+    }
+    return { updated: Number(payload.updated) || 0, collections: Number(payload.collections) || 0 }
   }
 }

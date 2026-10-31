@@ -1,4 +1,14 @@
-import type { AppSettings, HotkeyResult, LanBackup, LanInfo, PickedImage } from '@shared/types'
+import type {
+  AppSettings,
+  HotkeyResult,
+  LanBackup,
+  LanExportRequest,
+  LanInfo,
+  LanManifest,
+  LanMetadataPatch,
+  LanMetadataResult,
+  PickedImage
+} from '@shared/types'
 
 export type Runtime = 'desktop' | 'android' | 'web'
 
@@ -76,5 +86,14 @@ export interface Platform {
   stopLanServer: () => Promise<void>
   getLanInfo: () => Promise<LanInfo | null>
   onLanBackup: (callback: (backup: LanBackup) => void) => () => void
+  onLanExportRequest: (callback: (request: LanExportRequest) => void) => () => void
+  respondLanExport: (requestId: string, data: Uint8Array | null) => Promise<unknown>
   sendLanBackup: (data: Uint8Array, fileName: string, url: string, pin: string) => Promise<void>
+  fetchLanManifest: (url: string, pin: string) => Promise<LanManifest>
+  fetchLanBackup: (url: string, pin: string, hashes: string[]) => Promise<LanBackup>
+  pushLanMetadata: (
+    url: string,
+    pin: string,
+    patch: LanMetadataPatch
+  ) => Promise<LanMetadataResult>
 }

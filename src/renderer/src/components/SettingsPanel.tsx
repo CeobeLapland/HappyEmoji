@@ -79,6 +79,7 @@ export default function SettingsPanel({
   const exportLibrary = useLibrary((state) => state.exportLibrary)
   const importLibrary = useLibrary((state) => state.importLibrary)
   const sendLibraryToLan = useLibrary((state) => state.sendLibraryToLan)
+  const receiveLibraryFromLan = useLibrary((state) => state.receiveLibraryFromLan)
   const purgeExpiredTrash = useLibrary((state) => state.purgeExpiredTrash)
   const notify = useLibrary((state) => state.notify)
 
@@ -102,6 +103,7 @@ export default function SettingsPanel({
   const [lanAddress, setLanAddress] = useState(readLanAddress)
   const [lanPin, setLanPin] = useState(readLanPin)
   const [lanSending, setLanSending] = useState(false)
+  const [lanReceiving, setLanReceiving] = useState(false)
 
   const libraryBytes = assets.reduce((total, asset) => total + asset.bytes, 0)
   const trashBytes = trash.reduce((total, asset) => total + asset.bytes, 0)
@@ -318,6 +320,29 @@ export default function SettingsPanel({
     }
   }
 
+  async function receiveFromComputer(): Promise<void> {
+    if (lanReceiving) return
+    const address = lanAddress.trim()
+    const value = lanPin.trim()
+    if (!address) {
+      notify('先填电脑地址')
+      return
+    }
+    if (!/^\d{6}$/.test(value)) {
+      notify('PIN 是电脑上显示的 6 位数字')
+      return
+    }
+
+    setLanReceiving(true)
+    saveLanAddress(address)
+    saveLanPin(value)
+    try {
+      await receiveLibraryFromLan(address, value)
+    } finally {
+      setLanReceiving(false)
+    }
+  }
+
   async function handleExport() {
     if (busy) return
     setBusy('export')
@@ -447,7 +472,7 @@ export default function SettingsPanel({
 
         {platform.capabilities.lanSend && (
           <section className="settings-section">
-            <h5>发送到电脑</h5>
+            <h5>与电脑互传</h5>
             <div className="settings-row">
               <div>
                 <strong>电脑地址</strong>
@@ -478,20 +503,34 @@ export default function SettingsPanel({
             </div>
             <div className="settings-row">
               <div>
-                <strong>发送整库</strong>
-                <p>把本机图库打包成 zip 发到电脑合并；不含回收站，重复图片会跳过。</p>
+                <strong>发送同步</strong>
+                <p>先取电脑清单，只发电脑没有的图片，并同步改名、标签、备注、收藏与合集。</p>
               </div>
               <button
                 className="settings-btn"
                 type="button"
-                disabled={lanSending}
+                disabled={lanSending || lanReceiving}
                 onClick={() => void sendToComputer()}
               >
                 {lanSending ? '发送中…' : '发送'}
               </button>
             </div>
+            <div className="settings-row">
+              <div>
+                <strong>接收同步</strong>
+                <p>先取电脑清单，只下载手机没有的图片，并同步电脑上的改名、标签、备注等资料。</p>
+              </div>
+              <button
+                className="settings-btn"
+                type="button"
+                disabled={lanSending || lanReceiving}
+                onClick={() => void receiveFromComputer()}
+              >
+                {lanReceiving ? '接收中…' : '接收'}
+              </button>
+            </div>
             <p className="settings-note">
-              校园网常开客户端隔离，手机连不上电脑时用 USB 模式：数据线连电脑、打开 USB 调试，地址填 127.0.0.1，端口抄电脑上的。
+              发送和接收都填同一个电脑地址与 PIN，并会先取清单做增量：只传新增图片与资料更新；两边都改过时按最近修改时间保留。校园网常开客户端隔离，手机连不上电脑时用 USB 模式：数据线连电脑、打开 USB 调试，地址填 127.0.0.1，端口抄电脑上的。
             </p>
           </section>
         )}
@@ -673,9 +712,9 @@ export default function SettingsPanel({
             <h5>手机互传</h5>
             <div className="settings-row">
               <div>
-                <strong>接收手机整库</strong>
+                <strong>双向增量互传</strong>
                 <p>
-                  开启后手机端在「设置 → 发送到电脑」填地址和 PIN，把整库 zip 推到这里自动合并。
+                  开启后手机端在「设置 → 与电脑互传」填地址和 PIN：两端先交换清单，只传新增图片与资料更新，可以推过来也可以拉走。
                 </p>
               </div>
               <button
@@ -737,7 +776,7 @@ export default function SettingsPanel({
             )}
 
             <p className="settings-note">
-              手机端在「发送到电脑」里填地址和 PIN。校园网/公司网经常禁止设备互访，优先用 USB 模式；不开启服务时不会监听端口。
+              手机端在「与电脑互传」里填地址和 PIN，发送与接收都用这一组，并按清单只传新增图片与资料。校园网/公司网经常禁止设备互访，优先用 USB 模式；不开启服务时不会监听端口。
             </p>
           </section>
         )}
