@@ -504,7 +504,7 @@ export default function SettingsPanel({
             <div className="settings-row">
               <div>
                 <strong>发送同步</strong>
-                <p>先取电脑清单，只发电脑没有的图片，并同步改名、标签、备注、收藏与合集。</p>
+                <p>先取电脑清单，只发电脑没有的图片，并同步改名、标签、备注、收藏、合集、删除与恢复。</p>
               </div>
               <button
                 className="settings-btn"
@@ -518,7 +518,7 @@ export default function SettingsPanel({
             <div className="settings-row">
               <div>
                 <strong>接收同步</strong>
-                <p>先取电脑清单，只下载手机没有的图片，并同步电脑上的改名、标签、备注等资料。</p>
+                <p>先取电脑清单，只下载手机没有的图片，并同步资料、删除与恢复。</p>
               </div>
               <button
                 className="settings-btn"
@@ -530,7 +530,7 @@ export default function SettingsPanel({
               </button>
             </div>
             <p className="settings-note">
-              发送和接收都填同一个电脑地址与 PIN，并会先取清单做增量：只传新增图片与资料更新；两边都改过时按最近修改时间保留。校园网常开客户端隔离，手机连不上电脑时用 USB 模式：数据线连电脑、打开 USB 调试，地址填 127.0.0.1，端口抄电脑上的。
+              发送和接收都填同一个电脑地址与 PIN，并会先取清单做增量：只传新增图片与资料更新；删除会作为墓碑同步，恢复也会传回另一端。两边都改过时按最近修改时间保留。校园网常开客户端隔离，手机连不上电脑时用 USB 模式：数据线连电脑、打开 USB 调试，地址填 127.0.0.1，端口抄电脑上的。
             </p>
           </section>
         )}
@@ -714,7 +714,7 @@ export default function SettingsPanel({
               <div>
                 <strong>双向增量互传</strong>
                 <p>
-                  开启后手机端在「设置 → 与电脑互传」填地址和 PIN：两端先交换清单，只传新增图片与资料更新，可以推过来也可以拉走。
+                  开启后手机端在「设置 → 与电脑互传」填地址和 PIN：两端先交换清单，只传新增图片与资料更新，删除和恢复也会同步，可以推过来也可以拉走。
                 </p>
               </div>
               <button
@@ -776,7 +776,7 @@ export default function SettingsPanel({
             )}
 
             <p className="settings-note">
-              手机端在「与电脑互传」里填地址和 PIN，发送与接收都用这一组，并按清单只传新增图片与资料。校园网/公司网经常禁止设备互访，优先用 USB 模式；不开启服务时不会监听端口。
+              手机端在「与电脑互传」里填地址和 PIN，发送与接收都用这一组，并按清单只传新增图片与资料，删除/恢复走墓碑。校园网/公司网经常禁止设备互访，优先用 USB 模式；不开启服务时不会监听端口。
             </p>
           </section>
         )}
@@ -904,7 +904,7 @@ export default function SettingsPanel({
             <p>
               HappyEmoji v0.0.1 · {platform.label}
               <br />
-              本地优先，图片和文字不会上传。
+              本地优先；在「我的」登录云端账号并同步后，图片与资料会上传到自己的服务器。
               {platform.capabilities.clipboardWatch && (
                 <>
                   <br />

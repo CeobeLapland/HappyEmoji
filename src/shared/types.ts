@@ -61,21 +61,30 @@ export type LanCollectionMeta = {
   createdAt: number
 }
 
+export type LanTombstone = {
+  hash: string
+  deletedAt: number
+}
+
 export type LanManifest = {
   version: number
   exportedAt: number
   assets: LanAssetMeta[]
   collections?: LanCollectionMeta[]
+  tombstones?: LanTombstone[]
 }
 
 export type LanMetadataPatch = {
   assets: LanAssetMeta[]
   collections: LanCollectionMeta[]
+  tombstones?: LanTombstone[]
 }
 
 export type LanMetadataResult = {
   updated: number
   collections: number
+  deleted: number
+  restored: number
 }
 
 export type LanExportRequest = {

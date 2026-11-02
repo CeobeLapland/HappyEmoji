@@ -1,0 +1,367 @@
+import type {
+  LanAssetMeta,
+  LanCollectionMeta,
+  LanMetadataPatch,
+  LanTombstone
+} from '@shared/types'
+
+export type CloudUser = {
+  id: string
+  username: string
+  displayName: string
+  role: string
+}
+
+export type CloudSession = {
+  server: string
+  token: string
+  user: CloudUser
+}
+
+export type CloudManifest = {
+  version: number
+  exportedAt: number
+  revision: number
+  assets: LanAssetMeta[]
+  collections: LanCollectionMeta[]
+  tombstones: LanTombstone[]
+}
+
+export type CloudMetadataResult = {
+  updated: number
+  added: number
+  restored: number
+  deleted: number
+  collections: number
+  missingHashes: string[]
+  revision: number
+}
+
+export class CloudError extends Error {
+  status: number
+
+  constructor(message: string, status = 0) {
+    super(message)
+    this.name = 'CloudError'
+    this.status = status
+  }
+}
+
+const SERVER_KEY = 'happyemoji:cloud-server'
+const SESSION_KEY = 'happyemoji:cloud-session'
+const DEVICE_KEY = 'happyemoji:cloud-device-id'
+const COLLECTION_DELETIONS_KEY = 'happyemoji:cloud-collection-deletions'
+
+const DEFAULT_SERVER = 'http://127.0.0.1:8787'
+
+type CollectionDeletion = {
+  name: string
+  deletedAt: number
+}
+
+export function normalizeServer(value: string): string {
+  const trimmed = value.trim()
+  if (!trimmed) throw new CloudError('先填服务器地址')
+  const withProtocol = /^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`
+  return withProtocol.replace(/\/+$/, '')
+}
+
+export function readCloudServer(): string {
+  return window.localStorage.getItem(SERVER_KEY) || DEFAULT_SERVER
+}
+
+export function saveCloudServer(value: string): void {
+  window.localStorage.setItem(SERVER_KEY, normalizeServer(value))
+}
+
+export function readCloudSession(): CloudSession | null {
+  try {
+    const raw = window.localStorage.getItem(SESSION_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<CloudSession>
+    if (!parsed.server || !parsed.token || !parsed.user?.username) return null
+    return {
+      server: parsed.server,
+      token: parsed.token,
+      user: {
+        id: String(parsed.user.id ?? ''),
+        username: String(parsed.user.username),
+        displayName: String(parsed.user.displayName ?? parsed.user.username),
+        role: String(parsed.user.role ?? 'user')
+      }
+    }
+  } catch {
+    return null
+  }
+}
+
+export function saveCloudSession(session: CloudSession): void {
+  window.localStorage.setItem(SESSION_KEY, JSON.stringify(session))
+}
+
+export function clearCloudSession(): void {
+  window.localStorage.removeItem(SESSION_KEY)
+}
+
+function lastSyncKey(session: CloudSession): string {
+  return `happyemoji:cloud-last-sync:${encodeURIComponent(session.server)}:${encodeURIComponent(
+    session.user.username
+  )}`
+}
+
+export function readLastCloudSync(session: CloudSession): number {
+  const value = Number(window.localStorage.getItem(lastSyncKey(session)))
+  return Number.isFinite(value) && value > 0 ? value : 0
+}
+
+export function saveLastCloudSync(session: CloudSession): void {
+  window.localStorage.setItem(lastSyncKey(session), String(Date.now()))
+}
+
+export function readCollectionDeletions(): CollectionDeletion[] {
+  try {
+    const raw = window.localStorage.getItem(COLLECTION_DELETIONS_KEY)
+    if (!raw) return []
+    const parsed: unknown = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return []
+    return parsed
+      .filter(
+        (item): item is CollectionDeletion =>
+          Boolean(item) &&
+          typeof item === 'object' &&
+          typeof (item as CollectionDeletion).name === 'string' &&
+          Number((item as CollectionDeletion).deletedAt) > 0
+      )
+      .map((item) => ({ name: item.name, deletedAt: Number(item.deletedAt) }))
+  } catch {
+    return []
+  }
+}
+
+export function rememberCollectionDeletion(name: string): void {
+  const value = name.trim()
+  if (!value) return
+  const list = readCollectionDeletions().filter((item) => item.name !== value)
+  list.push({ name: value, deletedAt: Date.now() })
+  window.localStorage.setItem(COLLECTION_DELETIONS_KEY, JSON.stringify(list.slice(-500)))
+}
+
+export function forgetCollectionDeletion(name: string): void {
+  const value = name.trim()
+  if (!value) return
+  const list = readCollectionDeletions().filter((item) => item.name !== value)
+  window.localStorage.setItem(COLLECTION_DELETIONS_KEY, JSON.stringify(list))
+}
+
+export function cloudDeviceId(): string {
+  let id = window.localStorage.getItem(DEVICE_KEY)
+  if (!id) {
+    id = crypto.randomUUID()
+    window.localStorage.setItem(DEVICE_KEY, id)
+  }
+  return id
+}
+
+type RequestOptions = {
+  method?: 'GET' | 'POST' | 'PUT'
+  token?: string
+  body?: BodyInit
+  contentType?: string
+}
+
+async function requestJson<T>(
+  server: string,
+  path: string,
+  options: RequestOptions = {}
+): Promise<T> {
+  const headers: Record<string, string> = {}
+  if (options.token) headers.Authorization = `Bearer ${options.token}`
+  if (options.contentType) headers['Content-Type'] = options.contentType
+
+  let response: Response
+  try {
+    response = await fetch(`${server}${path}`, {
+      method: options.method ?? 'GET',
+      headers,
+      body: options.body
+    })
+  } catch {
+    throw new CloudError('连不上服务器，请确认后端已启动、地址和网络正确')
+  }
+
+  const text = await response.text()
+  let data: unknown = null
+  try {
+    data = text ? JSON.parse(text) : null
+  } catch {
+    data = null
+  }
+
+  const payload = data as { ok?: boolean; error?: string } | null
+  if (!response.ok || !payload || payload.ok === false) {
+    throw new CloudError(
+      payload?.error ?? `请求失败（HTTP ${response.status}）`,
+      response.status
+    )
+  }
+  return data as T
+}
+
+type AuthPayload = {
+  ok: true
+  token: string
+  user: CloudUser
+}
+
+function authSession(server: string, payload: AuthPayload): CloudSession {
+  return {
+    server: normalizeServer(server),
+    token: payload.token,
+    user: payload.user
+  }
+}
+
+export async function registerAccount(
+  server: string,
+  username: string,
+  password: string
+): Promise<CloudSession> {
+  const payload = await requestJson<AuthPayload>(
+    normalizeServer(server),
+    '/api/auth/register',
+    {
+      method: 'POST',
+      contentType: 'application/json',
+      body: JSON.stringify({ username: username.trim(), password })
+    }
+  )
+  return authSession(server, payload)
+}
+
+export async function loginAccount(
+  server: string,
+  username: string,
+  password: string
+): Promise<CloudSession> {
+  const payload = await requestJson<AuthPayload>(
+    normalizeServer(server),
+    '/api/auth/login',
+    {
+      method: 'POST',
+      contentType: 'application/json',
+      body: JSON.stringify({ username: username.trim(), password })
+    }
+  )
+  return authSession(server, payload)
+}
+
+type ManifestPayload = {
+  ok: true
+  version: number
+  exportedAt: number
+  revision: number
+  assets: LanAssetMeta[]
+  collections: LanCollectionMeta[]
+  tombstones: LanTombstone[]
+}
+
+export async function fetchCloudManifest(
+  server: string,
+  token: string,
+  since = 0
+): Promise<CloudManifest> {
+  const payload = await requestJson<ManifestPayload>(
+    server,
+    `/api/sync/manifest?since=${Math.max(0, Math.floor(since))}`,
+    { token }
+  )
+  return {
+    version: Number(payload.version) || 1,
+    exportedAt: Number(payload.exportedAt) || Date.now(),
+    revision: Number(payload.revision) || 0,
+    assets: Array.isArray(payload.assets) ? payload.assets : [],
+    collections: Array.isArray(payload.collections) ? payload.collections : [],
+    tombstones: Array.isArray(payload.tombstones) ? payload.tombstones : []
+  }
+}
+
+export async function uploadCloudBlob(
+  server: string,
+  token: string,
+  hash: string,
+  data: Uint8Array
+): Promise<void> {
+  const bytes = new Uint8Array(data.byteLength)
+  bytes.set(data)
+  await requestJson<{ ok: true }>(server, `/api/sync/blobs/${hash}`, {
+    method: 'PUT',
+    token,
+    contentType: 'application/octet-stream',
+    body: new Blob([bytes], { type: 'application/octet-stream' })
+  })
+}
+
+export async function downloadCloudBlob(
+  server: string,
+  token: string,
+  hash: string
+): Promise<Uint8Array<ArrayBuffer>> {
+  let response: Response
+  try {
+    response = await fetch(`${server}/api/sync/blobs/${hash}`, {
+      headers: { Authorization: `Bearer ${token}` }
+    })
+  } catch {
+    throw new CloudError('下载图片失败，请检查网络')
+  }
+
+  if (!response.ok) {
+    let message = `下载图片失败（HTTP ${response.status}）`
+    try {
+      const payload = (await response.json()) as { error?: string }
+      if (payload?.error) message = payload.error
+    } catch {
+      // 保持默认错误
+    }
+    throw new CloudError(message, response.status)
+  }
+
+  return new Uint8Array(await response.arrayBuffer())
+}
+
+type MetadataPayload = CloudMetadataResult & { ok: true }
+
+export async function postCloudMetadata(
+  server: string,
+  token: string,
+  patch: LanMetadataPatch
+): Promise<CloudMetadataResult> {
+  const payload = await requestJson<MetadataPayload>(server, '/api/sync/metadata', {
+    method: 'POST',
+    token,
+    contentType: 'application/json',
+    body: JSON.stringify(patch)
+  })
+  return {
+    updated: Number(payload.updated) || 0,
+    added: Number(payload.added) || 0,
+    restored: Number(payload.restored) || 0,
+    deleted: Number(payload.deleted) || 0,
+    collections: Number(payload.collections) || 0,
+    missingHashes: Array.isArray(payload.missingHashes) ? payload.missingHashes : [],
+    revision: Number(payload.revision) || 0
+  }
+}
+
+export async function registerCloudDevice(
+  session: CloudSession,
+  name: string,
+  platform: 'desktop' | 'android' | 'web'
+): Promise<void> {
+  await requestJson<{ ok: true }>(session.server, '/api/devices', {
+    method: 'POST',
+    token: session.token,
+    contentType: 'application/json',
+    body: JSON.stringify({ id: cloudDeviceId(), name, platform })
+  })
+}

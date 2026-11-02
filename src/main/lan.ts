@@ -310,11 +310,14 @@ async function handleMetadataRequest(req: IncomingMessage, res: ServerResponse):
             : [],
           collections: Array.isArray((body as { collections?: unknown }).collections)
             ? (body as { collections: unknown[] }).collections.slice(0, 5000)
+            : [],
+          tombstones: Array.isArray((body as { tombstones?: unknown }).tombstones)
+            ? (body as { tombstones: unknown[] }).tombstones.slice(0, MAX_HASHES)
             : []
         }
       : null
 
-  if (!patch || patch.assets.length === 0) {
+  if (!patch || (patch.assets.length === 0 && patch.tombstones.length === 0)) {
     sendJson(res, 400, { ok: false, error: '没有需要更新的资料' })
     return
   }

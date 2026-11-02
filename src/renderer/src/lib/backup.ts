@@ -1,12 +1,16 @@
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
-import type { LanMetadataPatch, LanMetadataResult } from '@shared/types'
+import type { LanMetadataPatch, LanMetadataResult, LanTombstone } from '@shared/types'
 import {
+  deleteTombstone,
   findByHash,
   getOriginal,
   getThumb,
   listAssets,
   listCollections,
+  listDeletedAssets,
+  listTombstones,
   putAsset,
+  recordTombstone,
   saveAsset,
   saveCollection
 } from './db'
@@ -18,10 +22,12 @@ type BackupManifest = {
   exportedAt: number
   assets: Asset[]
   collections: Collection[]
+  tombstones?: LanTombstone[]
 }
 
 export type RestoreResult = {
   added: number
+  restored: number
   skipped: number
   failed: number
   collections: number
@@ -82,12 +88,17 @@ export async function createBackup(onlyHashes?: Set<string>): Promise<Uint8Array
 }
 
 export async function createManifest(): Promise<Uint8Array> {
-  const [assets, collections] = await Promise.all([listAssets(), listCollections()])
+  const [assets, collections, tombstones] = await Promise.all([
+    listAssets(),
+    listCollections(),
+    listTombstones()
+  ])
   const manifest: BackupManifest = {
     version: 1,
     exportedAt: Date.now(),
     assets,
-    collections
+    collections,
+    tombstones
   }
   return strToU8(JSON.stringify(manifest))
 }
@@ -129,15 +140,40 @@ export async function applyMetadataPatch(
   }
 
   let updated = 0
+  let deleted = 0
+  let restored = 0
+
+  for (const tombstone of patch.tombstones ?? []) {
+    if (!tombstone || !tombstone.hash) continue
+    const local = await findByHash(tombstone.hash)
+    const deletedAt = Number(tombstone.deletedAt) || Date.now()
+
+    if (!local) {
+      await recordTombstone(tombstone.hash, deletedAt)
+      continue
+    }
+
+    if (local.deletedAt !== undefined) {
+      if (local.deletedAt < deletedAt) {
+        await putAsset({ ...local, deletedAt })
+        await recordTombstone(tombstone.hash, deletedAt)
+      }
+      continue
+    }
+
+    if (deletedAt > metaStamp(local)) {
+      await putAsset({ ...local, deletedAt, updatedAt: metaStamp(local) })
+      await recordTombstone(tombstone.hash, deletedAt)
+      deleted += 1
+    }
+  }
 
   for (const meta of patch.assets ?? []) {
     if (!meta || !meta.hash) continue
     const local = await findByHash(meta.hash)
-    if (!local || local.deletedAt !== undefined) continue
+    if (!local) continue
 
     const remoteStamp = metaStamp(meta)
-    if (remoteStamp <= metaStamp(local)) continue
-
     const collectionIds = Array.from(
       new Set(
         (meta.collectionIds ?? [])
@@ -145,6 +181,27 @@ export async function applyMetadataPatch(
           .filter((collectionId) => validCollectionIds.has(collectionId))
       )
     )
+
+    if (local.deletedAt !== undefined) {
+      if (remoteStamp <= local.deletedAt) continue
+
+      const next: Asset = {
+        ...local,
+        name: meta.name || local.name,
+        favorite: Boolean(meta.favorite),
+        tags: Array.isArray(meta.tags) ? meta.tags : [],
+        note: typeof meta.note === 'string' ? meta.note : '',
+        collectionIds,
+        updatedAt: remoteStamp
+      }
+      delete next.deletedAt
+      await putAsset(next)
+      await deleteTombstone(meta.hash)
+      restored += 1
+      continue
+    }
+
+    if (remoteStamp <= metaStamp(local)) continue
 
     await putAsset({
       ...local,
@@ -155,10 +212,11 @@ export async function applyMetadataPatch(
       collectionIds,
       updatedAt: remoteStamp
     })
+    await deleteTombstone(meta.hash)
     updated += 1
   }
 
-  return { updated, collections }
+  return { updated, collections, deleted, restored }
 }
 
 export async function restoreBackup(data: Uint8Array): Promise<RestoreResult> {
@@ -199,11 +257,14 @@ export async function restoreBackup(data: Uint8Array): Promise<RestoreResult> {
     addedCollections += 1
   }
 
-  const existingAssets = await listAssets()
-  const existingHashes = new Set(existingAssets.map((asset) => asset.hash))
-  const usedAssetIds = new Set(existingAssets.map((asset) => asset.id))
+  const [activeAssets, deletedAssets] = await Promise.all([listAssets(), listDeletedAssets()])
+  const existingByHash = new Map(
+    [...activeAssets, ...deletedAssets].map((asset) => [asset.hash, asset])
+  )
+  const usedAssetIds = new Set([...activeAssets, ...deletedAssets].map((asset) => asset.id))
 
   let added = 0
+  let restored = 0
   let skipped = 0
   let failed = 0
 
@@ -212,8 +273,43 @@ export async function restoreBackup(data: Uint8Array): Promise<RestoreResult> {
       failed += 1
       continue
     }
-    if (existingHashes.has(meta.hash)) {
-      skipped += 1
+
+    const existing = existingByHash.get(meta.hash)
+    if (existing) {
+      if (existing.deletedAt === undefined) {
+        skipped += 1
+        continue
+      }
+      if (metaStamp(meta) <= existing.deletedAt) {
+        skipped += 1
+        continue
+      }
+
+      try {
+        const collectionIds = Array.from(
+          new Set(
+            (meta.collectionIds ?? [])
+              .map((collectionId) => collectionIdMap.get(collectionId) ?? collectionId)
+              .filter((collectionId) => validCollectionIds.has(collectionId))
+          )
+        )
+        const next: Asset = {
+          ...existing,
+          name: meta.name || existing.name,
+          favorite: Boolean(meta.favorite),
+          tags: Array.isArray(meta.tags) ? meta.tags : [],
+          note: typeof meta.note === 'string' ? meta.note : '',
+          collectionIds,
+          updatedAt: metaStamp(meta)
+        }
+        delete next.deletedAt
+        await putAsset(next)
+        await deleteTombstone(meta.hash)
+        existingByHash.set(meta.hash, next)
+        restored += 1
+      } catch {
+        failed += 1
+      }
       continue
     }
 
@@ -268,7 +364,8 @@ export async function restoreBackup(data: Uint8Array): Promise<RestoreResult> {
       delete asset.deletedAt
 
       await saveAsset(asset, original, thumbBlob)
-      existingHashes.add(asset.hash)
+      await deleteTombstone(asset.hash)
+      existingByHash.set(asset.hash, asset)
       usedAssetIds.add(id)
       added += 1
     } catch {
@@ -276,5 +373,5 @@ export async function restoreBackup(data: Uint8Array): Promise<RestoreResult> {
     }
   }
 
-  return { added, skipped, failed, collections: addedCollections }
+  return { added, restored, skipped, failed, collections: addedCollections }
 }

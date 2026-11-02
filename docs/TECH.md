@@ -63,7 +63,7 @@ tags(string[]), collectionIds(string[]), note, createdAt, favorite, deletedAt?
 
 后续会加：`durationMs`、`frames`（动图）、`ocrText`、`source`、`lastUsedAt`、`useCount`、`derivedFrom`。
 
-索引：`createdAt`、`hash`（唯一）、`deletedAt`。DB 版本为 3：v1 建资产与 Blob，v2 新增 `collections`，v3 新增 `drafts`；v1 老数据升级后 `collectionIds` 缺省为空。
+索引：`createdAt`、`hash`（唯一）、`deletedAt`。DB 版本为 4：v1 建资产与 Blob，v2 新增 `collections`，v3 新增 `drafts`，v4 新增 `tombstones`（`hash` 主键 + `deletedAt`）。墓碑在删除时写入，永久删除后仍保留，用于阻止另一端把已删图片重新同步回来；恢复或重新导入时删除对应墓碑。读取墓碑时会与回收站资产的 `deletedAt` 合并，旧数据无需迁移也能参与同步。
 
 ### 去重
 
@@ -99,6 +99,7 @@ tags(string[]), collectionIds(string[]), note, createdAt, favorite, deletedAt?
 - 图层公共字段包括归一化位置、旋转、显示、锁定。文字、贴纸共用一套命中测试、拖动、选中框与导出绘制。
 - 文字用归一化坐标（x、y、字号、描边都按画布宽高的比例存），预览和导出走同一套 Canvas 绘制，换分辨率不会错位。文字支持旋转、描边、字体、行距、背景色块与自动换行；换行宽度按画布宽度比例存，逐字符测量，测量、命中测试和绘制共用同一条 `measureTextLayer` 路径。
 - 文字模板存 `localStorage`（文本样式 + 归一化位置/旋转），应用时作为新文字图层加入并选中；最多保留 30 个。
+- 画布显示尺寸由 `editor-stage` 的可用宽高与工作画布的宽高比计算，预留 stage 与画布框的内边距；桌面与手机共用这一套 fit 逻辑，避免 flex 容器把画布垂直拉伸，导致长方形截图预览变扁。舞台尺寸变化由 `ResizeObserver` 重算。
 - 画布缩放/平移只改预览的 CSS `transform`（`translate` + `scale`），不改内部画布尺寸，因此取色、拖动和导出的坐标映射都不受影响；Ctrl+滚轮缩放，抓手模式拖动平移，`适应画布`重置。
 - 草稿自动保存到 IndexedDB `drafts`：编辑后 800ms 防抖写入完整快照（标题、旋转翻转、裁剪、预设、图层、马赛克）。再次打开同一张图时先提示恢复或从原图开始；导出成功或主动放弃时删除草稿。
 - 贴纸用 Canvas 路径绘制，内置箭头、圆圈、问号、感叹号、气泡；支持缩放、旋转、颜色、描边，不依赖图片素材。
@@ -125,6 +126,8 @@ tags(string[]), collectionIds(string[]), note, createdAt, favorite, deletedAt?
 
 - GIF 解码用 `gifuct-js`：解析帧描述符与局部色表，按 disposal（0/1 保留、2 清矩形、3 还原上一帧）合成为完整帧，透明像素保留 alpha，`decompressFrames` 的 delay 已是毫秒。
 - 编辑器缓存所有合成帧画布；旋转/翻转时为每帧生成工作画布，未旋转时直接复用原帧。预览按帧 delay 轮播，画面页可暂停、逐帧前后切换或点时间轴缩略图跳帧；裁剪与几何尺寸统一使用第一帧。
+- 解码前先按 GIF 逻辑屏幕尺寸与帧数做上限检查：手机 80 帧 / 2000 万像素，桌面 400 帧 / 1.2 亿像素；超限直接抛出 `GifTooLargeError` 并显示提示，不进入全帧解码，避免在低端机上 OOM。
+- 手机画布支持双指缩放/平移：任意标签页双指按下即进入手势态，以双指中点为锚点更新 `zoom` 与 `pan`，同时取消画笔、裁剪、马赛克拖动；手势结束后要等所有手指抬起才恢复当前工具，避免误画。单指画笔在触摸端先记录 500ms 长按，移动超过 8px 才开始落笔；长按到时间从画面取色，不会留下笔迹。
 - 图层与马赛克笔画带可选的 `frames`（帧序号数组，缺省表示全部帧）。预览、命中测试、导出都传入当前帧序号做过滤；导出时按帧重复 `drawExportFrame`，每帧只画属于它的标注，因此是逐帧差异化编辑。
 - 帧时间轴支持 Ctrl 多选、Shift 连选、拖动排序、复制、删除、左右移动与逐帧时长。帧结构变化时同步重映射所有 `frames`：复制会把原帧标注带到副本，删除会移除指向该帧的标注，移动/拖动排序会交换序号；找不到归属的逐帧标注会被丢弃。
 - 帧拖动使用自定义 MIME `application/x-happyemoji-frame`，根节点识别后不触发导入覆盖层；拖动排序同样进入撤销历史，快照包含 `gif`、`frameIndex` 与 `frameSelection`。
@@ -230,11 +233,23 @@ P0 在内存里对元数据做包含匹配，字段为名称、标签、备注�
 
 ### 双端互传（第一版）
 
-- 电脑端 `src/main/lan.ts` 在用户手动开启后监听 `0.0.0.0`，端口从 38473 起顺延，生成 6 位 PIN；提供 `GET /api/ping`、`GET /api/manifest`、`POST /api/backup`、`POST /api/library` 与 `POST /api/metadata`。数据接口都校验 `X-Happy-Pin`：`POST /api/backup` 流式收包（上限 512MB），收到后通过 IPC 把字节交给渲染层复用 `restoreBackup`；`GET /api/manifest`、`POST /api/library` 与 `POST /api/metadata` 由主进程通过 `lan:export-request` / `lan:export-result` IPC 让渲染层处理，manifest 只读 IndexedDB 元数据，library 按 hash 子集调用 `createBackup`，metadata 调用 `applyMetadataPatch` 合并资料，120 秒内没拿到结果就超时。
-- 手机端发送和接收都先 `GET /api/manifest` 取电脑清单：图片按 hash 求差，发送时只把电脑没有的图片打包 `POST /api/backup`，接收时把手机没有的 hash 列表 `POST /api/library` 拿回子集 zip（60 秒超时）再 `restoreBackup`；资料按 `updatedAt` 与 `createdAt` 比较，手机较新的改名、标签、备注、收藏、合集加入会 `POST /api/metadata` 推给电脑，电脑较新的则由手机在接收时 `applyMetadataPatch` 落地。没有差异就不再传数据，直接提示已是最新。Android 为本地 HTTP 开启了 `usesCleartextTraffic` 与 WebView `allowMixedContent`，页面本身只加载本地资源。
+- 电脑端 `src/main/lan.ts` 在用户手动开启后监听 `0.0.0.0`，端口从 38473 起顺延，生成 6 位 PIN；提供 `GET /api/ping`、`GET /api/manifest`、`POST /api/backup`、`POST /api/library` 与 `POST /api/metadata`。数据接口都校验 `X-Happy-Pin`：`POST /api/backup` 流式收包（上限 512MB），收到后通过 IPC 把字节交给渲染层复用 `restoreBackup`；`GET /api/manifest`、`POST /api/library` 与 `POST /api/metadata` 由主进程通过 `lan:export-request` / `lan:export-result` IPC 让渲染层处理，manifest 只读 IndexedDB 元数据（含墓碑），library 按 hash 子集调用 `createBackup`，metadata 调用 `applyMetadataPatch` 合并资料与墓碑，120 秒内没拿到结果就超时。
+- 手机端发送和接收都先 `GET /api/manifest` 取电脑清单：图片按 hash 求差，发送时只把电脑没有且本地墓碑不比它新的图片打包 `POST /api/backup`，接收时把手机没有的 hash 列表 `POST /api/library` 拿回子集 zip（60 秒超时）再 `restoreBackup`；资料与删除按 `updatedAt` / `deletedAt` 比较，手机较新的改名、标签、备注、收藏、合集加入和墓碑会 `POST /api/metadata` 推给电脑，电脑较新的则由手机在接收时 `applyMetadataPatch` 落地。`restoreBackup` 遇到回收站里的同 hash 资产时，如果远端 `updatedAt` 更新就恢复它而不是报重复。没有差异就不再传数据，直接提示已是最新。Android 为本地 HTTP 开启了 `usesCleartextTraffic` 与 WebView `allowMixedContent`，页面本身只加载本地资源。
 - USB 模式：电脑启动服务时自动查找 adb（`ADB_PATH`、`ANDROID_HOME`、`ANDROID_SDK_ROOT`、常见 SDK 路径），取第一台已授权设备执行 `adb reverse tcp:<port> tcp:<port>`；手机地址填 `127.0.0.1:<port>`。停止服务时移除映射。
 - 校园网/公司网常开客户端隔离，手机无法直连电脑的局域网 IP；USB 模式不受 AP 隔离和 Windows 防火墙影响，作为首选。普通家庭/办公 Wi-Fi 可直接用局域网地址。
-- 现在支持双向增量同步：图片按 hash 只传新增，资料按 `updatedAt` 最近修改优先双向合并；合集按名称映射，加入关系随资产走。删除与回收站状态没有墓碑、不参与同步；仍未做断点续传与 TLS。
+- 现在支持双向增量同步：图片按 hash 只传新增，资料按 `updatedAt` 最近修改优先双向合并；合集按名称映射，加入关系随资产走。删除与恢复按 `deletedAt` / `updatedAt` 比较，墓碑即使在清空回收站后也会保留，因此不会在另一端复活；恢复会重新上传或恢复同 hash 资产并清掉墓碑。仍未做冲突副本、断点续传与 TLS。
+
+### 后端（本地 SQLite 版）
+
+- `server/` 是独立 npm 包，Fastify 5 + Node 24 内置 `node:sqlite`，不依赖 Docker/Postgres；数据与 blob 落在 `server/data/`，通过 `.env` 配置端口、JWT 密钥、数据目录与上传上限。
+- 账号：用户名 + 密码；密码用 `scrypt` 加盐哈希，token 用 HMAC-SHA256 自签 JWT（7 天），`requireUser` 统一校验 `Authorization: Bearer`。
+- 同步：`GET /api/sync/manifest?since=` 拉修订号之后的资产、合集与墓碑；`PUT /api/sync/blobs/:hash` 收原始字节并重算 SHA-256 校验；`GET /api/sync/blobs/:hash` 按用户鉴权读取；`POST /api/sync/metadata` 合并资产、合集与墓碑。
+- 数据模型与客户端对齐：`assets` 带 `tags`、`collection_ids` JSON 文本、`updated_at`、`deleted_at`、`rev`；`tombstones` 记录未在资产表中的删除 hash；`user_state.revision` 是用户级单调修订号，每次写入 +1。墓碑在永久删除后仍保留，恢复时清掉。
+- `server/scripts/smoke.mjs` 做本地冒烟：注册 → 上传 blob → 提交资料 → 拉清单 → 下载 → 删除 → 恢复 → 错误 token → 跨账号隔离；输出 PASS 与 revision。
+- 客户端已接入：`lib/cloud.ts` 负责地址、token 会话、注册/登录、manifest/blob/metadata 请求与设备登记；`lib/cloudSync.ts` 负责拉清单、下载缺失图片、上传本地新增、合并资料与墓碑。独立「我的」个人页（`components/ProfilePage.tsx`）支持注册、登录、退出与立即同步；设置面板只保留应用偏好。
+- 同步策略：为保证“清空本地后重新登录”也能恢复整库，每次拉 `since=0` 的完整资料清单；图片仍按 hash 只传缺失的 blob。资料按 `updatedAt` 最近修改优先，删除按 `deletedAt` 墓碑；远端新增先下载再保存缩略图，重复 hash 不会重复入库。`applyMetadataPatch` 继续复用，合集按名称映射。
+- 已验证（桌面端 CDP 端到端）：本地写入一张图与合集 → 注册 → 自动上传 → 清空本地库 → 同步下载恢复 → 本地删除 → 云端出现墓碑 → 再清空本地 → 墓碑拉回。
+- 仍未做：自动同步开关、冲突副本、社区、管理后台、HTTPS/Docker 部署。部署到 ECS 时可直接跑同一套 SQLite，或按 `课设方案.md` 再迁 Postgres。
 
 ### 平台适配层
 
@@ -257,8 +272,8 @@ P0 在内存里对元数据做包含匹配，字段为名称、标签、备注�
 ### Android 限制
 
 - WebView 的 IndexedDB 可能被系统回收，卸载/清数据必丢；启动时请求 `navigator.storage.persist()`，但迁移仍靠整库 zip。
-- 编辑器仍把 GIF 全部帧解成画布常驻内存，大图有 OOM 风险；M2 再加帧数与边长上限。
-- 触摸端未做双指缩放/平移，仍用缩放滑杆与抓手按钮；长按替代右键。
+- 编辑器仍把允许范围内的 GIF 全部帧解成画布常驻内存；超出 80 帧或 2000 万像素（手机）会拒绝进入编辑并提示，但边界内的低端机仍有内存压力。
+- 触摸端已支持双指缩放/平移与画笔页长按取色；未做压感与自定义笔刷。
 
 ## 已知坑
 
@@ -270,7 +285,7 @@ P0 在内存里对元数据做包含匹配，字段为名称、标签、备注�
 - 编辑器撤销快照只在内存里，关闭或刷新后不保留；文字输入按 900ms 合并，一次撤销可能回退整段输入。
 - 马赛克预览每次重绘都会重建一张低分辨率画布；笔刷很多时可能变慢，P0 接受。
 - 详情面板是纵向 flex + `overflow-y: auto`，所有子项 `flex-shrink: 0`，否则预览区会被压缩导致图片显示不全；预览固定 `clamp(120px, 34vh, 300px)` 高度，图片 `object-fit: contain`。
-- 回收站永久删除走 `deleteAssetsPermanently`，同时删除 assets 与 blobs；批量恢复只清 `deletedAt`，不重建 Blob。
+- 回收站永久删除走 `deleteAssetsPermanently`，同时删除 assets 与 blobs，并为每个 hash 写墓碑；批量恢复清 `deletedAt` 与墓碑，不重建 Blob。墓碑不会随整库备份导出，避免新设备导入时带回旧的删除状态。
 - Electron 安装包会到 100MB 量级，属于选型代价，不试图优化。
 
 ## Windows 打包

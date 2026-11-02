@@ -7,12 +7,13 @@ import {
   type MouseEvent,
   type PointerEvent
 } from 'react'
-import { ClipboardPaste, ChevronLeft, ChevronRight, Copy, FolderOpen, Image as ImageIcon, LayoutGrid, Layers, Pencil, RotateCcw, Save, Search, Settings, Share2, Sparkles, Star, Tag, Trash2, X } from 'lucide-react'
+import { CircleUserRound, ClipboardPaste, ChevronLeft, ChevronRight, Copy, FolderOpen, Image as ImageIcon, LayoutGrid, Layers, Pencil, RotateCcw, Save, Search, Settings, Share2, Sparkles, Star, Tag, Trash2, X } from 'lucide-react'
 import { App as CapacitorApp } from '@capacitor/app'
 import AssetGrid from './components/AssetGrid'
 import AssetMenu from './components/AssetMenu'
 import BatchBar from './components/BatchBar'
 import Editor from './components/Editor'
+import ProfilePage from './components/ProfilePage'
 import SettingsPanel from './components/SettingsPanel'
 import SidebarCollections from './components/SidebarCollections'
 import { applyMetadataPatch, createBackup, createManifest } from './lib/backup'
@@ -633,7 +634,7 @@ export default function App() {
   const notify = useLibrary((state) => state.notify)
   const clearMessage = useLibrary((state) => state.clearMessage)
 
-  const [view, setView] = useState<'library' | 'trash'>('library')
+  const [view, setView] = useState<'library' | 'trash' | 'profile'>('library')
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [query, setQuery] = useState('')
   const [favoriteOnly, setFavoriteOnly] = useState(false)
@@ -753,6 +754,10 @@ export default function App() {
         setSelectedIds([])
         return
       }
+      if (view === 'profile') {
+        switchView('library')
+        return
+      }
       void CapacitorApp.exitApp()
     }).then((listener) => {
       if (disposed) void listener.remove()
@@ -763,7 +768,7 @@ export default function App() {
       disposed = true
       if (handle) void handle.remove()
     }
-  }, [editingId, menu, settingsOpen, collectionsOpen, selectedId, selectMode])
+  }, [editingId, menu, settingsOpen, collectionsOpen, selectedId, selectMode, view])
 
   useEffect(() => {
     const clear = () => endNativeAssetDrag()
@@ -833,10 +838,17 @@ export default function App() {
               request.metadata ?? { assets: [], collections: [] }
             )
             await useLibrary.getState().refreshLibrary()
-            if (result.updated > 0 || result.collections > 0) {
+            if (
+              result.updated > 0 ||
+              result.collections > 0 ||
+              result.deleted > 0 ||
+              result.restored > 0
+            ) {
               const parts: string[] = []
               if (result.updated > 0) parts.push(`${result.updated} 张图片资料`)
               if (result.collections > 0) parts.push(`${result.collections} 个新合集`)
+              if (result.deleted > 0) parts.push(`删除 ${result.deleted} 张`)
+              if (result.restored > 0) parts.push(`恢复 ${result.restored} 张`)
               useLibrary.getState().notify(`手机更新了 ${parts.join('、')}`)
             }
             const data = new TextEncoder().encode(JSON.stringify(result))
@@ -1103,7 +1115,7 @@ export default function App() {
     setConfirmTagDelete(null)
   }
 
-  function switchView(next: 'library' | 'trash') {
+  function switchView(next: 'library' | 'trash' | 'profile') {
     setView(next)
     setSelectedId(null)
     setCollectionFilter(null)
@@ -1487,6 +1499,7 @@ export default function App() {
       className="app"
       data-runtime={platform.runtime}
       data-mobile={isMobile ? 'true' : 'false'}
+      data-profile={view === 'profile' ? 'true' : 'false'}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
@@ -1545,6 +1558,14 @@ export default function App() {
             回收站
             <span className="nav-count">{trash.length}</span>
           </button>
+          <button
+            className={`nav-item ${view === 'profile' ? 'active' : ''}`}
+            type="button"
+            onClick={() => switchView('profile')}
+          >
+            <CircleUserRound size={16} />
+            我的
+          </button>
         </nav>
 
         <div className="sidebar-foot">
@@ -1595,6 +1616,17 @@ export default function App() {
             <span>回收站</span>
           </button>
           <button
+            className={view === 'profile' && !collectionsOpen ? 'active' : ''}
+            type="button"
+            onClick={() => {
+              setCollectionsOpen(false)
+              switchView('profile')
+            }}
+          >
+            <CircleUserRound size={18} />
+            <span>我的</span>
+          </button>
+          <button
             className={settingsOpen ? 'active' : ''}
             type="button"
             onClick={() => setSettingsOpen(true)}
@@ -1606,7 +1638,24 @@ export default function App() {
       )}
 
       <main className="main">
-        <header className="topbar">
+        <header className={`topbar ${view === 'profile' ? 'profile-topbar' : ''}`}>
+          {view === 'profile' ? (
+            <>
+              <div className="profile-topbar-copy">
+                <strong>我的</strong>
+                <small>账号、云端与这台设备</small>
+              </div>
+              <button
+                className="filter-btn"
+                type="button"
+                onClick={() => setSettingsOpen(true)}
+              >
+                <Settings size={14} />
+                应用设置
+              </button>
+            </>
+          ) : (
+            <>
           <div className="search-wrap">
             <div className="search">
               <Search size={15} />
@@ -1682,10 +1731,14 @@ export default function App() {
             <FolderOpen size={15} />
             {importing ? '导入中…' : '导入图片'}
           </button>
+            </>
+          )}
         </header>
 
-        <section className="content">
-          {loading ? (
+        <section className={`content ${view === 'profile' ? 'profile-content' : ''}`}>
+          {view === 'profile' ? (
+            <ProfilePage onOpenSettings={() => setSettingsOpen(true)} />
+          ) : loading ? (
             <div className="hint">正在读取图库…</div>
           ) : (
             <>
@@ -2021,7 +2074,7 @@ export default function App() {
         </section>
       </main>
 
-      {selected ? (
+      {view !== 'profile' && (selected ? (
         <DetailPanel
           asset={selected}
           inTrash={view === 'trash'}
@@ -2048,7 +2101,7 @@ export default function App() {
             </p>
           </div>
         </aside>
-      )}
+      ))}
 
       {menu && menuAsset && (
         <AssetMenu

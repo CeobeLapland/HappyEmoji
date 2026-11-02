@@ -2,16 +2,33 @@ import { create } from 'zustand'
 import type { PickedImage } from '@shared/types'
 import { platform } from '../platform'
 import { applyMetadataPatch, backupFileName, createBackup, restoreBackup } from './backup'
+import {
+  CloudError,
+  clearCloudSession,
+  forgetCollectionDeletion,
+  loginAccount,
+  readCloudSession,
+  registerAccount,
+  registerCloudDevice,
+  rememberCollectionDeletion,
+  saveCloudSession,
+  saveLastCloudSync,
+  type CloudSession
+} from './cloud'
+import { syncCloud } from './cloudSync'
 import { renderBatchImage, type BatchOptions } from './batch'
 import {
   deleteAssetsPermanently,
   deleteCollection as deleteCollectionRecord,
+  deleteTombstone,
   findByHash,
   getAsset,
   listAssets,
   listCollections,
   listDeletedAssets,
+  listTombstones,
   putAsset,
+  recordTombstone,
   saveAsset,
   saveCollection,
   setAssetsCollection,
@@ -26,6 +43,24 @@ type AssetPatch = Partial<Pick<Asset, 'name' | 'note' | 'tags'>>
 
 function assetStamp(asset: { updatedAt?: number; createdAt: number }): number {
   return Number(asset.updatedAt) || Number(asset.createdAt) || 0
+}
+
+function tombstoneStamp(tombstone: { deletedAt: number }): number {
+  return Number(tombstone.deletedAt) || 0
+}
+
+async function recordTombstonesFor(ids: string[], deletedAt: number): Promise<void> {
+  for (const id of ids) {
+    const asset = await getAsset(id)
+    if (asset) await recordTombstone(asset.hash, deletedAt)
+  }
+}
+
+async function clearTombstonesFor(ids: string[]): Promise<void> {
+  for (const id of ids) {
+    const asset = await getAsset(id)
+    if (asset) await deleteTombstone(asset.hash)
+  }
 }
 
 async function importOne(file: PickedImage): Promise<ImportOutcome> {
@@ -72,6 +107,7 @@ async function importOne(file: PickedImage): Promise<ImportOutcome> {
   }
 
   await saveAsset(asset, original, decoded.thumb)
+  await deleteTombstone(hash)
   return 'added'
 }
 
@@ -83,6 +119,12 @@ type LibraryState = {
   importing: boolean
   message: string | null
   batchProgress: { done: number; total: number } | null
+  cloudSession: CloudSession | null
+  cloudSyncing: boolean
+  cloudLogin: (server: string, username: string, password: string) => Promise<void>
+  cloudRegister: (server: string, username: string, password: string) => Promise<void>
+  cloudLogout: () => void
+  cloudSyncNow: () => Promise<void>
   load: () => Promise<void>
   refreshLibrary: () => Promise<void>
   importImages: () => Promise<void>
@@ -176,6 +218,8 @@ export const useLibrary = create<LibraryState>((set, get) => {
     importing: false,
     message: null,
     batchProgress: null,
+    cloudSession: readCloudSession(),
+    cloudSyncing: false,
 
     load: async () => {
       try {
@@ -202,6 +246,98 @@ export const useLibrary = create<LibraryState>((set, get) => {
 
     refreshLibrary: async () => {
       await refresh()
+    },
+
+    cloudLogin: async (server, username, password) => {
+      if (get().cloudSyncing) return
+      set({ message: '正在登录云端账号…' })
+      try {
+        const session = await loginAccount(server, username, password)
+        saveCloudSession(session)
+        set({ cloudSession: session, message: `已登录 ${session.user.displayName}` })
+        await get().cloudSyncNow()
+      } catch (error) {
+        set({
+          message: error instanceof Error ? error.message : '登录失败，请检查地址与账号'
+        })
+      }
+    },
+
+    cloudRegister: async (server, username, password) => {
+      if (get().cloudSyncing) return
+      set({ message: '正在注册云端账号…' })
+      try {
+        const session = await registerAccount(server, username, password)
+        saveCloudSession(session)
+        set({ cloudSession: session, message: `已注册并登录 ${session.user.displayName}` })
+        await get().cloudSyncNow()
+      } catch (error) {
+        set({
+          message: error instanceof Error ? error.message : '注册失败，请检查地址与用户名'
+        })
+      }
+    },
+
+    cloudLogout: () => {
+      clearCloudSession()
+      set({ cloudSession: null, message: '已退出云端账号' })
+    },
+
+    cloudSyncNow: async () => {
+      const session = get().cloudSession
+      if (!session) {
+        set({ message: '先登录云端账号' })
+        return
+      }
+      if (get().cloudSyncing) return
+
+      set({ cloudSyncing: true, message: '正在连接云端…' })
+      try {
+        try {
+          const name =
+            platform.runtime === 'android'
+              ? 'Android 手机'
+              : platform.runtime === 'desktop'
+                ? 'Windows 桌面端'
+                : '浏览器'
+          await registerCloudDevice(session, name, platform.runtime)
+        } catch {
+          // 设备登记失败不影响同步
+        }
+
+        const result = await syncCloud(session, (message) => set({ message }))
+        saveLastCloudSync(session)
+        await refresh()
+
+        const parts: string[] = []
+        if (result.downloaded > 0) parts.push(`下载 ${result.downloaded} 张`)
+        if (result.added > 0) parts.push(`上传 ${result.added} 张`)
+        if (result.updated > 0) parts.push(`更新 ${result.updated} 张资料`)
+        if (result.restored > 0) parts.push(`恢复 ${result.restored} 张`)
+        if (result.deleted > 0) parts.push(`删除 ${result.deleted} 张`)
+        if (result.collections > 0) parts.push(`合集 ${result.collections} 个`)
+        if (result.failed > 0) parts.push(`失败 ${result.failed} 张`)
+
+        set({
+          cloudSyncing: false,
+          message:
+            parts.length > 0 ? `云端同步完成：${parts.join('，')}` : '云端已是最新'
+        })
+      } catch (error) {
+        if (error instanceof CloudError && error.status === 401) {
+          clearCloudSession()
+          set({
+            cloudSession: null,
+            cloudSyncing: false,
+            message: '登录已过期，请重新登录云端账号'
+          })
+          return
+        }
+        set({
+          cloudSyncing: false,
+          message: error instanceof Error ? error.message : '云端同步失败，请重试'
+        })
+      }
     },
 
     importImages: async () => {
@@ -231,9 +367,10 @@ export const useLibrary = create<LibraryState>((set, get) => {
 
       if (existing) {
         if (existing.deletedAt !== undefined) {
-          const restored = { ...existing }
+          const restored = { ...existing, updatedAt: Date.now() }
           delete restored.deletedAt
           await putAsset(restored)
+          await deleteTombstone(hash)
           await refresh()
           set({ message: '已有相同图片，已从回收站恢复' })
         } else {
@@ -262,6 +399,7 @@ export const useLibrary = create<LibraryState>((set, get) => {
       }
 
       await saveAsset(asset, blob, decoded.thumb)
+      await deleteTombstone(hash)
       await refresh()
       set({ message: '已保存为新表情包' })
       return asset.id
@@ -285,7 +423,9 @@ export const useLibrary = create<LibraryState>((set, get) => {
       try {
         const asset = await getAsset(id)
         if (!asset) return
-        await putAsset({ ...asset, deletedAt: Date.now() })
+        const now = Date.now()
+        await putAsset({ ...asset, deletedAt: now })
+        await recordTombstone(asset.hash, now)
         await refresh()
         set({ message: '已移入回收站' })
       } catch {
@@ -297,9 +437,10 @@ export const useLibrary = create<LibraryState>((set, get) => {
       try {
         const asset = await getAsset(id)
         if (!asset) return
-        const restored = { ...asset }
+        const restored = { ...asset, updatedAt: Date.now() }
         delete restored.deletedAt
         await putAsset(restored)
+        await deleteTombstone(asset.hash)
         await refresh()
         set({ message: '已恢复' })
       } catch {
@@ -338,6 +479,7 @@ export const useLibrary = create<LibraryState>((set, get) => {
           delete restored.deletedAt
           return restored
         })
+        await clearTombstonesFor(ids)
         await refresh()
         set({ message: `已恢复 ${ids.length} 张` })
       } catch {
@@ -396,6 +538,7 @@ export const useLibrary = create<LibraryState>((set, get) => {
           createdAt: Date.now()
         }
         await saveCollection(collection)
+        forgetCollectionDeletion(value)
         await refresh()
         set({ message: `已新建合集「${value}」` })
         return collection.id
@@ -406,8 +549,10 @@ export const useLibrary = create<LibraryState>((set, get) => {
     },
 
     deleteCollection: async (id) => {
+      const target = get().collections.find((item) => item.id === id)
       try {
         await deleteCollectionRecord(id)
+        if (target) rememberCollectionDeletion(target.name)
         await refresh()
         set({ message: '已删除合集' })
       } catch {
@@ -546,6 +691,7 @@ export const useLibrary = create<LibraryState>((set, get) => {
       try {
         const now = Date.now()
         await updateAssets(ids, (asset) => ({ ...asset, deletedAt: now }))
+        await recordTombstonesFor(ids, now)
         await refresh()
         set({ message: `已把 ${ids.length} 张移入回收站` })
       } catch {
@@ -606,6 +752,7 @@ export const useLibrary = create<LibraryState>((set, get) => {
                 collectionIds: []
               }
               await saveAsset(next, result.blob, decoded.thumb)
+              await deleteTombstone(hash)
               converted += 1
               convertedIds.push(asset.id)
             }
@@ -691,7 +838,9 @@ export const useLibrary = create<LibraryState>((set, get) => {
         set({ message: '正在导入备份…' })
         const result = await restoreBackup(data)
         await refresh()
-        const parts = [`新增 ${result.added} 张`, `跳过 ${result.skipped} 张重复`]
+        const parts = [`新增 ${result.added} 张`]
+        if (result.restored > 0) parts.push(`恢复 ${result.restored} 张`)
+        parts.push(`跳过 ${result.skipped} 张重复`)
         if (result.failed > 0) parts.push(`失败 ${result.failed} 张`)
         if (result.collections > 0) parts.push(`新建 ${result.collections} 个合集`)
         set({ message: `导入完成：${parts.join('，')}` })
@@ -706,14 +855,48 @@ export const useLibrary = create<LibraryState>((set, get) => {
         set({ message: '正在读取电脑清单…' })
         const manifest = await platform.fetchLanManifest(target, pin)
         const remoteByHash = new Map(manifest.assets.map((asset) => [asset.hash, asset]))
-        const local = await listAssets()
-        const missing = local.filter((asset) => !remoteByHash.has(asset.hash))
+        const remoteTombByHash = new Map(
+          (manifest.tombstones ?? []).map((item) => [item.hash, item])
+        )
+        let local = await listAssets()
+        let remoteDeletes = 0
+
+        for (const asset of local) {
+          const remoteTomb = remoteTombByHash.get(asset.hash)
+          if (!remoteTomb || tombstoneStamp(remoteTomb) <= assetStamp(asset)) continue
+          await putAsset({ ...asset, deletedAt: remoteTomb.deletedAt })
+          await recordTombstone(asset.hash, remoteTomb.deletedAt)
+          remoteDeletes += 1
+        }
+
+        if (remoteDeletes > 0) local = await listAssets()
+
+        const localTombstones = await listTombstones()
+        const missing = local.filter((asset) => {
+          if (remoteByHash.has(asset.hash)) return false
+          const remoteTomb = remoteTombByHash.get(asset.hash)
+          return !remoteTomb || assetStamp(asset) > tombstoneStamp(remoteTomb)
+        })
         const metaUpdates = local.filter((asset) => {
           const remote = remoteByHash.get(asset.hash)
           return remote ? assetStamp(asset) > assetStamp(remote) : false
         })
+        const tombstonesToPush = localTombstones.filter((tombstone) => {
+          const remoteTomb = remoteTombByHash.get(tombstone.hash)
+          if (remoteTomb && tombstoneStamp(remoteTomb) >= tombstoneStamp(tombstone)) {
+            return false
+          }
+          const remote = remoteByHash.get(tombstone.hash)
+          if (remote && assetStamp(remote) > tombstoneStamp(tombstone)) return false
+          return true
+        })
 
-        if (missing.length === 0 && metaUpdates.length === 0) {
+        if (
+          missing.length === 0 &&
+          metaUpdates.length === 0 &&
+          tombstonesToPush.length === 0 &&
+          remoteDeletes === 0
+        ) {
           set({ message: '电脑已是最新，没有需要同步的内容' })
           return
         }
@@ -727,19 +910,31 @@ export const useLibrary = create<LibraryState>((set, get) => {
 
         let updated = 0
         let collections = 0
-        if (metaUpdates.length > 0) {
-          set({ message: `正在同步 ${metaUpdates.length} 张图片资料…` })
+        let deleted = 0
+        let restored = 0
+        if (
+          missing.length > 0 ||
+          metaUpdates.length > 0 ||
+          tombstonesToPush.length > 0
+        ) {
+          set({ message: '正在同步图片资料与删除状态…' })
           const result = await platform.pushLanMetadata(target, pin, {
-            assets: metaUpdates,
-            collections: await listCollections()
+            assets: [...missing, ...metaUpdates],
+            collections: await listCollections(),
+            tombstones: tombstonesToPush
           })
           updated = result.updated
           collections = result.collections
+          deleted = result.deleted
+          restored = result.restored
         }
 
         const parts: string[] = []
+        if (remoteDeletes > 0) parts.push(`按电脑删除 ${remoteDeletes} 张`)
         if (missing.length > 0) parts.push(`新增 ${missing.length} 张`)
         if (updated > 0) parts.push(`更新 ${updated} 张资料`)
+        if (deleted > 0) parts.push(`电脑删除 ${deleted} 张`)
+        if (restored > 0) parts.push(`电脑恢复 ${restored} 张`)
         if (collections > 0) parts.push(`新建 ${collections} 个合集`)
         set({
           message: parts.length > 0 ? `已同步到电脑：${parts.join('，')}` : '电脑已是最新'
@@ -761,11 +956,19 @@ export const useLibrary = create<LibraryState>((set, get) => {
         const manifest = await platform.fetchLanManifest(target, pin)
         const local = await listAssets()
         const localHashes = new Set(local.map((asset) => asset.hash))
+        const localTombByHash = new Map(
+          (await listTombstones()).map((item) => [item.hash, item])
+        )
         const missing = manifest.assets
+          .filter((asset) => {
+            if (localHashes.has(asset.hash)) return false
+            const tombstone = localTombByHash.get(asset.hash)
+            return !tombstone || assetStamp(asset) > tombstoneStamp(tombstone)
+          })
           .map((asset) => asset.hash)
-          .filter((hash) => !localHashes.has(hash))
 
         let added = 0
+        let restored = 0
         let skipped = 0
         let failed = 0
         if (missing.length > 0) {
@@ -774,24 +977,35 @@ export const useLibrary = create<LibraryState>((set, get) => {
           set({ message: '下载完成，正在合并…' })
           const result = await restoreBackup(backup.data)
           added = result.added
+          restored = result.restored
           skipped = result.skipped
           failed = result.failed
         }
 
-        set({ message: '正在合并电脑图片资料…' })
+        set({ message: '正在合并电脑图片资料与删除状态…' })
         const meta = await applyMetadataPatch({
           assets: manifest.assets,
-          collections: manifest.collections ?? []
+          collections: manifest.collections ?? [],
+          tombstones: manifest.tombstones ?? []
         })
         await refresh()
 
-        if (missing.length === 0 && meta.updated === 0 && meta.collections === 0) {
+        if (
+          missing.length === 0 &&
+          meta.updated === 0 &&
+          meta.collections === 0 &&
+          meta.deleted === 0 &&
+          meta.restored === 0
+        ) {
           set({ message: '手机已是最新，没有需要同步的内容' })
           return
         }
 
+        restored += meta.restored
         const parts: string[] = []
         if (added > 0) parts.push(`新增 ${added} 张`)
+        if (restored > 0) parts.push(`恢复 ${restored} 张`)
+        if (meta.deleted > 0) parts.push(`按电脑删除 ${meta.deleted} 张`)
         if (skipped > 0) parts.push(`跳过 ${skipped} 张重复`)
         if (failed > 0) parts.push(`失败 ${failed} 张`)
         if (meta.updated > 0) parts.push(`更新 ${meta.updated} 张资料`)
@@ -814,7 +1028,9 @@ export const useLibrary = create<LibraryState>((set, get) => {
         set({ message: '电脑收到备份，正在合并…' })
         const result = await restoreBackup(data)
         await refresh()
-        const parts = [`新增 ${result.added} 张`, `跳过 ${result.skipped} 张重复`]
+        const parts = [`新增 ${result.added} 张`]
+        if (result.restored > 0) parts.push(`恢复 ${result.restored} 张`)
+        parts.push(`跳过 ${result.skipped} 张重复`)
         if (result.failed > 0) parts.push(`失败 ${result.failed} 张`)
         if (result.collections > 0) parts.push(`新建 ${result.collections} 个合集`)
         set({ message: `已从手机导入：${parts.join('，')}` })

@@ -89,7 +89,7 @@ import {
   type TextAlign,
   type TextLayer
 } from '../lib/editor'
-import { decodeGif, type DecodedGif } from '../lib/gif'
+import { decodeGif, GifTooLargeError, type DecodedGif } from '../lib/gif'
 import { FRAME_DRAG_TYPE } from '../lib/drag'
 import {
   deleteTextTemplate,
@@ -114,6 +114,10 @@ const ASPECT_OPTIONS: { label: string; mode: AspectMode }[] = [
   { label: '4:3', mode: '4:3' },
   { label: '16:9', mode: '16:9' }
 ]
+
+const GIF_LIMITS = isMobile
+  ? { maxFrames: 80, maxPixels: 20_000_000 }
+  : { maxFrames: 400, maxPixels: 120_000_000 }
 
 const TEXT_PRESETS = [
   { name: '白字黑边', color: '#ffffff', strokeColor: '#000000', strokeWidth: 0.01 },
@@ -269,6 +273,7 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
   const [zoom, setZoom] = useState(1)
   const [pan, setPan] = useState({ x: 0, y: 0 })
   const [panMode, setPanMode] = useState(false)
+  const [fitSize, setFitSize] = useState<{ width: number; height: number } | null>(null)
 
   const historyRef = useRef<{ past: EditorSnapshot[]; future: EditorSnapshot[] }>({
     past: [],
@@ -300,6 +305,29 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
   const mosaicLastRef = useRef<{ x: number; y: number } | null>(null)
   const brushDragRef = useRef<{ layerId: string; strokeIndex: number } | null>(null)
   const frameDragRef = useRef<number | null>(null)
+  const gesturePointersRef = useRef(new Map<number, { x: number; y: number }>())
+  const pinchRef = useRef<{
+    startDistance: number
+    startZoom: number
+    startPan: { x: number; y: number }
+    startMid: { x: number; y: number }
+    stageCenter: { x: number; y: number }
+  } | null>(null)
+  const suppressToolRef = useRef(false)
+  const brushHoldRef = useRef<{
+    pointerId: number
+    startClientX: number
+    startClientY: number
+    startPoint: { x: number; y: number }
+    timer: number
+    picked: boolean
+  } | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (brushHoldRef.current) window.clearTimeout(brushHoldRef.current.timer)
+    }
+  }, [])
 
   useEffect(() => {
     function isEditable(target: EventTarget | null): boolean {
@@ -355,7 +383,7 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
         if (!blob) throw new Error('missing')
 
         if (asset.type === 'animated') {
-          const decoded = await decodeGif(blob)
+          const decoded = await decodeGif(blob, GIF_LIMITS)
           if (disposed) return
           if (decoded && decoded.frames.length > 1) {
             setGif(decoded)
@@ -384,8 +412,14 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
         loaded = next
         setBitmap(next)
       })
-      .catch(() => {
-        if (!disposed) setLoadError('原图读取失败，请返回后重试')
+      .catch((error) => {
+        if (!disposed) {
+          setLoadError(
+            error instanceof GifTooLargeError
+              ? error.message
+              : '原图读取失败，请返回后重试'
+          )
+        }
       })
 
     return () => {
@@ -456,6 +490,50 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
   const workResetKey = `${asset.id}:${rotation}:${flipH}:${flipV}:${
     gif ? 'gif' : 'static'
   }:${work ? `${work.width}x${work.height}` : 'none'}`
+
+  useEffect(() => {
+    const stage = stageRef.current
+    if (!stage || !work) {
+      setFitSize(null)
+      return
+    }
+
+    let frame = 0
+
+    const measure = (): void => {
+      const rect = stage.getBoundingClientRect()
+      const style = getComputedStyle(stage)
+      const padX =
+        (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0)
+      const padY =
+        (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0)
+      const innerWidth = Math.max(80, rect.width - padX - 30)
+      const innerHeight = Math.max(80, rect.height - padY - 30)
+      const ratio = work.width / work.height
+      let width = innerWidth
+      let height = width / ratio
+      if (height > innerHeight) {
+        height = innerHeight
+        width = height * ratio
+      }
+      setFitSize({
+        width: Math.max(40, width),
+        height: Math.max(40, height)
+      })
+    }
+
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(measure)
+    })
+    observer.observe(stage)
+    measure()
+
+    return () => {
+      cancelAnimationFrame(frame)
+      observer.disconnect()
+    }
+  }, [work, tab])
 
   useEffect(() => {
     setDelayInput(String(currentFrame?.delay ?? 100))
@@ -1391,13 +1469,89 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
     focusFrame(frames)
   }
 
-  function pointFromEvent(event: PointerEvent<HTMLCanvasElement>) {
-    const canvas = event.currentTarget
+  function pointFromClient(
+    clientX: number,
+    clientY: number,
+    canvas: HTMLCanvasElement
+  ): { x: number; y: number } {
     const rect = canvas.getBoundingClientRect()
     return {
-      x: ((event.clientX - rect.left) / rect.width) * canvas.width,
-      y: ((event.clientY - rect.top) / rect.height) * canvas.height
+      x: ((clientX - rect.left) / rect.width) * canvas.width,
+      y: ((clientY - rect.top) / rect.height) * canvas.height
     }
+  }
+
+  function pointFromEvent(event: PointerEvent<HTMLCanvasElement>) {
+    return pointFromClient(event.clientX, event.clientY, event.currentTarget)
+  }
+
+  function capturePointer(canvas: HTMLCanvasElement, pointerId: number): void {
+    try {
+      canvas.setPointerCapture(pointerId)
+    } catch {
+      // 指针可能已经释放，忽略即可
+    }
+  }
+
+  function clearBrushHold(): void {
+    const hold = brushHoldRef.current
+    if (hold) window.clearTimeout(hold.timer)
+    brushHoldRef.current = null
+  }
+
+  function beginPinch(canvas: HTMLCanvasElement): void {
+    const points = Array.from(gesturePointersRef.current.values())
+    if (points.length < 2) return
+    const [first, second] = points
+    const distance = Math.max(1, Math.hypot(first.x - second.x, first.y - second.y))
+    const mid = { x: (first.x + second.x) / 2, y: (first.y + second.y) / 2 }
+    const rect = stageRef.current?.getBoundingClientRect()
+    pinchRef.current = {
+      startDistance: distance,
+      startZoom: zoom,
+      startPan: { x: pan.x, y: pan.y },
+      startMid: mid,
+      stageCenter: rect
+        ? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
+        : mid
+    }
+    suppressToolRef.current = true
+    clearBrushHold()
+    dragRef.current = null
+    cropDragRef.current = null
+    mosaicDragRef.current = false
+    mosaicLastRef.current = null
+    brushDragRef.current = null
+    panDragRef.current = null
+    capturePointer(canvas, firstPointerId())
+  }
+
+  function firstPointerId(): number {
+    return gesturePointersRef.current.keys().next().value ?? 0
+  }
+
+  function updatePinch(): void {
+    const pinch = pinchRef.current
+    const points = Array.from(gesturePointersRef.current.values())
+    if (!pinch || points.length < 2) return
+
+    const [first, second] = points
+    const distance = Math.max(1, Math.hypot(first.x - second.x, first.y - second.y))
+    const mid = { x: (first.x + second.x) / 2, y: (first.y + second.y) / 2 }
+    const nextZoom = clamp((pinch.startZoom * distance) / pinch.startDistance, 0.5, 3)
+    const ratio = nextZoom / pinch.startZoom
+
+    setZoom(nextZoom)
+    setPan({
+      x:
+        mid.x -
+        pinch.stageCenter.x -
+        (pinch.startMid.x - pinch.stageCenter.x - pinch.startPan.x) * ratio,
+      y:
+        mid.y -
+        pinch.stageCenter.y -
+        (pinch.startMid.y - pinch.stageCenter.y - pinch.startPan.y) * ratio
+    })
   }
 
   function paintMosaicPoint(point: { x: number; y: number }, canvas: HTMLCanvasElement): void {
@@ -1508,11 +1662,28 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
       setSelectedLayerId(layer.id)
     }
 
-    canvas.setPointerCapture(pointerId)
+    capturePointer(canvas, pointerId)
   }
 
   function handlePointerDown(event: PointerEvent<HTMLCanvasElement>) {
     const canvas = event.currentTarget
+    const isTouch = event.pointerType === 'touch'
+
+    if (isTouch) {
+      gesturePointersRef.current.set(event.pointerId, {
+        x: event.clientX,
+        y: event.clientY
+      })
+      if (suppressToolRef.current) {
+        capturePointer(canvas, event.pointerId)
+        return
+      }
+      if (gesturePointersRef.current.size === 2) {
+        capturePointer(canvas, event.pointerId)
+        beginPinch(canvas)
+        return
+      }
+    }
 
     if (tab === 'view' && panMode) {
       panDragRef.current = {
@@ -1521,7 +1692,7 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
         panX: pan.x,
         panY: pan.y
       }
-      canvas.setPointerCapture(event.pointerId)
+      capturePointer(canvas, event.pointerId)
       return
     }
 
@@ -1538,6 +1709,34 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
         setPaintColor(picked)
         setEyedropper(false)
         notify(`已取色 ${picked.toUpperCase()}`)
+        return
+      }
+
+      if (event.pointerType === 'touch') {
+        const pointerId = event.pointerId
+        brushHoldRef.current = {
+          pointerId,
+          startClientX: event.clientX,
+          startClientY: event.clientY,
+          startPoint: point,
+          timer: window.setTimeout(() => {
+            const hold = brushHoldRef.current
+            if (!hold || hold.pointerId !== pointerId) return
+            hold.picked = true
+            const target = canvasRef.current
+            if (!target) return
+            const pickedColor = pickColorAt(hold.startPoint, target)
+            if (!pickedColor) {
+              notify('这里没有颜色，换个位置试试')
+              return
+            }
+            setPaintColor(pickedColor)
+            setEyedropper(false)
+            notify(`已取色 ${pickedColor.toUpperCase()}`)
+          }, 500),
+          picked: false
+        }
+        capturePointer(canvas, pointerId)
         return
       }
 
@@ -1582,7 +1781,7 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
         startY: imageY,
         startCrop: crop
       }
-      canvas.setPointerCapture(event.pointerId)
+      capturePointer(canvas, event.pointerId)
       return
     }
 
@@ -1593,7 +1792,7 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
       mosaicDragRef.current = true
       mosaicLastRef.current = null
       paintMosaicPoint(pointFromEvent(event), canvas)
-      canvas.setPointerCapture(event.pointerId)
+      capturePointer(canvas, event.pointerId)
       return
     }
 
@@ -1630,11 +1829,40 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
       offsetX: point.x - layer.x * canvas.width,
       offsetY: point.y - layer.y * canvas.height
     }
-    canvas.setPointerCapture(event.pointerId)
+    capturePointer(canvas, event.pointerId)
   }
 
   function handlePointerMove(event: PointerEvent<HTMLCanvasElement>) {
     const canvas = event.currentTarget
+
+    if (
+      event.pointerType === 'touch' &&
+      gesturePointersRef.current.has(event.pointerId)
+    ) {
+      gesturePointersRef.current.set(event.pointerId, {
+        x: event.clientX,
+        y: event.clientY
+      })
+
+      if (pinchRef.current && gesturePointersRef.current.size >= 2) {
+        updatePinch()
+        return
+      }
+
+      if (suppressToolRef.current) return
+
+      const hold = brushHoldRef.current
+      if (hold && hold.pointerId === event.pointerId) {
+        if (hold.picked) return
+        const moved = Math.hypot(
+          event.clientX - hold.startClientX,
+          event.clientY - hold.startClientY
+        )
+        if (moved < 8) return
+        clearBrushHold()
+        startBrushStroke(hold.startPoint, canvas, event.pointerId)
+      }
+    }
 
     const panDrag = panDragRef.current
     if (panDrag && tab === 'view') {
@@ -1721,6 +1949,45 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
   }
 
   function handlePointerUp(event: PointerEvent<HTMLCanvasElement>) {
+    const hold = brushHoldRef.current
+    if (hold && hold.pointerId === event.pointerId) {
+      window.clearTimeout(hold.timer)
+      brushHoldRef.current = null
+      if (!hold.picked && !suppressToolRef.current) {
+        startBrushStroke(hold.startPoint, event.currentTarget, event.pointerId)
+      }
+    }
+
+    if (event.pointerType === 'touch') {
+      gesturePointersRef.current.delete(event.pointerId)
+      if (gesturePointersRef.current.size < 2) pinchRef.current = null
+      if (gesturePointersRef.current.size === 0) suppressToolRef.current = false
+    }
+
+    dragRef.current = null
+    cropDragRef.current = null
+    mosaicDragRef.current = false
+    mosaicLastRef.current = null
+    brushDragRef.current = null
+    panDragRef.current = null
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId)
+    }
+  }
+
+  function handlePointerCancel(event: PointerEvent<HTMLCanvasElement>) {
+    const hold = brushHoldRef.current
+    if (hold && hold.pointerId === event.pointerId) {
+      window.clearTimeout(hold.timer)
+      brushHoldRef.current = null
+    }
+
+    if (event.pointerType === 'touch') {
+      gesturePointersRef.current.delete(event.pointerId)
+      if (gesturePointersRef.current.size < 2) pinchRef.current = null
+      if (gesturePointersRef.current.size === 0) suppressToolRef.current = false
+    }
+
     dragRef.current = null
     cropDragRef.current = null
     mosaicDragRef.current = false
@@ -1907,13 +2174,18 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
             >
               <canvas
                 ref={canvasRef}
+                style={
+                  fitSize
+                    ? { width: `${fitSize.width}px`, height: `${fitSize.height}px` }
+                    : undefined
+                }
                 className={`editor-canvas ${tab === 'crop' ? 'cropping' : ''} ${
                   tab === 'brush' || (tab === 'mosaic' && mosaicActive) ? 'painting' : ''
                 } ${tab === 'view' && panMode ? 'panning' : ''}`}
                 onPointerDown={handlePointerDown}
                 onPointerMove={handlePointerMove}
                 onPointerUp={handlePointerUp}
-                onPointerCancel={handlePointerUp}
+                onPointerCancel={handlePointerCancel}
               />
             </div>
           ) : null}
@@ -2205,7 +2477,7 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
 
                     <p className="editor-note">
                       共 {gif.frames.length} 帧，约 {gifDuration.toFixed(1)} 秒；当前第{' '}
-                      {frameIndex + 1} 帧。时间轴支持 Ctrl 多选、Shift 连选和拖动排序；标注可作用于全部帧、当前帧、多选帧或指定范围。帧增删、排序和时长修改也可以撤销。
+                      {frameIndex + 1} 帧。时间轴支持多选、连选和拖动排序；标注可作用于全部帧、当前帧、多选帧或指定范围。帧增删、排序和时长修改也可以撤销。
                     </p>
                   </>
                 )}
@@ -2239,7 +2511,10 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
                   重置画面
                 </button>
                 <p className="editor-note">
-                  当前裁剪 {cropInfo.width}×{cropInfo.height}。Ctrl + 滚轮缩放；抓手模式下拖动平移。
+                  当前裁剪 {cropInfo.width}×{cropInfo.height}。
+                  {isMobile
+                    ? '双指缩放/平移；画笔页长按画面取色。'
+                    : 'Ctrl + 滚轮缩放；抓手模式下拖动平移。'}
                   旋转或翻转会重置裁剪。
                 </p>
               </section>
@@ -2854,7 +3129,8 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
               </div>
               <p className="editor-note">
                 画笔图层和文字、贴纸一样在「图层」页管理，可调顺序和显隐；
-                橡皮只擦画笔图层，不会擦掉原图。按住 Alt 在画布上也能取色。
+                橡皮只擦画笔图层，不会擦掉原图。
+                {isMobile ? '长按画面取色，也可以点「从画面取色」。' : '按住 Alt 在画布上也能取色。'}
               </p>
             </section>
           )}

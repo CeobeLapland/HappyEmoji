@@ -14,6 +14,27 @@ export type DecodedGif = {
 
 const WECHAT_MAX_BYTES = 500 * 1024
 
+export type GifDecodeLimits = {
+  maxFrames: number
+  maxPixels: number
+}
+
+export class GifTooLargeError extends Error {
+  width: number
+  height: number
+  frames: number
+
+  constructor(width: number, height: number, frames: number) {
+    super(
+      `动图 ${width}×${height}、${frames} 帧，超出当前设备编辑上限；可以返回后直接分享或另存。`
+    )
+    this.name = 'GifTooLargeError'
+    this.width = width
+    this.height = height
+    this.frames = frames
+  }
+}
+
 function createCanvas(width: number, height: number): HTMLCanvasElement {
   const canvas = document.createElement('canvas')
   canvas.width = Math.max(1, width)
@@ -21,15 +42,27 @@ function createCanvas(width: number, height: number): HTMLCanvasElement {
   return canvas
 }
 
-export async function decodeGif(blob: Blob): Promise<DecodedGif | null> {
+export async function decodeGif(
+  blob: Blob,
+  limits?: GifDecodeLimits
+): Promise<DecodedGif | null> {
   const buffer = await blob.arrayBuffer()
   const parsed = parseGIF(buffer)
-  const frames = decompressFrames(parsed, true)
-  if (frames.length === 0) return null
 
   const width = parsed.lsd.width
   const height = parsed.lsd.height
   if (width <= 0 || height <= 0) return null
+
+  if (limits) {
+    const frameCount = parsed.frames.length
+    const totalPixels = width * height * frameCount
+    if (frameCount > limits.maxFrames || totalPixels > limits.maxPixels) {
+      throw new GifTooLargeError(width, height, frameCount)
+    }
+  }
+
+  const frames = decompressFrames(parsed, true)
+  if (frames.length === 0) return null
 
   const base = createCanvas(width, height)
   const ctx = base.getContext('2d')

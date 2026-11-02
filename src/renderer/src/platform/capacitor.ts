@@ -395,6 +395,11 @@ export const capacitorPlatform: Platform = {
     if (!response.ok || !payload) {
       throw new Error(payload?.error ?? `电脑返回 ${response.status}`)
     }
-    return { updated: Number(payload.updated) || 0, collections: Number(payload.collections) || 0 }
+    return {
+      updated: Number(payload.updated) || 0,
+      collections: Number(payload.collections) || 0,
+      deleted: Number(payload.deleted) || 0,
+      restored: Number(payload.restored) || 0
+    }
   }
 }

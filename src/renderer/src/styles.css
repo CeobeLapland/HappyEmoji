@@ -1433,6 +1433,8 @@ button {
 
 .editor-canvas-wrap {
   display: flex;
+  align-items: center;
+  justify-content: center;
   max-width: 100%;
   max-height: 100%;
   padding: 14px;
@@ -3044,6 +3046,11 @@ body {
   border-color: var(--accent);
 }
 
+.lan-input:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
 .lan-url {
   margin: 4px 0 0;
   color: var(--ink);
@@ -3075,4 +3082,655 @@ body {
   width: 100%;
   height: 38px;
   font-size: 16px;
+}
+
+/* 我的 */
+.app[data-profile='true']:not([data-mobile='true']) {
+  grid-template-columns: 220px minmax(0, 1fr);
+}
+
+.content.profile-content {
+  display: block;
+  overflow-y: auto;
+  padding: 0;
+}
+
+.profile-page {
+  width: 100%;
+  max-width: 1040px;
+  margin: 0 auto;
+  padding: 24px;
+}
+
+.profile-hero {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  overflow: hidden;
+  padding: 26px 28px;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background:
+    linear-gradient(135deg, color-mix(in srgb, var(--surface) 86%, var(--accent) 14%), var(--paper-2));
+  animation: profile-rise 0.5s ease both;
+}
+
+.profile-hero-glow {
+  position: absolute;
+  right: -90px;
+  bottom: -150px;
+  width: 320px;
+  height: 320px;
+  border-radius: 50%;
+  background: radial-gradient(circle, var(--accent-soft), transparent 68%);
+  pointer-events: none;
+}
+
+.profile-hero-mark {
+  position: absolute;
+  top: -46px;
+  right: 22px;
+  color: var(--accent);
+  font-family: "Songti SC", "SimSun", serif;
+  font-size: 150px;
+  line-height: 1;
+  opacity: 0.055;
+  pointer-events: none;
+}
+
+.profile-avatar {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 64px;
+  height: 64px;
+  border-radius: 17px;
+  background: var(--accent);
+  box-shadow: 0 12px 26px color-mix(in srgb, var(--accent) 26%, transparent);
+  color: #fff;
+  font-family: "Songti SC", "SimSun", serif;
+  font-size: 30px;
+  font-weight: 600;
+}
+
+.profile-identity {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  gap: 4px;
+}
+
+.profile-eyebrow {
+  color: var(--accent);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+}
+
+.profile-identity h1 {
+  margin: 0;
+  font-family: "Songti SC", "SimSun", serif;
+  font-size: 30px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.profile-identity p {
+  margin: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.6;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.profile-status {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex: none;
+  margin-left: auto;
+  padding: 7px 11px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-raised);
+  color: var(--muted);
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+}
+
+.profile-status i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #b1a99d;
+}
+
+.profile-status.online {
+  color: var(--ink);
+}
+
+.profile-status.online i {
+  background: #4f8a62;
+  box-shadow: 0 0 0 3px color-mix(in srgb, #4f8a62 18%, transparent);
+}
+
+.profile-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin: 16px 0;
+  animation: profile-rise 0.5s 0.06s ease both;
+}
+
+.profile-stat {
+  padding: 15px 17px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+}
+
+.profile-stat-icon {
+  display: flex;
+  margin-bottom: 9px;
+  color: var(--accent);
+  opacity: 0.82;
+}
+
+.profile-stat strong {
+  display: block;
+  font-family: "Songti SC", "SimSun", serif;
+  font-size: 26px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.profile-stat strong.profile-stat-text {
+  padding-top: 5px;
+  font-family: inherit;
+  font-size: 15px;
+  letter-spacing: 0.04em;
+}
+
+.profile-stat > span:last-child {
+  display: block;
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 10px;
+  letter-spacing: 0.1em;
+}
+
+.profile-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.profile-card {
+  min-width: 0;
+  padding: 22px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--surface);
+  animation: profile-rise 0.5s 0.12s ease both;
+}
+
+.profile-account {
+  grid-row: span 2;
+}
+
+.profile-sync {
+  animation-delay: 0.18s;
+}
+
+.profile-device {
+  animation-delay: 0.24s;
+}
+
+.profile-card-head {
+  margin-bottom: 15px;
+}
+
+.profile-card-kicker {
+  display: block;
+  margin-bottom: 6px;
+  color: var(--accent);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.18em;
+}
+
+.profile-card h2 {
+  margin: 0;
+  font-family: "Songti SC", "SimSun", serif;
+  font-size: 21px;
+  font-weight: 600;
+}
+
+.profile-card-head p {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.7;
+}
+
+.profile-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.profile-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.profile-field > span {
+  color: var(--muted);
+  font-size: 10.5px;
+  letter-spacing: 0.06em;
+}
+
+.profile-input {
+  height: 38px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  outline: none;
+  background: var(--surface-soft);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 13px;
+}
+
+.profile-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.profile-form-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.profile-form-hint {
+  margin: 2px 0 0;
+  color: #a39c8f;
+  font-size: 10.5px;
+  line-height: 1.7;
+}
+
+.profile-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 38px;
+  padding: 0 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition:
+    border-color 0.16s ease,
+    background 0.16s ease,
+    color 0.16s ease;
+}
+
+.profile-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.profile-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.profile-btn.primary {
+  flex: 1;
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #fff;
+}
+
+.profile-btn.primary:hover {
+  background: color-mix(in srgb, var(--accent) 86%, #000);
+  color: #fff;
+}
+
+.profile-btn.ghost {
+  flex: 1;
+}
+
+.profile-btn.danger-ghost {
+  color: var(--accent);
+  background: transparent;
+}
+
+.profile-btn.danger-ghost:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.profile-account-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px;
+  border: 1px dashed var(--line);
+  border-radius: 12px;
+  background: var(--surface-soft);
+}
+
+.profile-account-avatar {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: "Songti SC", "SimSun", serif;
+  font-size: 20px;
+  font-weight: 600;
+}
+
+.profile-account-copy {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  gap: 3px;
+}
+
+.profile-account-copy strong {
+  overflow: hidden;
+  font-size: 14px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.profile-account-copy span {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.profile-account-role {
+  flex: none;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 9.5px;
+  letter-spacing: 0.06em;
+}
+
+.profile-account-server {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--paper-2);
+  color: var(--muted);
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-size: 11px;
+  word-break: break-all;
+}
+
+.profile-account-actions {
+  display: flex;
+  margin-top: 16px;
+}
+
+.profile-sync-state {
+  display: flex;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-soft);
+}
+
+.profile-sync-state.ready {
+  border-color: color-mix(in srgb, var(--accent) 34%, var(--line));
+}
+
+.profile-sync-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.profile-sync-state > div {
+  min-width: 0;
+}
+
+.profile-sync-state strong {
+  display: block;
+  font-size: 12.5px;
+}
+
+.profile-sync-state p {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.6;
+}
+
+.profile-sync-btn {
+  width: 100%;
+  margin-top: 14px;
+}
+
+.profile-device-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.profile-device-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 0;
+  border-top: 1px dashed var(--line);
+  font-size: 11.5px;
+}
+
+.profile-device-row:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.profile-device-row > span {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--muted);
+}
+
+.profile-device-row strong {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.profile-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-family: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.profile-link:hover {
+  text-decoration: underline;
+}
+
+.profile-topbar {
+  justify-content: space-between;
+}
+
+.profile-topbar-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.profile-topbar-copy strong {
+  font-family: "Songti SC", "SimSun", serif;
+  font-size: 19px;
+  font-weight: 600;
+}
+
+.profile-topbar-copy small {
+  color: var(--muted);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+}
+
+.profile-spin {
+  animation: profile-spin 0.9s linear infinite;
+}
+
+@keyframes profile-rise {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes profile-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .profile-hero,
+  .profile-stats,
+  .profile-card,
+  .profile-spin {
+    animation: none;
+  }
+}
+
+.app[data-mobile='true'] .content.profile-content {
+  padding: 0;
+}
+
+.app[data-mobile='true'] .profile-page {
+  padding: 14px 12px 22px;
+}
+
+.app[data-mobile='true'] .profile-hero {
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 14px;
+  padding: 20px;
+}
+
+.app[data-mobile='true'] .profile-hero-mark {
+  top: -24px;
+  right: 12px;
+  font-size: 108px;
+}
+
+.app[data-mobile='true'] .profile-avatar {
+  width: 52px;
+  height: 52px;
+  border-radius: 14px;
+  font-size: 24px;
+}
+
+.app[data-mobile='true'] .profile-identity h1 {
+  font-size: 24px;
+}
+
+.app[data-mobile='true'] .profile-identity p {
+  font-size: 11px;
+  white-space: normal;
+}
+
+.app[data-mobile='true'] .profile-status {
+  margin-left: 0;
+}
+
+.app[data-mobile='true'] .profile-stats {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin: 12px 0;
+}
+
+.app[data-mobile='true'] .profile-stat {
+  padding: 13px 14px;
+}
+
+.app[data-mobile='true'] .profile-stat strong {
+  font-size: 23px;
+}
+
+.app[data-mobile='true'] .profile-layout {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+
+.app[data-mobile='true'] .profile-account {
+  grid-row: auto;
+}
+
+.app[data-mobile='true'] .profile-card {
+  padding: 18px;
+}
+
+.app[data-mobile='true'] .profile-input {
+  height: 42px;
+  font-size: 16px;
+}
+
+.app[data-mobile='true'] .profile-btn {
+  height: 42px;
+  font-size: 13px;
+}
+
+.app[data-mobile='true'] .mobile-nav {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+.app[data-mobile='true'] .profile-topbar {
+  flex-wrap: nowrap;
+  padding: 8px 12px;
+}
+
+.app[data-mobile='true'] .profile-topbar-copy strong {
+  font-size: 18px;
 }

@@ -1,0 +1,164 @@
+import { DatabaseSync } from 'node:sqlite'
+import { config } from './config.js'
+
+export type UserRow = {
+  id: string
+  username: string
+  password_hash: string
+  display_name: string
+  role: string
+  created_at: number
+}
+
+export type AssetRow = {
+  id: string
+  user_id: string
+  hash: string
+  name: string
+  type: string
+  format: string
+  width: number
+  height: number
+  bytes: number
+  favorite: number
+  tags: string
+  note: string
+  collection_ids: string
+  created_at: number
+  updated_at: number
+  deleted_at: number | null
+  rev: number
+}
+
+export type CollectionRow = {
+  id: string
+  user_id: string
+  name: string
+  created_at: number
+  rev: number
+}
+
+export type TombstoneRow = {
+  user_id: string
+  hash: string
+  deleted_at: number
+  rev: number
+}
+
+export const db = new DatabaseSync(config.dbPath)
+
+db.exec(`
+  PRAGMA journal_mode = WAL;
+  PRAGMA foreign_keys = ON;
+
+  CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    password_hash TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'user',
+    created_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS devices (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    platform TEXT NOT NULL,
+    last_seen_at INTEGER,
+    created_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS user_state (
+    user_id TEXT PRIMARY KEY,
+    revision INTEGER NOT NULL DEFAULT 0
+  );
+
+  CREATE TABLE IF NOT EXISTS blobs (
+    user_id TEXT NOT NULL,
+    hash TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    path TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, hash)
+  );
+
+  CREATE TABLE IF NOT EXISTS assets (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    hash TEXT NOT NULL,
+    name TEXT NOT NULL,
+    type TEXT NOT NULL,
+    format TEXT NOT NULL,
+    width INTEGER NOT NULL DEFAULT 0,
+    height INTEGER NOT NULL DEFAULT 0,
+    bytes INTEGER NOT NULL DEFAULT 0,
+    favorite INTEGER NOT NULL DEFAULT 0,
+    tags TEXT NOT NULL DEFAULT '[]',
+    note TEXT NOT NULL DEFAULT '',
+    collection_ids TEXT NOT NULL DEFAULT '[]',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    deleted_at INTEGER,
+    rev INTEGER NOT NULL,
+    UNIQUE (user_id, hash)
+  );
+
+  CREATE INDEX IF NOT EXISTS assets_by_rev ON assets (user_id, rev);
+  CREATE INDEX IF NOT EXISTS assets_by_hash ON assets (user_id, hash);
+
+  CREATE TABLE IF NOT EXISTS collections (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    rev INTEGER NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS collections_by_rev ON collections (user_id, rev);
+
+  CREATE TABLE IF NOT EXISTS tombstones (
+    user_id TEXT NOT NULL,
+    hash TEXT NOT NULL,
+    deleted_at INTEGER NOT NULL,
+    rev INTEGER NOT NULL,
+    PRIMARY KEY (user_id, hash)
+  );
+
+  CREATE INDEX IF NOT EXISTS tombstones_by_rev ON tombstones (user_id, rev);
+`)
+
+export function getRevision(userId: string): number {
+  const row = db
+    .prepare('SELECT revision FROM user_state WHERE user_id = ?')
+    .get(userId) as { revision: number } | undefined
+  return Number(row?.revision ?? 0)
+}
+
+export function bumpRevision(userId: string): number {
+  db.prepare('UPDATE user_state SET revision = revision + 1 WHERE user_id = ?').run(userId)
+  return getRevision(userId)
+}
+
+export function getUser(userId: string): UserRow | undefined {
+  return db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as UserRow | undefined
+}
+
+export function getUserByUsername(username: string): UserRow | undefined {
+  return db.prepare('SELECT * FROM users WHERE username = ?').get(username) as
+    | UserRow
+    | undefined
+}
+
+export function getAssetByHash(userId: string, hash: string): AssetRow | undefined {
+  return db
+    .prepare('SELECT * FROM assets WHERE user_id = ? AND hash = ?')
+    .get(userId, hash) as AssetRow | undefined
+}
+
+export function getBlob(userId: string, hash: string): { path: string; size: number } | undefined {
+  const row = db
+    .prepare('SELECT path, size FROM blobs WHERE user_id = ? AND hash = ?')
+    .get(userId, hash) as { path: string; size: number } | undefined
+  return row
+}

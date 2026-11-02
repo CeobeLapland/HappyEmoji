@@ -14,6 +14,11 @@ export type EditorDraft = {
   state: EditorDraftState
 }
 
+export type Tombstone = {
+  hash: string
+  deletedAt: number
+}
+
 interface HappyDB extends DBSchema {
   assets: {
     key: string
@@ -39,13 +44,17 @@ interface HappyDB extends DBSchema {
     key: string
     value: EditorDraft
   }
+  tombstones: {
+    key: string
+    value: Tombstone
+  }
 }
 
 let dbPromise: Promise<IDBPDatabase<HappyDB>> | undefined
 
 export function getDb(): Promise<IDBPDatabase<HappyDB>> {
   if (!dbPromise) {
-    dbPromise = openDB<HappyDB>('happyemoji', 3, {
+    dbPromise = openDB<HappyDB>('happyemoji', 4, {
       upgrade(db, oldVersion) {
         if (oldVersion < 1) {
           const assets = db.createObjectStore('assets', { keyPath: 'id' })
@@ -60,6 +69,9 @@ export function getDb(): Promise<IDBPDatabase<HappyDB>> {
         }
         if (oldVersion < 3) {
           db.createObjectStore('drafts', { keyPath: 'assetId' })
+        }
+        if (oldVersion < 4) {
+          db.createObjectStore('tombstones', { keyPath: 'hash' })
         }
       }
     })
@@ -193,11 +205,60 @@ export async function deleteDraft(assetId: string): Promise<void> {
   await db.delete('drafts', assetId)
 }
 
+export async function listTombstones(): Promise<Tombstone[]> {
+  const db = await getDb()
+  const [stored, deleted] = await Promise.all([db.getAll('tombstones'), listDeletedAssets()])
+  const map = new Map<string, Tombstone>(stored.map((item) => [item.hash, item]))
+
+  for (const asset of deleted) {
+    if (asset.deletedAt === undefined) continue
+    const existing = map.get(asset.hash)
+    if (!existing || existing.deletedAt < asset.deletedAt) {
+      map.set(asset.hash, { hash: asset.hash, deletedAt: asset.deletedAt })
+    }
+  }
+
+  return Array.from(map.values())
+}
+
+export async function getTombstone(hash: string): Promise<Tombstone | undefined> {
+  const db = await getDb()
+  const stored = await db.get('tombstones', hash)
+  const asset = await findByHash(hash)
+  if (asset?.deletedAt !== undefined) {
+    if (!stored || stored.deletedAt < asset.deletedAt) {
+      return { hash, deletedAt: asset.deletedAt }
+    }
+  }
+  return stored
+}
+
+export async function recordTombstone(hash: string, deletedAt: number): Promise<void> {
+  const db = await getDb()
+  const existing = await db.get('tombstones', hash)
+  if (existing && existing.deletedAt >= deletedAt) return
+  await db.put('tombstones', { hash, deletedAt })
+}
+
+export async function deleteTombstone(hash: string): Promise<void> {
+  const db = await getDb()
+  await db.delete('tombstones', hash)
+}
+
 export async function deleteAssetsPermanently(ids: string[]): Promise<void> {
   if (ids.length === 0) return
   const db = await getDb()
-  const tx = db.transaction(['assets', 'blobs'], 'readwrite')
+  const tx = db.transaction(['assets', 'blobs', 'tombstones'], 'readwrite')
+  const now = Date.now()
+  const tombstones = tx.objectStore('tombstones')
   for (const id of ids) {
+    const asset = await tx.objectStore('assets').get(id)
+    if (asset) {
+      const existing = await tombstones.get(asset.hash)
+      if (!existing || existing.deletedAt < now) {
+        await tombstones.put({ hash: asset.hash, deletedAt: now })
+      }
+    }
     tx.objectStore('assets').delete(id)
     tx.objectStore('blobs').delete(id)
   }
