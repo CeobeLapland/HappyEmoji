@@ -119,13 +119,19 @@ tags(string[]), collectionIds(string[]), note, createdAt, favorite, deletedAt?
 ### 像素工坊（桌面端）
 
 - `pixel-studio/` 是 PixelsImage 的源码拷贝（只读上游，不在原仓库改动）。它的 `core/` 是纯函数的转换/编辑引擎，UI 仍是完整的 PixelsImage 页面。
-- 构建：`npm run pixel:build` 在 `pixel-studio/` 里跑 `tsc --noEmit` + `vite build --mode offline`，用 `vite-plugin-singlefile` 生成单文件 `dist-offline/index.html`（约 475KB）和转换 Worker，然后复制到 `src/renderer/public/pixel-studio/`。electron-vite 会把 `public` 复制到 `out/renderer`，Capacitor 的 `webDir` 也是 `out/renderer`，所以同一份资源两端都有。
+- 构建：`npm run pixel:build` 在 `pixel-studio/` 里跑 `tsc --noEmit` + `vite build --mode offline`，用 `vite-plugin-singlefile` 生成单文件 `dist-offline/index.html`（约 480KB）和转换 Worker，然后复制到 `src/renderer/public/pixel-studio/`。electron-vite 会把 `public` 复制到 `out/renderer`，Capacitor 的 `webDir` 也是 `out/renderer`，所以同一份资源两端都有。
 - 宿主模式：iframe 用 `?host=happyemoji&theme=light|dark` 打开。`src/host.ts` 只在这组参数下生效，负责监听父窗口消息、载入图片、同步主题色和发送 PNG。
-- 消息协议：父窗口 → iframe 发送 `happyemoji:image`（name/mime/ArrayBuffer）与 `happyemoji:theme`（theme/accent）；iframe → 父窗口发送 `pixel-studio:ready`、`pixel-studio:save`（PNG ArrayBuffer）与 `pixel-studio:close`。ArrayBuffer 用 transfer，避免大图复制。
+- 表情包预设：`pixel-studio/src/emojiPresets.ts` 定义 48 格、微信 60 格（4x→240）、GameBoy、PICO-8 四套参数，统一自动取色 16 色、去白底、透明底 PNG。`applyEmojiPreset` 直接写 store 的 settings 并设置 PNG 导出倍数；`waitForPresetResult` 轮询到目标尺寸、调色板与结果对象都更新后才允许保存，避免把上一套预设的结果存出去。
+- 一键模式：详情页「一键像素化」用 `?quick=1` 打开 iframe，并把 iframe `visibility: hidden`，只显示宿主处理中遮罩。PixelsImage 载入图片后自动套用微信 240 预设、等待转换完成并调用 `saveToHost`；失败时通过 `pixel-studio:error` 回传，宿主显示错误层。
+- 动图模式：详情页动图用 `?quick=1&animated=1` 打开。PixelsImage 不载入单图，而是把原始 GIF/WebP 交给 `addBatchFiles` 拆帧入队，套用同一份 `batchSettings` 后跑 `runBatch`，再用 `core/gif/encode.ts` 的 `encodeGif` 合成 GIF（保留每帧原始时长、无限循环、保留透明、按预设倍数放大），最后发回宿主保存。帧数多时整个流程可能超过 20 秒，宿主超时设为 60 秒。
+- 逐帧编辑模式：动图用 `?animated=1`（不带 `quick`）打开完整工坊。宿主桥接仍把 GIF 拆帧入队并跑批量，但保留队列，并把第一帧通过 `editBatchItem` 送进主编辑器；BatchPanel 在动画宿主模式下默认展开，并自动展开当前帧，露出「写回队列」。用户改完写回后，点击 BatchPanel 里的「保存动图到图库」，由 `saveBatchGifToHost` 复用同一套 GIF 编码逻辑发回宿主。
+- 像素草稿：静态工坊顶栏「存草稿」用 `buildProject` 把源图（内嵌 PNG data URL）、参数、调色板、`baseGrid` 与手改层序列化成 `.pixproj` 文本，通过 `pixel-studio:draft` 发回宿主；宿主存入 IndexedDB 的 `pixelDrafts`（库版本 6，按 assetId 键）。再次打开同一张表情时，宿主读取草稿并显示「恢复草稿 / 从头开始」，「恢复」把文本通过 `happyemoji:draft` 发回 iframe，由 `loadProjectFile(file, {quiet:true})` 还原；保存新图或选择从头开始会删除该草稿。逐帧编辑的批量队列暂不做草稿。
+- 批量像素化：宿主用 `?batch=1` 打开离屏工坊，把选中的原图依次读出后一次性发送 `happyemoji:batch`（`preset` + `items[]`，每项含 id/name/mime/animated/ArrayBuffer）；iframe 串行处理，静图走批量队列逐张转换后导出 PNG，动图复用拆帧 + 批量队列 + `encodeFramesAsGif` 合成 GIF，每完成一张就回传 `pixel-studio:batch-save`，并发送 `batch-progress` / `batch-fail` / `batch-done`。宿主每收到一张就调用 `saveExport` 入库，完成后汇总成功与失败张数。静图走队列而不是单图编辑器，避免上一张的异步结果覆盖下一张的 `baseGrid`。
+- 消息协议：父窗口 → iframe 发送 `happyemoji:image`（name/mime/ArrayBuffer）、`happyemoji:theme`（theme/accent）、`happyemoji:draft`（text）与 `happyemoji:batch`（preset/items）；iframe → 父窗口发送 `pixel-studio:ready`、`pixel-studio:save`（PNG/GIF ArrayBuffer）、`pixel-studio:draft`（text）、`pixel-studio:batch-save/progress/fail/done`、`pixel-studio:error` 与 `pixel-studio:close`。ArrayBuffer 用 transfer，避免大图复制；宿主桥接把 image/draft/batch 任务串行排队，防止草稿与图片并发覆盖 store 的 source。
 - 父页面 `components/PixelStudio.tsx`：从 `getOriginal(asset.id)` 读原图 → `ArrayBuffer` → `postMessage`；保存时把字节包成 Blob 交给 `saveExport`，自动做 SHA-256 去重、缩略图和新资产写入；关闭时卸载 iframe。
 - 主题：`pixel-studio/src/styles/host.css` 增加 `:root[data-theme='light']` 映射到 HappyEmoji 的浅色色板，并把父窗口的 `--accent` 设为 iframe 的强调色；`components/canvasDraw.ts` 改成运行时读 `--checker-a`、`--checker-b`、`--accent`、`--accent-soft`、`--accent-line`，画布棋盘格、选区、笔刷光标都跟随主题。
 - 打包验证：安装版从 `app.asar/out/renderer/pixel-studio/index.html` 载入 iframe，`postMessage`、图片载入、转换与保存均通过。`file://` 下外部 Worker 可能被拦，PixelsImage 自带主线程降级；表情尺寸下转换耗时约 20ms，可接受。
-- 限制：只从静态表情入口打开，GIF/WebP 不显示「像素编辑」；Android 入口隐藏；内置页面的批量、蓝图、Aseprite 等面板仍存在；没有像素草稿或 `.pixproj` 接入 HappyEmoji 草稿体系。
+- 限制：动图逐帧手绘改的是批量队列里的帧画布，保存时按原帧时长合成 GIF，批量队列暂不存草稿；Android 入口隐藏；内置页面的批量、蓝图、Aseprite 等面板仍存在。
 
 ### 发送
 

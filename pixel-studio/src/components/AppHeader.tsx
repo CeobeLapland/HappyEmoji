@@ -2,7 +2,13 @@ import { useRef, type ChangeEvent, type JSX } from 'react';
 
 import { formatBytes } from '@/core/image';
 import { PROJECT_EXTENSION } from '@/core/project';
-import { isHostMode, requestClose, saveToHost } from '@/host';
+import {
+  isAnimatedHostMode,
+  isHostMode,
+  requestClose,
+  saveDraftToHost,
+  saveToHost,
+} from '@/host';
 import { useApp } from '@/state/store';
 import { BRAND_MARK, PixelIcon } from './PixelIcon';
 
@@ -96,6 +102,17 @@ export function AppHeader(): JSX.Element {
               打开存档
             </button>
           </>
+        )}
+        {host && !isAnimatedHostMode() && (
+          <button
+            type="button"
+            className="btn"
+            disabled={!source}
+            title="把源图、参数、调色板与手改存成 HappyEmoji 像素草稿"
+            onClick={() => void saveDraftToHost()}
+          >
+            存草稿
+          </button>
         )}
         {host && (
           <button

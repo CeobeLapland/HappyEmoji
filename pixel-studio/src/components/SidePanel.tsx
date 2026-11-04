@@ -2,6 +2,8 @@ import { useEffect, useRef, type JSX } from 'react';
 
 import { formatBytes } from '@/core/image';
 import { isPreprocessIdentity } from '@/core/preprocess';
+import { EMOJI_PRESETS } from '@/emojiPresets';
+import { applyPreset, applyPresetAndSave, isAnimatedHostMode, isHostMode } from '@/host';
 import { useApp } from '@/state/store';
 import { BatchPanel } from './BatchPanel';
 import { ComparePanel } from './ComparePanel';
@@ -86,6 +88,32 @@ export function SidePanel(): JSX.Element {
   return (
     <aside className="panel" data-collapsed={panelCollapsed ? 'true' : undefined}>
       <div className="panel__scroll">
+        {isHostMode() && !isAnimatedHostMode() && (
+          <Section title="表情包预设" defaultOpen>
+            <div className="emoji-presets">
+              {EMOJI_PRESETS.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  className="btn"
+                  title={preset.hint}
+                  onClick={() => applyPreset(preset.id)}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              className="btn btn--primary emoji-presets__save"
+              title="套用「微信 240」，等转换完成后直接保存到图库"
+              onClick={() => void applyPresetAndSave('wechat240')}
+            >
+              微信 240 一键导出
+            </button>
+          </Section>
+        )}
+
         <Section title="源图" badge={source ? <span className="badge">已载入</span> : undefined}>
           <SourceThumb />
           {source ? (
@@ -179,7 +207,7 @@ export function SidePanel(): JSX.Element {
 
         <Section
           title="批量处理"
-          defaultOpen={false}
+          defaultOpen={isAnimatedHostMode()}
           badge={
             batchTotal > 0 ? (
               <span className="badge">

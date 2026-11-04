@@ -6,6 +6,7 @@ import { gridToImageData } from '@/core/composite';
 import { ACCEPTED_TYPES, formatBytes } from '@/core/image';
 import type { Palette } from '@/core/types';
 import { BUILTIN_PALETTES } from '@/palettes/builtin';
+import { isAnimatedHostMode, saveBatchGifToHost } from '@/host';
 import { useApp } from '@/state/store';
 import { Field, NumberField, Segmented, TextField, Toggle } from './controls';
 import { DITHER_OPTIONS, SAMPLING_OPTIONS, SIZE_PRESETS } from './convertOptions';
@@ -144,6 +145,11 @@ export function BatchPanel(): JSX.Element {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [presetName, setPresetName] = useState('');
   const [hot, setHot] = useState(false);
+
+  // 逐帧编辑模式下，正在编辑器里的那一帧自动展开，直接露出「写回队列」
+  useEffect(() => {
+    if (isAnimatedHostMode() && activeId) setExpandedId(activeId);
+  }, [activeId]);
 
   const stats = useMemo(() => summarize(items), [items]);
   const doneItems = useMemo(
@@ -488,6 +494,27 @@ export function BatchPanel(): JSX.Element {
           沿用<b>同步过来的那一份</b>。要改就在「转换」面板调好，再点一次同步。
         </p>
       </div>
+
+      {/* ------------------------------ 保存到 HappyEmoji ------------------------------ */}
+      {isAnimatedHostMode() && (
+        <div className="batch__group">
+          <h3 className="batch__groupTitle">保存到 HappyEmoji</h3>
+          <p className="note note--tight">
+            逐帧编辑：展开某一帧，点「在编辑器中打开」；改完点「写回队列」覆盖这一帧；
+            最后点下面按钮合成 GIF。
+          </p>
+          <button
+            type="button"
+            className="btn btn--primary btn--block"
+            disabled={doneItems.length === 0}
+            onClick={saveBatchGifToHost}
+          >
+            {doneItems.length === 0
+              ? '还没有可保存的帧'
+              : `保存动图到图库（${doneItems.length} 帧）`}
+          </button>
+        </div>
+      )}
 
       {/* ------------------------------ 导出 ------------------------------ */}
       <div className="batch__group">

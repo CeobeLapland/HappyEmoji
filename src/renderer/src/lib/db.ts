@@ -14,6 +14,13 @@ export type EditorDraft = {
   state: EditorDraftState
 }
 
+export type PixelDraft = {
+  assetId: string
+  updatedAt: number
+  /** `.pixproj` 文本：源图、参数、调色板与手改 */
+  text: string
+}
+
 export type Tombstone = {
   hash: string
   deletedAt: number
@@ -44,6 +51,10 @@ interface HappyDB extends DBSchema {
     key: string
     value: EditorDraft
   }
+  pixelDrafts: {
+    key: string
+    value: PixelDraft
+  }
   tombstones: {
     key: string
     value: Tombstone
@@ -58,7 +69,7 @@ let dbPromise: Promise<IDBPDatabase<HappyDB>> | undefined
 
 export function getDb(): Promise<IDBPDatabase<HappyDB>> {
   if (!dbPromise) {
-    dbPromise = openDB<HappyDB>('happyemoji', 5, {
+    dbPromise = openDB<HappyDB>('happyemoji', 6, {
       upgrade(db, oldVersion) {
         if (oldVersion < 1) {
           const assets = db.createObjectStore('assets', { keyPath: 'id' })
@@ -79,6 +90,9 @@ export function getDb(): Promise<IDBPDatabase<HappyDB>> {
         }
         if (oldVersion < 5) {
           db.createObjectStore('conflicts')
+        }
+        if (oldVersion < 6) {
+          db.createObjectStore('pixelDrafts', { keyPath: 'assetId' })
         }
       }
     })
@@ -212,6 +226,21 @@ export async function deleteDraft(assetId: string): Promise<void> {
   await db.delete('drafts', assetId)
 }
 
+export async function getPixelDraft(assetId: string): Promise<PixelDraft | undefined> {
+  const db = await getDb()
+  return db.get('pixelDrafts', assetId)
+}
+
+export async function savePixelDraft(assetId: string, text: string): Promise<void> {
+  const db = await getDb()
+  await db.put('pixelDrafts', { assetId, updatedAt: Date.now(), text })
+}
+
+export async function deletePixelDraft(assetId: string): Promise<void> {
+  const db = await getDb()
+  await db.delete('pixelDrafts', assetId)
+}
+
 export async function listTombstones(): Promise<Tombstone[]> {
   const db = await getDb()
   const [stored, deleted] = await Promise.all([db.getAll('tombstones'), listDeletedAssets()])
@@ -285,7 +314,10 @@ export async function deleteConflict(hash: string): Promise<void> {
 export async function deleteAssetsPermanently(ids: string[]): Promise<void> {
   if (ids.length === 0) return
   const db = await getDb()
-  const tx = db.transaction(['assets', 'blobs', 'tombstones'], 'readwrite')
+  const tx = db.transaction(
+    ['assets', 'blobs', 'drafts', 'pixelDrafts', 'tombstones'],
+    'readwrite'
+  )
   const now = Date.now()
   const tombstones = tx.objectStore('tombstones')
   for (const id of ids) {
@@ -298,6 +330,8 @@ export async function deleteAssetsPermanently(ids: string[]): Promise<void> {
     }
     tx.objectStore('assets').delete(id)
     tx.objectStore('blobs').delete(id)
+    tx.objectStore('drafts').delete(id)
+    tx.objectStore('pixelDrafts').delete(id)
   }
   await tx.done
 }

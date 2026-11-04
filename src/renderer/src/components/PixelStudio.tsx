@@ -1,10 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { getOriginal } from '../lib/db'
+import {
+  deletePixelDraft,
+  getOriginal,
+  getPixelDraft,
+  savePixelDraft,
+  type PixelDraft
+} from '../lib/db'
 import { useLibrary } from '../lib/library'
 import type { Asset } from '../lib/types'
 
 type PixelStudioProps = {
   asset: Asset
+  quick?: boolean
+  animated?: boolean
   onClose: () => void
   onSaved: (id: string) => void
 }
@@ -20,6 +28,10 @@ type HostSaveMessage = {
   name?: string
   mime?: string
   bytes?: ArrayBuffer
+  message?: string
+  text?: string
+  savedAt?: number
+  editedCount?: number
 }
 
 function currentTheme(): 'light' | 'dark' {
@@ -30,7 +42,13 @@ function accentColor(): string {
   return getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()
 }
 
-export default function PixelStudio({ asset, onClose, onSaved }: PixelStudioProps) {
+export default function PixelStudio({
+  asset,
+  quick = false,
+  animated = false,
+  onClose,
+  onSaved
+}: PixelStudioProps) {
   const saveExport = useLibrary((state) => state.saveExport)
   const notify = useLibrary((state) => state.notify)
   const iframeRef = useRef<HTMLIFrameElement>(null)
@@ -38,15 +56,44 @@ export default function PixelStudio({ asset, onClose, onSaved }: PixelStudioProp
   const readyRef = useRef(false)
   const sentRef = useRef(false)
   const savingRef = useRef(false)
+  const finishedRef = useRef(false)
   const [ready, setReady] = useState(false)
   const [error, setError] = useState('')
+  const [draftPrompt, setDraftPrompt] = useState<PixelDraft | null>(null)
 
   const frameSrc = useMemo(() => {
     const url = new URL('pixel-studio/index.html', window.location.href)
     url.searchParams.set('host', 'happyemoji')
     url.searchParams.set('theme', currentTheme())
+    if (quick) url.searchParams.set('quick', '1')
+    if (animated) url.searchParams.set('animated', '1')
     return url.toString()
-  }, [])
+  }, [quick, animated])
+
+  useEffect(() => {
+    if (quick || animated) return
+    let disposed = false
+    void getPixelDraft(asset.id)
+      .then((draft) => {
+        if (!disposed && draft && draft.text) setDraftPrompt(draft)
+      })
+      .catch(() => {})
+    return () => {
+      disposed = true
+    }
+  }, [asset.id, quick, animated])
+
+  function restoreDraft(): void {
+    const text = draftPrompt?.text
+    if (!text) return
+    iframeRef.current?.contentWindow?.postMessage({ type: 'happyemoji:draft', text }, '*')
+    setDraftPrompt(null)
+  }
+
+  function discardDraft(): void {
+    void deletePixelDraft(asset.id).catch(() => {})
+    setDraftPrompt(null)
+  }
 
   useEffect(() => {
     let disposed = false
@@ -103,13 +150,19 @@ export default function PixelStudio({ asset, onClose, onSaved }: PixelStudioProp
         const blob = new Blob([data.bytes], {
           type: data.mime && data.mime.startsWith('image/') ? data.mime : 'image/png'
         })
+        const isGif = data.mime === 'image/gif'
         const stem = asset.name.replace(/\.([a-z0-9]+)$/i, '') || '像素表情'
-        const name = `${stem.slice(0, 60)}_像素.png`
+        const name = `${stem.slice(0, 60)}${isGif ? '_像素动图' : '_像素'}.${isGif ? 'gif' : 'png'}`
         const id = await saveExport(blob, name)
-        notify('像素表情已保存到图库')
+        if (!quick) void deletePixelDraft(asset.id).catch(() => {})
+        notify(
+          isGif ? '已生成像素动图' : quick ? '已生成像素表情' : '像素表情已保存到图库'
+        )
         onSaved(id)
       } catch (saveError) {
-        notify(saveError instanceof Error ? saveError.message : '保存像素表情失败')
+        const message = saveError instanceof Error ? saveError.message : '保存像素表情失败'
+        notify(message)
+        setError(message)
       } finally {
         savingRef.current = false
       }
@@ -120,24 +173,43 @@ export default function PixelStudio({ asset, onClose, onSaved }: PixelStudioProp
       if (!iframe || event.source !== iframe.contentWindow) return
       const data = (event.data ?? {}) as HostSaveMessage
       if (data.type === 'pixel-studio:ready') {
-        clearLoadTimer()
+        if (!quick) clearLoadTimer()
         readyRef.current = true
         setReady(true)
         sendTheme()
         sendImage()
       } else if (data.type === 'pixel-studio:save') {
+        finishedRef.current = true
+        clearLoadTimer()
         void saveFromHost(data)
+      } else if (data.type === 'pixel-studio:draft') {
+        const text = data.text
+        if (typeof text !== 'string' || text === '') return
+        void savePixelDraft(asset.id, text)
+          .then(() => notify('像素草稿已保存，下次打开可继续修改'))
+          .catch(() => notify('像素草稿保存失败'))
+      } else if (data.type === 'pixel-studio:error') {
+        finishedRef.current = true
+        clearLoadTimer()
+        setError(data.message?.trim() || '像素化失败，请重试')
       } else if (data.type === 'pixel-studio:close') {
+        finishedRef.current = true
+        clearLoadTimer()
         onClose()
       }
     }
 
     window.addEventListener('message', onMessage)
     loadTimer = window.setTimeout(() => {
-      if (!disposed && !readyRef.current) {
+      if (disposed) return
+      if (quick) {
+        if (!finishedRef.current) {
+          setError(animated ? '动图像素化超时，请返回后重试' : '像素化超时，请返回后重试')
+        }
+      } else if (!readyRef.current) {
         setError('像素工坊加载超时，请返回后重试')
       }
-    }, 10000)
+    }, quick ? (animated ? 60000 : 20000) : 15000)
     void prepareImage()
 
     return () => {
@@ -152,13 +224,38 @@ export default function PixelStudio({ asset, onClose, onSaved }: PixelStudioProp
     <div className="pixel-studio-overlay">
       <iframe
         ref={iframeRef}
-        className="pixel-studio-frame"
+        className={quick ? 'pixel-studio-frame pixel-studio-frame--quiet' : 'pixel-studio-frame'}
         src={frameSrc}
         title="像素工坊"
       />
-      {!ready && !error && (
+      {!error && (quick || !ready) && (
         <div className="pixel-studio-loading">
-          <span>正在打开像素工坊…</span>
+          <span>
+            {animated
+              ? '正在逐帧像素化…'
+              : quick
+                ? '正在生成像素表情…'
+                : '正在打开像素工坊…'}
+          </span>
+        </div>
+      )}
+      {ready && !error && draftPrompt && (
+        <div className="pixel-studio-loading">
+          <div className="pixel-studio-draft">
+            <h4>发现上次未完成的像素草稿</h4>
+            <p>
+              保存于 {new Date(draftPrompt.updatedAt).toLocaleString('zh-CN')}。
+              要接着上次的像素修改，还是从原图重新开始？
+            </p>
+            <div className="pixel-studio-draft-actions">
+              <button className="profile-btn" type="button" onClick={discardDraft}>
+                从头开始
+              </button>
+              <button className="profile-btn primary" type="button" onClick={restoreDraft}>
+                恢复草稿
+              </button>
+            </div>
+          </div>
         </div>
       )}
       {error && (

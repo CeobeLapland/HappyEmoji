@@ -59,3 +59,18 @@
 :root[data-host='happyemoji'] .status > .status__item:last-child {
   display: none;
 }
+
+:root[data-host='happyemoji'] .emoji-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+:root[data-host='happyemoji'] .emoji-presets .btn {
+  flex: 1 1 42%;
+}
+
+:root[data-host='happyemoji'] .emoji-presets__save {
+  width: 100%;
+  margin-top: 8px;
+}

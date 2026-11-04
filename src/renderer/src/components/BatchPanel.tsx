@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
-import { ImageDown, ScanText, X } from 'lucide-react'
+import { ImageDown, ScanText, Sparkles, X } from 'lucide-react'
 import { useLibrary } from '../lib/library'
 import { platform } from '../platform'
 import type { BatchMode } from '../lib/batch'
+import PixelBatch, { PIXEL_PRESETS, type PixelPresetId } from './PixelBatch'
 
 type Props = {
   ids: string[]
@@ -24,6 +25,8 @@ export default function BatchPanel({ ids, onClose, onDone }: Props) {
   const [autoTag, setAutoTag] = useState(true)
   const [prefix, setPrefix] = useState('')
   const [suffix, setSuffix] = useState('')
+  const [pixelPreset, setPixelPreset] = useState<PixelPresetId>('wechat240')
+  const [pixelOpen, setPixelOpen] = useState(false)
 
   const selected = assets.filter((asset) => ids.includes(asset.id))
   const staticCount = selected.filter((asset) => asset.type === 'static').length
@@ -151,6 +154,39 @@ export default function BatchPanel({ ids, onClose, onDone }: Props) {
           </p>
         </section>
 
+        {platform.runtime === 'desktop' && (
+          <section className="settings-section">
+            <h5>像素表情</h5>
+            <label className="batch-field">
+              预设
+              <select
+                className="batch-select"
+                value={pixelPreset}
+                onChange={(event) => setPixelPreset(event.target.value as PixelPresetId)}
+                disabled={busy}
+              >
+                {PIXEL_PRESETS.map((preset) => (
+                  <option key={preset.id} value={preset.id}>
+                    {preset.label} · {preset.hint}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button
+              className="batch-convert"
+              type="button"
+              onClick={() => setPixelOpen(true)}
+              disabled={busy || selected.length === 0}
+            >
+              <Sparkles size={14} />
+              像素化选中 {selected.length} 张
+            </button>
+            <p className="settings-note">
+              静图按预设生成 PNG；动图逐帧像素化后合成 GIF。结果存入图库，原图保留；动图耗时较长。
+            </p>
+          </section>
+        )}
+
         {platform.capabilities.ocr && (
           <section className="settings-section">
             <h5>识别文字</h5>
@@ -209,6 +245,14 @@ export default function BatchPanel({ ids, onClose, onDone }: Props) {
           <p className="settings-note">在原名前后直接追加，不改动原图、标签和合集。</p>
         </section>
       </div>
+
+      {pixelOpen && (
+        <PixelBatch
+          ids={ids}
+          preset={pixelPreset}
+          onClose={() => setPixelOpen(false)}
+        />
+      )}
     </div>
   )
 }

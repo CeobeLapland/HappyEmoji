@@ -440,7 +440,7 @@ export interface ProjectSlice {
 
   setShortcutsOpen: (open: boolean) => void;
   saveProject: () => Promise<void>;
-  loadProjectFile: (file: File) => Promise<void>;
+  loadProjectFile: (file: File, options?: { quiet?: boolean }) => Promise<void>;
   saveConvertPreset: (name: string) => void;
   applyConvertPreset: (id: string) => void;
   removeConvertPreset: (id: string) => void;
@@ -2029,7 +2029,7 @@ const createProjectSlice: StateCreator<AppStore, [], [], ProjectSlice> = (set, g
     }
   },
 
-  loadProjectFile: async (file) => {
+  loadProjectFile: async (file, options) => {
     const state = get();
     set({ projectBusy: true });
     try {
@@ -2090,7 +2090,7 @@ const createProjectSlice: StateCreator<AppStore, [], [], ProjectSlice> = (set, g
       const lostEdits = parsed.project.edit !== null && restored === null;
       if (lostEdits) {
         state.pushToast('warn', '存档里的手改数据已损坏，已跳过；图与参数照常还原');
-      } else {
+      } else if (!options?.quiet) {
         state.pushToast('info', `已打开存档：${describeProject(parsed.project)}`);
       }
     } catch (err) {

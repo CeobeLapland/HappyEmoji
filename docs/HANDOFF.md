@@ -1,7 +1,7 @@
 # 交接说明
 
 - 更新时间：2026-11-04
-- 一句话：Windows 桌面端核心闭环可用并已打包，支持托盘常驻与关闭隐藏，OCR 可在本地识别图中文字、自动打标签并接入搜索，WebP 动图与 HEIC 可直接导入，详情页可打开内置「像素工坊」把静态表情像素化并保存回图库；Android 能收系统分享、相册多选、微信/QQ 保存到手机后自动入库，搜索、分享回聊天与保存到相册可用，编辑器在手机上可跑；Android 端没有常驻后台、OCR 与像素工坊。
+- 一句话：Windows 桌面端核心闭环可用并已打包，支持托盘常驻与关闭隐藏，OCR 可在本地识别图中文字、自动打标签并接入搜索，WebP 动图与 HEIC 可直接导入，详情页可打开内置「像素工坊」把静态表情像素化并保存回图库，支持像素草稿恢复与多选批量像素化；Android 能收系统分享、相册多选、微信/QQ 保存到手机后自动入库，搜索、分享回聊天与保存到相册可用，编辑器在手机上可跑；Android 端没有常驻后台、OCR 与像素工坊。
 
 ## 快速开始
 
@@ -47,7 +47,8 @@ $env:HAPPY_DEBUG_PORT='9222'; npm run preview
 | `android/app/src/main/java/com/happyemoji/app/RecentGalleryPlugin.java` | 相册自动收图：相册权限、按微信/QQ 目录扫新图、按 id 读字节 |
 | `src/renderer/src/App.tsx` | 图库、详情、批量、合集、设置、编辑器入口；移动端底部导航与全屏详情 |
 | `components/Editor.tsx` | 全屏编辑器：画面、裁剪、文字、贴纸、马赛克、图层、发送 |
-| `components/PixelStudio.tsx` | 桌面全屏「像素工坊」：iframe 载入 PixelsImage、传入原图、主题同步、保存回图库 |
+| `components/PixelStudio.tsx` | 桌面全屏「像素工坊」：iframe 载入 PixelsImage、传入原图、主题同步、像素草稿恢复提示、保存回图库 |
+| `components/PixelBatch.tsx` | 多选批量像素化：离屏 iframe、逐张发送原图、进度与入库 |
 | `pixel-studio/` | PixelsImage 的拷贝（不改上游仓库），含宿主模式 `host.ts`、浅色主题与画布配色适配 |
 | `scripts/build-pixel-studio.mjs` | 类型检查 + 离线单文件构建，把 `dist-offline` 复制到 `src/renderer/public/pixel-studio` |
 | `src/renderer/public/pixel-studio/` | 生成的离线单文件页面与转换 Worker，随 `out/renderer` 打包 |
@@ -55,7 +56,7 @@ $env:HAPPY_DEBUG_PORT='9222'; npm run preview
 | `components/SettingsPanel.tsx` | 备份导出/导入与关于 |
 | `components/BatchBar.tsx` | 批量加标签、收藏、合集、删除 |
 | `components/SidebarCollections.tsx` | 合集新建、删除、筛选 |
-| `lib/db.ts` | IndexedDB v5：assets、blobs、collections、drafts、tombstones、conflicts |
+| `lib/db.ts` | IndexedDB v6：assets、blobs、collections、drafts、pixelDrafts、tombstones、conflicts |
 | `lib/library.ts` | Zustand store：导入、批量、OCR、合集、备份动作 |
 | `lib/editor.ts` | Canvas 渲染、裁剪、文字、导出 |
 | `lib/batch.ts` | 批量转换：静态图微信规格/缩放，动图 GIF 缩放与微信动图规格 |
@@ -78,8 +79,8 @@ $env:HAPPY_DEBUG_PORT='9222'; npm run preview
 
 ## 数据
 
-- IndexedDB 名：`happyemoji`，版本 5。
-- 对象仓库：`assets`（元数据）、`blobs`（原图 + 缩略图）、`collections`（合集）、`drafts`（编辑器草稿）、`tombstones`（删除墓碑，`hash` 主键）、`conflicts`（资料冲突副本，`hash` 主键，保存本地/云端两版资料）。
+- IndexedDB 名：`happyemoji`，版本 6。
+- 对象仓库：`assets`（元数据）、`blobs`（原图 + 缩略图）、`collections`（合集）、`drafts`（编辑器草稿）、`pixelDrafts`（像素工坊草稿，存 `.pixproj` 文本）、`tombstones`（删除墓碑，`hash` 主键）、`conflicts`（资料冲突副本，`hash` 主键，保存本地/云端两版资料）。永久删除资产时会连带删除对应编辑草稿与像素草稿。
 - 标签和合集 id 内嵌在资产上，不建关联表。OCR 识别文字存在资产的 `ocrText`（可选字符串），随整库备份、LAN 互传、云端资料与服务端清单同步；服务端旧数据迁移时补 `assets.ocr_text` 列。
 - 开发模式（`http://localhost`）、安装版（`file://`）与 Android（Capacitor 的 `https://localhost`）三份数据互不共享。迁移用设置里的整库导出/导入。
 - Android 端卸载应用或清除应用数据会丢库，设置页已提示定期导出；启动时会请求 `navigator.storage.persist()`，但系统仍可能回收空间。
@@ -136,7 +137,7 @@ $env:HAPPY_DEBUG_PORT='9222'; npm run preview
 - 画布缩放与平移：缩放滑杆、Ctrl+滚轮、抓手拖动、适应画布重置。
 - 草稿自动保存：编辑后 800ms 防抖写入 IndexedDB，重新打开同一张图时提示恢复或从头开始；导出或主动放弃后清除。
 - 发送：详情页与编辑器支持复制图片、分享（复制文件到剪贴板）、另存为；GIF 复制只取首帧并提示改用分享。
-- 像素工坊（桌面端）：详情页「像素编辑」打开全屏内置 PixelsImage（iframe 宿主模式），自动载入当前静态表情的原图；支持目标格数、采样方式、9 块内置调色板、k-means 限色、抖动、预处理/去背、逐格手绘、镜像、撤销与 PNG 导出；「保存到图库」通过 `postMessage` 把 PNG 交给 `saveExport`，生成新资产并选中，原图不动。浅色/深色主题和主题色会同步进 iframe，画布棋盘格与选区颜色也会跟随。动图入口隐藏，Android 入口隐藏。
+- 像素工坊（桌面端）：详情页「像素编辑」打开全屏内置 PixelsImage（iframe 宿主模式），自动载入当前静态表情的原图；支持目标格数、采样方式、9 块内置调色板、k-means 限色、抖动、预处理/去背、逐格手绘、镜像、撤销与 PNG 导出；「保存到图库」通过 `postMessage` 把 PNG 交给 `saveExport`，生成新资产并选中，原图不动。宿主模式提供「表情包 48 / 微信 240 / GameBoy / PICO-8」预设，参数固定为自动取色 16 色、去白底与整数倍 PNG；「微信 240 一键导出」会等转换完成后直接保存。详情页另有「一键像素化」，用微信 240 预设后台生成并保存；动图详情显示「动图像素化」和「逐帧编辑」：前者一键逐帧转换并保存，后者打开完整工坊，把 GIF 拆成批量队列、自动打开第一帧，可逐帧「在编辑器中打开 → 手改 → 写回队列」，最后「保存动图到图库」合成 GIF。静态工坊顶栏新增「存草稿」，把整份 `.pixproj` 存进 IndexedDB 的 `pixelDrafts`，重开同一张表情时可选择「恢复草稿 / 从头开始」；批量处理面板新增「像素表情」区，多选静图/动图可按预设批量像素化并逐张入库。浅色/深色主题和主题色会同步进 iframe，画布棋盘格与选区颜色也会跟随。Android 入口隐藏。
 - 图库虚拟滚动：只挂载可见行与上下缓冲行；排序支持最新、最早、名称、体积；缩略图大小可调并记住。
 - 整库备份 zip 与合并导入，合集按名称合并。
 - NSIS 安装包和自定义图标，打包后的应用已验证可启动。
@@ -183,7 +184,7 @@ $env:HAPPY_DEBUG_PORT='9222'; npm run preview
 - OCR 统一把透明底铺白再识别；白字、花底、手写体、过小字号与复杂排版识别率有限；动图只识别第一帧；不做方向纠正、区域选择与多语言切换。
 - OCR 候选标签按空白与标点切分，最多 5 个、每个最长 12 字，可能误标；批量识别默认自动加入，可在面板取消；回收站内不显示 OCR 入口。
 - Android 未接入 OCR，详情与批量面板不显示相关入口；旧版客户端同步资料时不会清空已有的 `ocrText`，桌面端显式清除时会写入空字符串并同步。
-- 像素工坊只在桌面端：详情页入口在 Android 隐藏；只支持静态表情，动图（GIF/WebP）不显示「像素编辑」。内置的是 PixelsImage 整包页面，批量、蓝图、Aseprite、存档等面板仍在，宿主模式隐藏了「存档/打开存档」并只保留「保存到图库」。单文件页面从 `file://` 打开时外部 Worker 可能被拦，PixelsImage 会降级到主线程，表情尺寸下可接受。`pixel-studio/` 是上游仓库的只读拷贝，改 PixelsImage 后要重新执行 `npm run pixel:build`。
+- 像素工坊只在桌面端：Android 入口隐藏。静态表情可进完整工坊并逐格手绘；动图提供「动图像素化」一键转换和「逐帧编辑」两种路径，后者把帧放进批量队列，逐帧在编辑器里手改后写回队列再合成 GIF。内置的是 PixelsImage 整包页面，批量、蓝图、Aseprite、存档等面板仍在，宿主模式隐藏了「存档/打开存档」并只保留「保存到图库」。单文件页面从 `file://` 打开时外部 Worker 可能被拦，PixelsImage 会降级到主线程，表情尺寸下可接受。`pixel-studio/` 是上游仓库的只读拷贝，改 PixelsImage 后要重新执行 `npm run pixel:build`。
 - GIF 编辑有帧数与像素上限（手机 80 帧 / 2000 万像素，桌面 400 帧 / 1.2 亿像素）；超限会拒绝进入编辑器并提示，边界内的大 GIF 解码与导出仍占用较多内存与时间。
 - 剪贴板只能拿到静态图片，复制 GIF 时通常只剩首帧；全局热键（默认 Ctrl+Shift+E）可能被其他应用占用，修改时冲突会保留旧值。
 - 批量处理静图输出 PNG（微信规格超 500KB 转 JPEG）；动图重新编码为 GIF，保留帧与时长，微信规格超 500KB 会自动降色/降帧，仍超限则跳过；超过桌面 400 帧/1.2 亿像素或手机 80 帧/2000 万像素的动图直接拒绝。结果是新资产，重复内容按 SHA-256 跳过，原图是否移入回收站由用户勾选。
@@ -251,7 +252,13 @@ $env:HAPPY_DEBUG_PORT='9222'; npm run preview
 - OCR 打包：`npm run package:win` 后安装版在断网状态点识别仍应可用；`resources/tessdata` 应有 `chi_sim.traineddata.gz` 与 `eng.traineddata.gz`。
 - OCR 同步：整库备份、LAN 互传与云端 manifest 应保留 `ocrText`；云端旧数据启动时会补 `assets.ocr_text` 列。
 - 像素工坊：在详情页选一张静态表情，点「像素编辑」应打开全屏 PixelsImage 并自动载入原图；改目标格数、采样、调色板与抖动应实时预览；点「保存到图库」应返回图库并选中一张新的 PNG，原图仍在；浅色/深色、主题色与画布配色应跟随 HappyEmoji。
-- 像素工坊打包：`npm run package:win` 后安装版从 `app.asar/out/renderer/pixel-studio/index.html` 载入 iframe，仍能载入图片、转换并保存；动图详情不显示「像素编辑」，Android 端不显示入口。
+- 像素预设：像素工坊右侧应出现「表情包 48 / 微信 240 / GameBoy / PICO-8」与「微信 240 一键导出」；点「微信 240」后网格应变为 60×60、用色 16 种；点「一键导出」应直接返回图库并生成 240×240 PNG。详情页「一键像素化」应只显示处理中遮罩，完成后生成 240×240 PNG 并选中。
+- 动图像素化：详情页选一张 GIF/WebP 动图，应出现「动图像素化」；点击后显示「正在逐帧像素化…」，完成后生成同比例的新 GIF（例如 502×488 → 240×232）并自动选中，原动图仍在。帧数多时耗时较长，最长等待 60 秒。
+- 逐帧编辑：动图详情点「逐帧编辑」，应打开完整像素工坊并把 GIF 拆成批量队列（如 3 帧）；第一帧自动载入画布，批量面板自动展开该帧并显示「把当前结果写回队列」与「在编辑器中打开」。改完一帧写回队列，再切下一帧；最后点「保存动图到图库」应生成 GIF 并返回图库。
+- 像素草稿：静态表情点「像素编辑」，改几下参数或涂几格，点顶栏「存草稿」应提示「像素草稿已保存」；返回图库后再打开同一张表情，应先弹「发现上次未完成的像素草稿」，点「恢复草稿」应还原参数、网格与手改并提示「已恢复上次的像素草稿」；点「从头开始」后再打开不应再弹草稿。保存新像素图后草稿应被清除。
+- 批量像素化：多选 2–3 张静图和 1 张动图 →「批量处理」→「像素表情」选预设 →「像素化选中 N 张」；应显示「正在像素化 x/N」进度，完成后提示成功张数；静图生成放大后的 PNG（微信 240 为 240 宽），动图生成可播放的 GIF，原图全部保留。单独选中一张也应可用。
+- 像素批量边界：混合静图/动图时队列应逐张处理，不因某张转换失败而中断；失败张数在完成提示里汇总。批量过程中点「停止并返回」应立即关闭遮罩，已生成的结果保留。
+- 像素工坊打包：`npm run package:win` 后安装版从 `app.asar/out/renderer/pixel-studio/index.html` 载入 iframe，仍能载入图片、转换、存草稿、批量像素化并保存；动图详情不显示「像素编辑」，Android 端不显示入口。
 - 社区管理：用空库启动后端（第一个注册账号即管理员），在桌面端「社区」应出现「管理」页签；打开任意帖子应能编辑标题/描述/标签、隐藏后从「最新」Feed 消失且分享页返回 404、恢复公开后重新出现；管理员可删除评论且计数同步减一。用第二个普通账号登录后不应看到「管理」页签、编辑、隐藏/恢复、删除帖子与评论删除按钮。
 - 分享页：`http://<服务器>/share/<帖子ID>` 在未登录的浏览器里应能打开，标题、作者、日期、标签与图片齐全；浏览器「查看源代码」应看到 `og:title` 与 `og:image`。隐藏帖子后同一链接与图片地址都应 404。
 - 键盘与详情：选中卡片后按 ←/→ 应切换相邻资产，↑/↓ 按行移动，Enter 打开编辑器，Delete 移入回收站，Esc 关闭详情，Ctrl+F 聚焦搜索；在详情名称输入框里按 Esc 只取消改名。

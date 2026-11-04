@@ -124,7 +124,7 @@ type DetailPanelProps = {
   onNext: () => void
   onClose: () => void
   onEdit: (id: string) => void
-  onPixelEdit: (id: string) => void
+  onPixelEdit: (id: string, quick?: boolean, animated?: boolean) => void
   onDelete: (id: string) => void
   onRestore: (id: string) => void
 }
@@ -689,6 +689,39 @@ function DetailPanel({
               像素编辑
             </button>
           )}
+          {platform.runtime === 'desktop' && asset.type !== 'animated' && (
+            <button
+              className="action"
+              type="button"
+              title="按微信 240 预设生成并直接保存"
+              onClick={() => onPixelEdit(asset.id, true)}
+            >
+              <Sparkles size={14} />
+              一键像素化
+            </button>
+          )}
+          {platform.runtime === 'desktop' && asset.type === 'animated' && (
+            <button
+              className="action"
+              type="button"
+              title="逐帧像素化并生成 GIF（微信 240 预设）"
+              onClick={() => onPixelEdit(asset.id, true, true)}
+            >
+              <Sparkles size={14} />
+              动图像素化
+            </button>
+          )}
+          {platform.runtime === 'desktop' && asset.type === 'animated' && (
+            <button
+              className="action"
+              type="button"
+              title="打开像素工坊，逐帧手改后再合成 GIF"
+              onClick={() => onPixelEdit(asset.id, false, true)}
+            >
+              <Grid3X3 size={14} />
+              逐帧编辑
+            </button>
+          )}
         </div>
       )}
 
@@ -784,6 +817,8 @@ export default function App() {
   const [dragging, setDragging] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [pixelEditingId, setPixelEditingId] = useState<string | null>(null)
+  const [pixelQuick, setPixelQuick] = useState(false)
+  const [pixelAnimated, setPixelAnimated] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [collectionsOpen, setCollectionsOpen] = useState(false)
   const [autoCollectGallery, setAutoCollectGallery] = useState(readAutoCollectGallery)
@@ -1450,9 +1485,13 @@ export default function App() {
     setEditingId(id)
   }
 
-  function handlePixelEdit(id: string) {
+  function handlePixelEdit(id: string, quick = false, animated = false) {
     const asset = assets.find((item) => item.id === id)
-    if (!asset || platform.runtime !== 'desktop' || asset.type === 'animated') return
+    if (!asset || platform.runtime !== 'desktop') return
+    if (asset.type === 'animated' && !animated) return
+    if (asset.type !== 'animated' && animated) return
+    setPixelQuick(quick)
+    setPixelAnimated(animated)
     setPixelEditingId(id)
   }
 
@@ -2372,9 +2411,17 @@ export default function App() {
       {pixelEditingAsset && (
         <PixelStudio
           asset={pixelEditingAsset}
-          onClose={() => setPixelEditingId(null)}
+          quick={pixelQuick}
+          animated={pixelAnimated}
+          onClose={() => {
+            setPixelEditingId(null)
+            setPixelQuick(false)
+            setPixelAnimated(false)
+          }}
           onSaved={(id) => {
             setPixelEditingId(null)
+            setPixelQuick(false)
+            setPixelAnimated(false)
             handleSaved(id)
           }}
         />
