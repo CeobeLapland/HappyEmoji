@@ -1,7 +1,7 @@
 # 交接说明
 
 - 更新时间：2026-11-04
-- 一句话：Windows 桌面端核心闭环可用并已打包，支持托盘常驻与关闭隐藏，OCR 可在本地识别图中文字、自动打标签并接入搜索，WebP 动图与 HEIC 可直接导入；Android 能收系统分享、相册多选、微信/QQ 保存到手机后自动入库，搜索、分享回聊天与保存到相册可用，编辑器在手机上可跑；Android 端没有常驻后台与 OCR。
+- 一句话：Windows 桌面端核心闭环可用并已打包，支持托盘常驻与关闭隐藏，OCR 可在本地识别图中文字、自动打标签并接入搜索，WebP 动图与 HEIC 可直接导入，详情页可打开内置「像素工坊」把静态表情像素化并保存回图库；Android 能收系统分享、相册多选、微信/QQ 保存到手机后自动入库，搜索、分享回聊天与保存到相册可用，编辑器在手机上可跑；Android 端没有常驻后台、OCR 与像素工坊。
 
 ## 快速开始
 
@@ -12,6 +12,7 @@ npm run build        # 构建到 out/
 npm run package:win  # NSIS 安装包，产物在 release/
 npm run android:sync # 构建 Web 并同步到 android/app/src/main/assets/public
 npm run android:build # 生成 debug APK：android/app/build/outputs/apk/debug/app-debug.apk
+npm run pixel:build  # 重新构建内置像素工坊并复制到 src/renderer/public/pixel-studio
 ```
 
 Android 真机安装：
@@ -46,6 +47,10 @@ $env:HAPPY_DEBUG_PORT='9222'; npm run preview
 | `android/app/src/main/java/com/happyemoji/app/RecentGalleryPlugin.java` | 相册自动收图：相册权限、按微信/QQ 目录扫新图、按 id 读字节 |
 | `src/renderer/src/App.tsx` | 图库、详情、批量、合集、设置、编辑器入口；移动端底部导航与全屏详情 |
 | `components/Editor.tsx` | 全屏编辑器：画面、裁剪、文字、贴纸、马赛克、图层、发送 |
+| `components/PixelStudio.tsx` | 桌面全屏「像素工坊」：iframe 载入 PixelsImage、传入原图、主题同步、保存回图库 |
+| `pixel-studio/` | PixelsImage 的拷贝（不改上游仓库），含宿主模式 `host.ts`、浅色主题与画布配色适配 |
+| `scripts/build-pixel-studio.mjs` | 类型检查 + 离线单文件构建，把 `dist-offline` 复制到 `src/renderer/public/pixel-studio` |
+| `src/renderer/public/pixel-studio/` | 生成的离线单文件页面与转换 Worker，随 `out/renderer` 打包 |
 | `components/AssetGrid.tsx` | 虚拟滚动网格：只挂载可见行，卡片与缩略图 |
 | `components/SettingsPanel.tsx` | 备份导出/导入与关于 |
 | `components/BatchBar.tsx` | 批量加标签、收藏、合集、删除 |
@@ -131,6 +136,7 @@ $env:HAPPY_DEBUG_PORT='9222'; npm run preview
 - 画布缩放与平移：缩放滑杆、Ctrl+滚轮、抓手拖动、适应画布重置。
 - 草稿自动保存：编辑后 800ms 防抖写入 IndexedDB，重新打开同一张图时提示恢复或从头开始；导出或主动放弃后清除。
 - 发送：详情页与编辑器支持复制图片、分享（复制文件到剪贴板）、另存为；GIF 复制只取首帧并提示改用分享。
+- 像素工坊（桌面端）：详情页「像素编辑」打开全屏内置 PixelsImage（iframe 宿主模式），自动载入当前静态表情的原图；支持目标格数、采样方式、9 块内置调色板、k-means 限色、抖动、预处理/去背、逐格手绘、镜像、撤销与 PNG 导出；「保存到图库」通过 `postMessage` 把 PNG 交给 `saveExport`，生成新资产并选中，原图不动。浅色/深色主题和主题色会同步进 iframe，画布棋盘格与选区颜色也会跟随。动图入口隐藏，Android 入口隐藏。
 - 图库虚拟滚动：只挂载可见行与上下缓冲行；排序支持最新、最早、名称、体积；缩略图大小可调并记住。
 - 整库备份 zip 与合并导入，合集按名称合并。
 - NSIS 安装包和自定义图标，打包后的应用已验证可启动。
@@ -177,6 +183,7 @@ $env:HAPPY_DEBUG_PORT='9222'; npm run preview
 - OCR 统一把透明底铺白再识别；白字、花底、手写体、过小字号与复杂排版识别率有限；动图只识别第一帧；不做方向纠正、区域选择与多语言切换。
 - OCR 候选标签按空白与标点切分，最多 5 个、每个最长 12 字，可能误标；批量识别默认自动加入，可在面板取消；回收站内不显示 OCR 入口。
 - Android 未接入 OCR，详情与批量面板不显示相关入口；旧版客户端同步资料时不会清空已有的 `ocrText`，桌面端显式清除时会写入空字符串并同步。
+- 像素工坊只在桌面端：详情页入口在 Android 隐藏；只支持静态表情，动图（GIF/WebP）不显示「像素编辑」。内置的是 PixelsImage 整包页面，批量、蓝图、Aseprite、存档等面板仍在，宿主模式隐藏了「存档/打开存档」并只保留「保存到图库」。单文件页面从 `file://` 打开时外部 Worker 可能被拦，PixelsImage 会降级到主线程，表情尺寸下可接受。`pixel-studio/` 是上游仓库的只读拷贝，改 PixelsImage 后要重新执行 `npm run pixel:build`。
 - GIF 编辑有帧数与像素上限（手机 80 帧 / 2000 万像素，桌面 400 帧 / 1.2 亿像素）；超限会拒绝进入编辑器并提示，边界内的大 GIF 解码与导出仍占用较多内存与时间。
 - 剪贴板只能拿到静态图片，复制 GIF 时通常只剩首帧；全局热键（默认 Ctrl+Shift+E）可能被其他应用占用，修改时冲突会保留旧值。
 - 批量处理静图输出 PNG（微信规格超 500KB 转 JPEG）；动图重新编码为 GIF，保留帧与时长，微信规格超 500KB 会自动降色/降帧，仍超限则跳过；超过桌面 400 帧/1.2 亿像素或手机 80 帧/2000 万像素的动图直接拒绝。结果是新资产，重复内容按 SHA-256 跳过，原图是否移入回收站由用户勾选。
@@ -243,6 +250,8 @@ $env:HAPPY_DEBUG_PORT='9222'; npm run preview
 - OCR 批量：多选几张图 →「批量处理」→「识别选中 N 张」，勾选自动标签后提示识别张数与新增标签；取消勾选只写识别文字；动图取首帧，没文字的图提示「没有识别到文字」。
 - OCR 打包：`npm run package:win` 后安装版在断网状态点识别仍应可用；`resources/tessdata` 应有 `chi_sim.traineddata.gz` 与 `eng.traineddata.gz`。
 - OCR 同步：整库备份、LAN 互传与云端 manifest 应保留 `ocrText`；云端旧数据启动时会补 `assets.ocr_text` 列。
+- 像素工坊：在详情页选一张静态表情，点「像素编辑」应打开全屏 PixelsImage 并自动载入原图；改目标格数、采样、调色板与抖动应实时预览；点「保存到图库」应返回图库并选中一张新的 PNG，原图仍在；浅色/深色、主题色与画布配色应跟随 HappyEmoji。
+- 像素工坊打包：`npm run package:win` 后安装版从 `app.asar/out/renderer/pixel-studio/index.html` 载入 iframe，仍能载入图片、转换并保存；动图详情不显示「像素编辑」，Android 端不显示入口。
 - 社区管理：用空库启动后端（第一个注册账号即管理员），在桌面端「社区」应出现「管理」页签；打开任意帖子应能编辑标题/描述/标签、隐藏后从「最新」Feed 消失且分享页返回 404、恢复公开后重新出现；管理员可删除评论且计数同步减一。用第二个普通账号登录后不应看到「管理」页签、编辑、隐藏/恢复、删除帖子与评论删除按钮。
 - 分享页：`http://<服务器>/share/<帖子ID>` 在未登录的浏览器里应能打开，标题、作者、日期、标签与图片齐全；浏览器「查看源代码」应看到 `og:title` 与 `og:image`。隐藏帖子后同一链接与图片地址都应 404。
 - 键盘与详情：选中卡片后按 ←/→ 应切换相邻资产，↑/↓ 按行移动，Enter 打开编辑器，Delete 移入回收站，Esc 关闭详情，Ctrl+F 聚焦搜索；在详情名称输入框里按 Esc 只取消改名。

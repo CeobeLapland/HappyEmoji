@@ -18,6 +18,7 @@
 - [x] 项目骨架
 - [x] 图库闭环：导入、浏览、详情、标签、搜索、回收站
 - [x] 编辑器：裁剪、文字、导出微信规格
+- [x] 像素工坊：桌面端内置 PixelsImage，静态表情可像素化、逐格编辑并保存回图库
 - [x] 桌面体验：批量操作、合集、回收站清空
 - [x] 整库备份与恢复：导出 zip、合并导入
 - [x] Windows 安装包：NSIS，产物在 release/
@@ -36,6 +37,7 @@ npm run dev
 ```bash
 npm run typecheck   # 主进程与界面分别做类型检查
 npm run build       # 构建
+npm run pixel:build # 重新构建内置像素工坊（改 pixel-studio/ 后执行）
 ```
 
 打包 Windows 安装包：
@@ -52,6 +54,8 @@ npm run package:win
 src/main        Electron 主进程：窗口、文件对话框、系统能力
 src/preload     安全桥接，只暴露白名单接口
 src/renderer    React 界面与本地数据层
+pixel-studio    PixelsImage 源码拷贝（内置像素工坊，只读上游）
+scripts         构建脚本（pixel:build 等）
 src/shared      主进程与界面共用的类型
 docs            文档
 ```

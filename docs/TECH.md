@@ -116,6 +116,17 @@ tags(string[]), collectionIds(string[]), note, createdAt, favorite, deletedAt?
 - 导出结果作为新资产入库；若哈希与已有资产相同，直接返回已有资产并提示，避免唯一索引冲突。
 - 动图在 P0 不进入编辑器。
 
+### 像素工坊（桌面端）
+
+- `pixel-studio/` 是 PixelsImage 的源码拷贝（只读上游，不在原仓库改动）。它的 `core/` 是纯函数的转换/编辑引擎，UI 仍是完整的 PixelsImage 页面。
+- 构建：`npm run pixel:build` 在 `pixel-studio/` 里跑 `tsc --noEmit` + `vite build --mode offline`，用 `vite-plugin-singlefile` 生成单文件 `dist-offline/index.html`（约 475KB）和转换 Worker，然后复制到 `src/renderer/public/pixel-studio/`。electron-vite 会把 `public` 复制到 `out/renderer`，Capacitor 的 `webDir` 也是 `out/renderer`，所以同一份资源两端都有。
+- 宿主模式：iframe 用 `?host=happyemoji&theme=light|dark` 打开。`src/host.ts` 只在这组参数下生效，负责监听父窗口消息、载入图片、同步主题色和发送 PNG。
+- 消息协议：父窗口 → iframe 发送 `happyemoji:image`（name/mime/ArrayBuffer）与 `happyemoji:theme`（theme/accent）；iframe → 父窗口发送 `pixel-studio:ready`、`pixel-studio:save`（PNG ArrayBuffer）与 `pixel-studio:close`。ArrayBuffer 用 transfer，避免大图复制。
+- 父页面 `components/PixelStudio.tsx`：从 `getOriginal(asset.id)` 读原图 → `ArrayBuffer` → `postMessage`；保存时把字节包成 Blob 交给 `saveExport`，自动做 SHA-256 去重、缩略图和新资产写入；关闭时卸载 iframe。
+- 主题：`pixel-studio/src/styles/host.css` 增加 `:root[data-theme='light']` 映射到 HappyEmoji 的浅色色板，并把父窗口的 `--accent` 设为 iframe 的强调色；`components/canvasDraw.ts` 改成运行时读 `--checker-a`、`--checker-b`、`--accent`、`--accent-soft`、`--accent-line`，画布棋盘格、选区、笔刷光标都跟随主题。
+- 打包验证：安装版从 `app.asar/out/renderer/pixel-studio/index.html` 载入 iframe，`postMessage`、图片载入、转换与保存均通过。`file://` 下外部 Worker 可能被拦，PixelsImage 自带主线程降级；表情尺寸下转换耗时约 20ms，可接受。
+- 限制：只从静态表情入口打开，GIF/WebP 不显示「像素编辑」；Android 入口隐藏；内置页面的批量、蓝图、Aseprite 等面板仍存在；没有像素草稿或 `.pixproj` 接入 HappyEmoji 草稿体系。
+
 ### 发送
 
 - 详情页与编辑器的「复制图片 / 分享 / 另存为」都走 `lib/send.ts`，主进程只暴露三个具体能力。

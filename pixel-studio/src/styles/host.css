@@ -1,0 +1,61 @@
+/* HappyEmoji 宿主模式：浅色主题与宿主专用按钮 */
+
+:root[data-theme='light'] {
+  color-scheme: light;
+
+  --bg-void: #f7f4ee;
+  --bg-shell: #ffffff;
+  --bg-panel: #fbf8f2;
+  --bg-raised: #f4efe6;
+  --bg-raised-hi: #ece5d8;
+  --bg-inset: #f1ece3;
+
+  --line: #ddd5c7;
+  --line-soft: #e8e1d5;
+  --line-strong: #cfc5b4;
+
+  --ink: #1c1b19;
+  --ink-dim: #6f675c;
+  --ink-faint: #9a9285;
+
+  --accent: #c4472b;
+  --accent-soft: rgba(196, 71, 43, 0.12);
+  --accent-line: rgba(196, 71, 43, 0.32);
+
+  --ok: #3f8f5f;
+  --danger: #c4472b;
+
+  --checker-a: #f1ece3;
+  --checker-b: #e5ded2;
+
+  --shadow-pop: 0 12px 30px -12px rgba(80, 60, 40, 0.28), 0 2px 6px rgba(80, 60, 40, 0.12);
+}
+
+:root[data-host='happyemoji'] {
+  --accent-soft: color-mix(in srgb, var(--accent) 14%, transparent);
+  --accent-line: color-mix(in srgb, var(--accent) 34%, transparent);
+  --font-display: 'Segoe UI', 'Microsoft YaHei', system-ui, sans-serif;
+  --font-mono: 'Cascadia Mono', Consolas, 'Courier New', monospace;
+  --header-h: 46px;
+}
+
+:root[data-host='happyemoji'] .header__back {
+  height: 28px;
+  padding: 0 10px;
+  flex: none;
+  font-size: 11.5px;
+}
+
+:root[data-host='happyemoji'] .header__title {
+  letter-spacing: 0.04em;
+  text-transform: none;
+}
+
+:root[data-host='happyemoji'] .header__actions .btn {
+  font-family: var(--font-display);
+}
+
+/* 宿主模式不需要「M7 · 打磨与存档」这类开发状态 */
+:root[data-host='happyemoji'] .status > .status__item:last-child {
+  display: none;
+}

@@ -7,13 +7,14 @@ import {
   type MouseEvent,
   type PointerEvent
 } from 'react'
-import { CircleUserRound, ClipboardPaste, ChevronLeft, ChevronRight, Compass, Copy, FolderOpen, Image as ImageIcon, LayoutGrid, Layers, Pencil, RotateCcw, Save, ScanText, Search, Settings, Share2, Sparkles, Star, Tag, Trash2, X } from 'lucide-react'
+import { CircleUserRound, ClipboardPaste, ChevronLeft, ChevronRight, Compass, Copy, FolderOpen, Grid3X3, Image as ImageIcon, LayoutGrid, Layers, Pencil, RotateCcw, Save, ScanText, Search, Settings, Share2, Sparkles, Star, Tag, Trash2, X } from 'lucide-react'
 import { App as CapacitorApp } from '@capacitor/app'
 import AssetGrid from './components/AssetGrid'
 import AssetMenu from './components/AssetMenu'
 import BatchBar from './components/BatchBar'
 import CommunityPage from './components/CommunityPage'
 import Editor from './components/Editor'
+import PixelStudio from './components/PixelStudio'
 import ProfilePage from './components/ProfilePage'
 import SettingsPanel from './components/SettingsPanel'
 import SidebarCollections from './components/SidebarCollections'
@@ -123,6 +124,7 @@ type DetailPanelProps = {
   onNext: () => void
   onClose: () => void
   onEdit: (id: string) => void
+  onPixelEdit: (id: string) => void
   onDelete: (id: string) => void
   onRestore: (id: string) => void
 }
@@ -136,6 +138,7 @@ function DetailPanel({
   onNext,
   onClose,
   onEdit,
+  onPixelEdit,
   onDelete,
   onRestore
 }: DetailPanelProps) {
@@ -680,6 +683,12 @@ function DetailPanel({
             <Pencil size={14} />
             编辑
           </button>
+          {platform.runtime === 'desktop' && asset.type !== 'animated' && (
+            <button className="action" type="button" onClick={() => onPixelEdit(asset.id)}>
+              <Grid3X3 size={14} />
+              像素编辑
+            </button>
+          )}
         </div>
       )}
 
@@ -774,6 +783,7 @@ export default function App() {
   )
   const [dragging, setDragging] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
+  const [pixelEditingId, setPixelEditingId] = useState<string | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [collectionsOpen, setCollectionsOpen] = useState(false)
   const [autoCollectGallery, setAutoCollectGallery] = useState(readAutoCollectGallery)
@@ -1241,6 +1251,10 @@ export default function App() {
     () => assets.find((asset) => asset.id === editingId) ?? null,
     [assets, editingId]
   )
+  const pixelEditingAsset = useMemo(
+    () => assets.find((asset) => asset.id === pixelEditingId) ?? null,
+    [assets, pixelEditingId]
+  )
 
   const selectedAssets = useMemo(
     () => assets.filter((asset) => selectedIds.includes(asset.id)),
@@ -1434,6 +1448,12 @@ export default function App() {
     const asset = assets.find((item) => item.id === id)
     if (!asset) return
     setEditingId(id)
+  }
+
+  function handlePixelEdit(id: string) {
+    const asset = assets.find((item) => item.id === id)
+    if (!asset || platform.runtime !== 'desktop' || asset.type === 'animated') return
+    setPixelEditingId(id)
   }
 
   function trimDragCache(): void {
@@ -2277,6 +2297,7 @@ export default function App() {
           onNext={() => selectAdjacent(1)}
           onClose={() => setSelectedId(null)}
           onEdit={handleEdit}
+          onPixelEdit={handlePixelEdit}
           onDelete={handleDelete}
           onRestore={handleRestore}
         />
@@ -2346,6 +2367,17 @@ export default function App() {
         <div className="toast" role="status" onClick={clearMessage}>
           {message}
         </div>
+      )}
+
+      {pixelEditingAsset && (
+        <PixelStudio
+          asset={pixelEditingAsset}
+          onClose={() => setPixelEditingId(null)}
+          onSaved={(id) => {
+            setPixelEditingId(null)
+            handleSaved(id)
+          }}
+        />
       )}
 
       {editingAsset && (

@@ -1,6 +1,8 @@
 node_modules
 out
 dist
+pixel-studio/dist
+pixel-studio/dist-offline
 release
 *.log
 .DS_Store
