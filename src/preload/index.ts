@@ -6,7 +6,8 @@ import type {
   LanExportRequest,
   LanInfo,
   OcrResult,
-  PickedImage
+  PickedImage,
+  TraySyncState
 } from '../shared/types'
 
 const api = {
@@ -48,6 +49,16 @@ const api = {
     ipcRenderer.send('drag:start', filePaths, iconDataUrl)
   },
   getSettings: (): Promise<AppSettings> => ipcRenderer.invoke('settings:get'),
+  setCloseToTray: (enabled: boolean): Promise<AppSettings> =>
+    ipcRenderer.invoke('settings:set-close-to-tray', enabled),
+  setAutoStart: (enabled: boolean): Promise<AppSettings> =>
+    ipcRenderer.invoke('settings:set-auto-start', enabled),
+  setTrayState: (state: TraySyncState): void => ipcRenderer.send('tray:state', state),
+  onTraySyncNow: (callback: () => void): (() => void) => {
+    const listener = () => callback()
+    ipcRenderer.on('tray:sync-now', listener)
+    return () => ipcRenderer.removeListener('tray:sync-now', listener)
+  },
   chooseSaveDir: (): Promise<AppSettings | null> =>
     ipcRenderer.invoke('settings:choose-save-dir'),
   resetSaveDir: (): Promise<AppSettings> =>

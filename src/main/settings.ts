@@ -5,11 +5,15 @@ import { join } from 'path'
 export type MainSettings = {
   defaultSaveDir: string | null
   clipboardHotkey: string
+  closeToTray: boolean
+  trayHintShown: boolean
 }
 
 const DEFAULTS: MainSettings = {
   defaultSaveDir: null,
-  clipboardHotkey: 'CommandOrControl+Shift+E'
+  clipboardHotkey: 'CommandOrControl+Shift+E',
+  closeToTray: true,
+  trayHintShown: false
 }
 
 function settingsFile(): string {
@@ -29,7 +33,11 @@ export function readMainSettings(): MainSettings {
       clipboardHotkey:
         typeof value.clipboardHotkey === 'string' && value.clipboardHotkey
           ? value.clipboardHotkey
-          : DEFAULTS.clipboardHotkey
+          : DEFAULTS.clipboardHotkey,
+      closeToTray:
+        typeof value.closeToTray === 'boolean' ? value.closeToTray : DEFAULTS.closeToTray,
+      trayHintShown:
+        typeof value.trayHintShown === 'boolean' ? value.trayHintShown : DEFAULTS.trayHintShown
     }
   } catch {
     return { ...DEFAULTS }

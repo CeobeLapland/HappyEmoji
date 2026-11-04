@@ -16,6 +16,15 @@ export type AppSettings = {
   clipboardHotkey: string
   dataDir: string
   picturesDir: string
+  closeToTray: boolean
+  autoStart: boolean
+  autoStartAvailable: boolean
+}
+
+export type TraySyncState = {
+  loggedIn: boolean
+  syncing: boolean
+  error: boolean
 }
 
 export type HotkeyResult = {

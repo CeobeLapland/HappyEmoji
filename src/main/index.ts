@@ -8,14 +8,16 @@ import {
   ClipboardItem,
   globalShortcut,
   nativeImage,
-  Menu
+  Menu,
+  Notification,
+  Tray
 } from 'electron'
 import { createHash } from 'crypto'
 import { existsSync, mkdirSync, writeFileSync } from 'fs'
 import { basename, join } from 'path'
 import { mkdir, readFile, rm, writeFile } from 'fs/promises'
 import { pathToFileURL } from 'url'
-import type { AppSettings, HotkeyResult, PickedImage } from '../shared/types'
+import type { AppSettings, HotkeyResult, PickedImage, TraySyncState } from '../shared/types'
 import { completeLanExport, getLanInfo, shutdownLanServer, startLanServer, stopLanServer } from './lan'
 import { recognizeImage, shutdownOcr } from './ocr'
 import { readMainSettings, updateMainSettings } from './settings'
@@ -25,12 +27,18 @@ if (debugPort) {
   app.commandLine.appendSwitch('remote-debugging-port', debugPort)
 }
 
+if (!app.requestSingleInstanceLock()) {
+  app.quit()
+} else {
+  app.on('second-instance', () => showMainWindow())
+}
+
 async function pickImages(): Promise<PickedImage[]> {
   const result = await dialog.showOpenDialog({
     title: '选择表情包图片',
     properties: ['openFile', 'multiSelections'],
     filters: [
-      { name: '图片', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp'] }
+      { name: '图片', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'heic', 'heif'] }
     ]
   })
 
@@ -97,6 +105,10 @@ function safeImageFileName(fileName: string, extension: string): string {
 const DEFAULT_CLIPBOARD_HOTKEY = 'CommandOrControl+Shift+E'
 
 let mainWindow: BrowserWindow | null = null
+let tray: Tray | null = null
+let isQuitting = false
+let trayState: TraySyncState = { loggedIn: false, syncing: false, error: false }
+const startHidden = process.argv.includes('--hidden')
 let watchRunning = false
 let watchTimer: ReturnType<typeof setTimeout> | null = null
 let lastClipboardHash = ''
@@ -250,13 +262,23 @@ function setClipboardHotkey(accelerator: unknown): HotkeyResult {
   return { ok: true, hotkey: next }
 }
 
+function loginItemEnabled(): boolean {
+  return app.getLoginItemSettings({
+    path: process.execPath,
+    args: ['--hidden']
+  }).openAtLogin
+}
+
 function currentAppSettings(): AppSettings {
   const settings = readMainSettings()
   return {
     defaultSaveDir: settings.defaultSaveDir,
     clipboardHotkey: activeHotkey || settings.clipboardHotkey,
     dataDir: app.getPath('userData'),
-    picturesDir: app.getPath('pictures')
+    picturesDir: app.getPath('pictures'),
+    closeToTray: settings.closeToTray,
+    autoStart: loginItemEnabled(),
+    autoStartAvailable: !process.env['ELECTRON_RENDERER_URL']
   }
 }
 
@@ -394,6 +416,119 @@ async function saveImage(
   return result.filePath
 }
 
+function showMainWindow(): void {
+  if (!app.isReady()) return
+  if (!mainWindow) {
+    createWindow()
+    return
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore()
+  mainWindow.show()
+  mainWindow.focus()
+}
+
+function trayIconPath(): string {
+  const packaged = join(process.resourcesPath, 'icon.png')
+  return existsSync(packaged) ? packaged : join(__dirname, '../../build/icon.png')
+}
+
+function buildTrayMenu(): Menu {
+  const settings = readMainSettings()
+  const lan = getLanInfo()
+  const loggedIn = trayState.loggedIn
+  const syncing = trayState.syncing
+  const syncStatus = syncing
+    ? '云端同步：同步中…'
+    : !loggedIn
+      ? '云端同步：未登录'
+      : trayState.error
+        ? '云端同步：最近一次失败'
+        : '云端同步：已登录'
+  const dev = Boolean(process.env['ELECTRON_RENDERER_URL'])
+  const autoStart = loginItemEnabled()
+
+  return Menu.buildFromTemplate([
+    { label: '打开 HappyEmoji', click: () => showMainWindow() },
+    { type: 'separator' },
+    {
+      label: lan ? `手机互传：已开启 · PIN ${lan.pin}` : '手机互传：未开启',
+      click: () => showMainWindow()
+    },
+    { label: syncStatus, enabled: false },
+    {
+      label: '立即同步',
+      enabled: loggedIn && !syncing,
+      click: () => {
+        if (mainWindow && !mainWindow.webContents.isDestroyed()) {
+          mainWindow.webContents.send('tray:sync-now')
+        }
+      }
+    },
+    { type: 'separator' },
+    {
+      label: '关闭窗口时最小化到托盘',
+      type: 'checkbox',
+      checked: settings.closeToTray,
+      click: (item) => {
+        updateMainSettings({ closeToTray: item.checked })
+        refreshTrayMenu()
+      }
+    },
+    {
+      label: dev ? '开机自启（安装版可用）' : '开机自启',
+      type: 'checkbox',
+      checked: !dev && autoStart,
+      enabled: !dev,
+      click: (item) => {
+        if (dev) return
+        app.setLoginItemSettings({
+          openAtLogin: item.checked,
+          path: process.execPath,
+          args: item.checked ? ['--hidden'] : []
+        })
+        refreshTrayMenu()
+      }
+    },
+    { type: 'separator' },
+    {
+      label: '退出',
+      click: () => {
+        isQuitting = true
+        app.quit()
+      }
+    }
+  ])
+}
+
+function refreshTrayMenu(): void {
+  if (!tray) return
+  const lan = getLanInfo()
+  tray.setContextMenu(buildTrayMenu())
+  tray.setToolTip(
+    [
+      'HappyEmoji',
+      lan ? `手机互传 PIN ${lan.pin}` : '',
+      trayState.loggedIn ? (trayState.syncing ? '同步中' : '云端已登录') : ''
+    ]
+      .filter(Boolean)
+      .join(' · ')
+  )
+}
+
+function createTray(): void {
+  if (tray) return
+
+  const source = nativeImage.createFromPath(trayIconPath())
+  const icon = source.isEmpty()
+    ? nativeImage.createEmpty()
+    : source.resize({ width: 16, height: 16 })
+  tray = new Tray(icon)
+  tray.setToolTip('HappyEmoji')
+  tray.on('click', () => showMainWindow())
+  tray.on('double-click', () => showMainWindow())
+  refreshTrayMenu()
+}
+
 function createWindow(): void {
   const window = new BrowserWindow({
     width: 1280,
@@ -413,9 +548,30 @@ function createWindow(): void {
   })
 
   mainWindow = window
-  window.on('ready-to-show', () => window.show())
+  window.on('ready-to-show', () => {
+    if (!startHidden) window.show()
+  })
+  window.on('close', (event) => {
+    if (isQuitting) return
+    const settings = readMainSettings()
+    if (!settings.closeToTray) return
+
+    event.preventDefault()
+    window.hide()
+
+    if (!settings.trayHintShown) {
+      updateMainSettings({ trayHintShown: true })
+      if (Notification.isSupported()) {
+        new Notification({
+          title: 'HappyEmoji 已最小化到托盘',
+          body: '全局热键、剪贴板收集和手机互传会继续运行；单击或双击托盘图标即可打开。'
+        }).show()
+      }
+    }
+  })
   window.on('closed', () => {
     if (mainWindow === window) mainWindow = null
+    refreshTrayMenu()
   })
 
   window.webContents.setWindowOpenHandler(({ url }) => {
@@ -453,6 +609,30 @@ app.whenReady().then(() => {
   ipcMain.on('drag:prepare-sync', prepareDragSync)
   ipcMain.on('drag:start', startDrag)
   ipcMain.handle('settings:get', () => currentAppSettings())
+  ipcMain.handle('settings:set-close-to-tray', (_event, enabled: boolean) => {
+    updateMainSettings({ closeToTray: Boolean(enabled) })
+    refreshTrayMenu()
+    return currentAppSettings()
+  })
+  ipcMain.handle('settings:set-auto-start', (_event, enabled: boolean) => {
+    if (!process.env['ELECTRON_RENDERER_URL']) {
+      app.setLoginItemSettings({
+        openAtLogin: Boolean(enabled),
+        path: process.execPath,
+        args: Boolean(enabled) ? ['--hidden'] : []
+      })
+    }
+    refreshTrayMenu()
+    return currentAppSettings()
+  })
+  ipcMain.on('tray:state', (_event, state: TraySyncState) => {
+    trayState = {
+      loggedIn: Boolean(state?.loggedIn),
+      syncing: Boolean(state?.syncing),
+      error: Boolean(state?.error)
+    }
+    refreshTrayMenu()
+  })
   ipcMain.handle('settings:choose-save-dir', chooseSaveDir)
   ipcMain.handle('settings:reset-save-dir', () => {
     updateMainSettings({ defaultSaveDir: null })
@@ -468,8 +648,15 @@ app.whenReady().then(() => {
     const error = await shell.openPath(dir)
     return !error
   })
-  ipcMain.handle('lan:start', () => startLanServer())
-  ipcMain.handle('lan:stop', () => stopLanServer())
+  ipcMain.handle('lan:start', async () => {
+    const info = await startLanServer()
+    refreshTrayMenu()
+    return info
+  })
+  ipcMain.handle('lan:stop', async () => {
+    await stopLanServer()
+    refreshTrayMenu()
+  })
   ipcMain.handle('lan:info', () => getLanInfo())
   ipcMain.handle(
     'lan:export-result',
@@ -485,11 +672,16 @@ app.whenReady().then(() => {
     force: true
   })
   createWindow()
+  createTray()
   initializeClipboardHotkey()
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow()
+    showMainWindow()
   })
+})
+
+app.on('before-quit', () => {
+  isQuitting = true
 })
 
 app.on('will-quit', () => {
@@ -497,6 +689,8 @@ app.on('will-quit', () => {
   stopClipboardWatch()
   void shutdownLanServer()
   void shutdownOcr()
+  tray?.destroy()
+  tray = null
   void rm(join(app.getPath('temp'), 'HappyEmoji', 'drag'), {
     recursive: true,
     force: true

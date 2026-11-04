@@ -135,6 +135,70 @@ export async function fetchMyCommunityPosts(
   return Array.isArray(payload.items) ? payload.items : []
 }
 
+export async function fetchAdminCommunityPosts(
+  session: CloudSession,
+  params: {
+    q?: string
+    status?: 'published' | 'hidden'
+    before?: number
+    limit?: number
+  } = {}
+): Promise<CommunityFeedResult> {
+  const search = new URLSearchParams()
+  if (params.q?.trim()) search.set('q', params.q.trim())
+  if (params.status) search.set('status', params.status)
+  if (params.before && params.before > 0) search.set('before', String(params.before))
+  if (params.limit) search.set('limit', String(params.limit))
+  const query = search.toString()
+  const payload = await requestJson<FeedResponse>(
+    session.server,
+    `/api/admin/posts${query ? `?${query}` : ''}`,
+    { token: session.token }
+  )
+  return {
+    items: Array.isArray(payload.items) ? payload.items : [],
+    nextBefore: Number(payload.nextBefore) || null
+  }
+}
+
+export async function updateCommunityPost(
+  session: CloudSession,
+  postId: string,
+  input: { title: string; description: string; tags: string[] }
+): Promise<void> {
+  await requestJson<{ ok: true }>(session.server, `/api/posts/${postId}`, {
+    method: 'PATCH',
+    token: session.token,
+    contentType: 'application/json',
+    body: JSON.stringify(input)
+  })
+}
+
+export async function setCommunityPostStatus(
+  session: CloudSession,
+  postId: string,
+  status: 'published' | 'hidden'
+): Promise<void> {
+  await requestJson<{ ok: true }>(session.server, `/api/admin/posts/${postId}/status`, {
+    method: 'POST',
+    token: session.token,
+    contentType: 'application/json',
+    body: JSON.stringify({ status })
+  })
+}
+
+export async function deleteCommunityComment(
+  session: CloudSession,
+  commentId: string
+): Promise<number> {
+  const payload = await requestJson<{ ok: true; commentCount: number }>(
+    session.server,
+    `/api/admin/comments/${commentId}`,
+    { method: 'DELETE', token: session.token }
+  )
+  return Number(payload.commentCount) || 0
+}
+
 export async function toggleCommunityLike(
   session: CloudSession,
   postId: string

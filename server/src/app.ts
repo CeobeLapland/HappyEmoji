@@ -28,7 +28,8 @@ import {
   type CommentRow,
   type PostItemRow,
   type PostRow,
-  type TombstoneRow
+  type TombstoneRow,
+  type UserRow
 } from './db.js'
 import {
   hashPassword,
@@ -114,6 +115,16 @@ const patchSchema = z.object({
   assets: z.array(assetSchema).max(20000).default([]),
   collections: z.array(collectionSchema).max(5000).default([]),
   tombstones: z.array(tombstoneSchema).max(20000).default([])
+})
+
+const postUpdateSchema = z.object({
+  title: z.string().trim().min(1).max(80),
+  description: z.string().max(2000).default(''),
+  tags: z.array(z.string().trim().min(1).max(24)).max(10).default([])
+})
+
+const postStatusSchema = z.object({
+  status: z.enum(['published', 'hidden'])
 })
 
 const registerSchema = z.object({
@@ -241,12 +252,44 @@ function postCanView(post: PostRow, viewer: { id: string; role: string }): boole
   return post.status === 'published' || post.user_id === viewer.id || viewer.role === 'admin'
 }
 
+function isConfiguredAdmin(username: string): boolean {
+  return config.adminUsernames.includes(username.toLowerCase())
+}
+
+function requireAdmin(request: FastifyRequest, reply: FastifyReply): UserRow | null {
+  const payload = requireUser(request, reply)
+  if (!payload) return null
+  const user = getUser(payload.uid)
+  if (!user) {
+    reply.code(401).send({ ok: false, error: '账号不存在' })
+    return null
+  }
+  if (user.role !== 'admin') {
+    reply.code(403).send({ ok: false, error: '需要管理员权限' })
+    return null
+  }
+  return user
+}
+
 function postAuthor(post: PostRow): { id: string; displayName: string } {
   const user = getUser(post.user_id)
   return {
     id: post.user_id,
     displayName: user?.display_name ?? '匿名用户'
   }
+}
+
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, (char) => {
+    const map: Record<string, string> = {
+      '&': '&amp;',
+      '<': '&lt;',
+      '>': '&gt;',
+      '"': '&quot;',
+      "'": '&#39;'
+    }
+    return map[char] ?? char
+  })
 }
 
 function postSummary(post: PostRow, viewerId: string): Record<string, unknown> {
@@ -319,12 +362,15 @@ function registerAuthRoutes(app: FastifyInstance): void {
     }
 
     const now = Date.now()
+    const userCount = Number(
+      (db.prepare('SELECT COUNT(*) AS count FROM users').get() as { count: number }).count
+    )
     const user = {
       id: randomUUID(),
       username,
       password_hash: hashPassword(body.password),
       display_name: body.displayName ?? body.username,
-      role: 'user',
+      role: userCount === 0 || isConfiguredAdmin(username) ? 'admin' : 'user',
       created_at: now
     }
 
@@ -354,6 +400,11 @@ function registerAuthRoutes(app: FastifyInstance): void {
       return reply.code(401).send({ ok: false, error: '用户名或密码不正确' })
     }
 
+    if (user.role !== 'admin' && isConfiguredAdmin(user.username)) {
+      db.prepare("UPDATE users SET role = 'admin' WHERE id = ?").run(user.id)
+      user.role = 'admin'
+    }
+
     return { ok: true, token: signToken(user.id), user: publicUser(user) }
   })
 
@@ -368,6 +419,12 @@ function registerAuthRoutes(app: FastifyInstance): void {
     if (!payload) return
     const user = getUser(payload.uid)
     if (!user) return reply.code(401).send({ ok: false, error: '账号不存在' })
+
+    if (user.role !== 'admin' && isConfiguredAdmin(user.username)) {
+      db.prepare("UPDATE users SET role = 'admin' WHERE id = ?").run(user.id)
+      user.role = 'admin'
+    }
+
     return {
       ok: true,
       user: publicUser(user),
@@ -1106,6 +1163,191 @@ function registerCommunityRoutes(app: FastifyInstance): void {
     )
     return reply.send(Buffer.from(zip))
   })
+
+  app.patch('/api/posts/:id', async (request, reply) => {
+    const payload = requireUser(request, reply)
+    if (!payload) return
+    const user = getUser(payload.uid)
+    if (!user) return reply.code(401).send({ ok: false, error: '账号不存在' })
+    const post = getPost(String((request.params as { id?: string }).id ?? ''))
+    if (!post) return reply.code(404).send({ ok: false, error: '帖子不存在' })
+    if (post.user_id !== user.id && user.role !== 'admin') {
+      return reply.code(403).send({ ok: false, error: '只能编辑自己的帖子' })
+    }
+
+    const body = parseZod(postUpdateSchema, request.body, reply)
+    if (!body) return
+
+    db.prepare(
+      'UPDATE posts SET title = ?, description = ?, tags = ?, updated_at = ? WHERE id = ?'
+    ).run(body.title, body.description, JSON.stringify(body.tags), Date.now(), post.id)
+
+    return { ok: true }
+  })
+
+  app.get('/api/admin/posts', async (request, reply) => {
+    const admin = requireAdmin(request, reply)
+    if (!admin) return
+    const query = request.query as {
+      q?: string
+      status?: string
+      before?: string
+      limit?: string
+    }
+    const q = String(query.q ?? '').trim().slice(0, 80)
+    const status = String(query.status ?? '').trim()
+    const before = Number(query.before) || 0
+    const limit = Math.min(Math.max(Number(query.limit) || 20, 1), 30)
+
+    let sql = 'SELECT * FROM posts WHERE 1 = 1'
+    const params: (string | number)[] = []
+    if (status === 'published' || status === 'hidden') {
+      sql += ' AND status = ?'
+      params.push(status)
+    }
+    if (q) {
+      sql += ' AND (title LIKE ? OR description LIKE ? OR tags LIKE ?)'
+      params.push(`%${q}%`, `%${q}%`, `%${q}%`)
+    }
+    if (before > 0) {
+      sql += ' AND created_at < ?'
+      params.push(before)
+    }
+    sql += ' ORDER BY created_at DESC LIMIT ?'
+    params.push(limit)
+
+    const rows = db.prepare(sql).all(...params) as PostRow[]
+    const nextBefore =
+      rows.length === limit ? Number(rows[rows.length - 1].created_at) : null
+    return {
+      ok: true,
+      items: rows.map((row) => postSummary(row, admin.id)),
+      nextBefore
+    }
+  })
+
+  app.post('/api/admin/posts/:id/status', async (request, reply) => {
+    const admin = requireAdmin(request, reply)
+    if (!admin) return
+    const body = parseZod(postStatusSchema, request.body, reply)
+    if (!body) return
+    const post = getPost(String((request.params as { id?: string }).id ?? ''))
+    if (!post) return reply.code(404).send({ ok: false, error: '帖子不存在' })
+
+    db.prepare('UPDATE posts SET status = ?, updated_at = ? WHERE id = ?').run(
+      body.status,
+      Date.now(),
+      post.id
+    )
+    return { ok: true, status: body.status }
+  })
+
+  app.delete('/api/admin/comments/:id', async (request, reply) => {
+    const admin = requireAdmin(request, reply)
+    if (!admin) return
+    const commentId = String((request.params as { id?: string }).id ?? '')
+    const comment = db
+      .prepare('SELECT * FROM comments WHERE id = ?')
+      .get(commentId) as CommentRow | undefined
+    if (!comment) return reply.code(404).send({ ok: false, error: '评论不存在' })
+
+    db.prepare('DELETE FROM comments WHERE id = ?').run(comment.id)
+    db.prepare(
+      'UPDATE posts SET comment_count = MAX(comment_count - 1, 0) WHERE id = ?'
+    ).run(comment.post_id)
+    const row = db
+      .prepare('SELECT comment_count FROM posts WHERE id = ?')
+      .get(comment.post_id) as { comment_count: number } | undefined
+    return { ok: true, commentCount: Number(row?.comment_count ?? 0) }
+  })
+
+  app.get('/share/:id', async (request, reply) => {
+    const postId = String((request.params as { id?: string }).id ?? '')
+    const post = getPost(postId)
+    if (!post || post.status !== 'published') {
+      reply.header('Content-Type', 'text/html; charset=utf-8')
+      return reply
+        .code(404)
+        .send(
+          '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>分享不存在</title><body style="font-family:system-ui,sans-serif;padding:48px;text-align:center;color:#c45c4a"><h1>分享不存在或已隐藏</h1></body></html>'
+        )
+    }
+
+    const items = getPostItems(post.id).filter((item) => existsSync(item.blob_path))
+    const author = postAuthor(post)
+    const tags = parseStringArray(post.tags)
+    const base = `${request.protocol}://${request.headers.host ?? ''}`
+    const first = items[0]
+    const imageUrl = first ? `${base}/share/${post.id}/image/${first.id}` : ''
+    const date = new Date(Number(post.created_at)).toLocaleString('zh-CN')
+    const figures = items
+      .map(
+        (item) =>
+          `<figure><img src="/share/${post.id}/image/${item.id}" alt="${escapeHtml(
+            item.name
+          )}" loading="lazy" /></figure>`
+      )
+      .join('')
+    const tagHtml = tags.map((tag) => `<span>${escapeHtml(tag)}</span>`).join('')
+
+    reply.header('Cache-Control', 'public, max-age=300')
+    reply.header('Content-Type', 'text/html; charset=utf-8')
+    return reply.send(`<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>${escapeHtml(post.title)} · HappyEmoji</title>
+<meta property="og:title" content="${escapeHtml(post.title)}" />
+<meta property="og:description" content="${escapeHtml(post.description || '来自 HappyEmoji 社区的表情分享')}" />
+${imageUrl ? `<meta property="og:image" content="${escapeHtml(imageUrl)}" />` : ''}
+<style>
+  :root { color-scheme: light; }
+  body { margin: 0; padding: 32px 16px 56px; background: #f7f4ee; color: #2f2a24; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 880px; margin: 0 auto; }
+  .brand { color: #c45c4a; font-size: 12px; letter-spacing: .18em; font-weight: 700; margin-bottom: 14px; }
+  h1 { font-size: 28px; line-height: 1.3; margin: 0 0 8px; }
+  .meta { color: #8d8578; font-size: 13px; margin-bottom: 14px; }
+  .desc { color: #5b544a; line-height: 1.65; margin: 0 0 16px; white-space: pre-wrap; }
+  .tags { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 22px; }
+  .tags span { padding: 3px 9px; border: 1px solid #e3dccf; border-radius: 999px; background: #fffdf8; font-size: 12px; color: #6b6355; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 12px; }
+  figure { margin: 0; padding: 10px; border: 1px solid #e3dccf; border-radius: 12px; background: #fffdf8; display: flex; align-items: center; justify-content: center; min-height: 160px; }
+  img { max-width: 100%; max-height: 360px; object-fit: contain; }
+  footer { margin-top: 28px; color: #a39c8f; font-size: 12px; }
+</style>
+</head>
+<body>
+<main>
+  <div class="brand">HAPPYEMOJI COMMUNITY</div>
+  <h1>${escapeHtml(post.title)}</h1>
+  <div class="meta">${escapeHtml(author.displayName)} · ${escapeHtml(date)} · ${items.length} 张</div>
+  ${post.description ? `<p class="desc">${escapeHtml(post.description)}</p>` : ''}
+  <div class="tags">${tagHtml}</div>
+  <div class="grid">${figures}</div>
+  <footer>这条分享来自 HappyEmoji 社区；链接公开可访问，隐藏帖子会自动失效。</footer>
+</main>
+</body>
+</html>`)
+  })
+
+  app.get('/share/:id/image/:itemId', async (request, reply) => {
+    const postId = String((request.params as { id?: string }).id ?? '')
+    const itemId = String((request.params as { itemId?: string }).itemId ?? '')
+    const post = getPost(postId)
+    if (!post || post.status !== 'published') {
+      return reply.code(404).send({ ok: false, error: '分享不存在或已隐藏' })
+    }
+    const item = db
+      .prepare('SELECT * FROM post_items WHERE id = ? AND post_id = ?')
+      .get(itemId, postId) as PostItemRow | undefined
+    if (!item || !existsSync(item.blob_path)) {
+      return reply.code(404).send({ ok: false, error: '图片不存在' })
+    }
+    reply.header('Content-Type', mimeForFormat(item.format))
+    reply.header('Cache-Control', 'public, max-age=300')
+    return reply.send(createReadStream(item.blob_path))
+  })
 }
 
 export async function buildApp(): Promise<FastifyInstance> {
@@ -1116,7 +1358,7 @@ export async function buildApp(): Promise<FastifyInstance> {
 
   await app.register(cors, {
     origin: true,
-    methods: ['GET', 'HEAD', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+    methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization']
   })
 

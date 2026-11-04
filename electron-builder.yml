@@ -8,12 +8,18 @@ directories:
 files:
   - out/**/*
   - package.json
+  - "!node_modules/heic-decode/**"
+  - "!node_modules/libheif-js/**"
 
 extraResources:
   - from: resources/tessdata
     to: tessdata
     filter:
       - "*.traineddata.gz"
+  - from: build/icon.png
+    to: icon.png
+  - from: node_modules/libheif-js/LICENSE
+    to: licenses/libheif-LICENSE
 
 asar: true
 

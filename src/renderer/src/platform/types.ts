@@ -8,7 +8,8 @@ import type {
   LanMetadataPatch,
   LanMetadataResult,
   OcrResult,
-  PickedImage
+  PickedImage,
+  TraySyncState
 } from '@shared/types'
 
 export type Runtime = 'desktop' | 'android' | 'web'
@@ -49,6 +50,8 @@ export type PlatformCapabilities = {
   lanSend: boolean
   /** 本地文字识别 */
   ocr: boolean
+  /** 系统托盘 */
+  tray: boolean
 }
 
 export interface Platform {
@@ -65,6 +68,10 @@ export interface Platform {
   openLibrary: () => Promise<Uint8Array | null>
 
   getSettings: () => Promise<AppSettings | null>
+  setCloseToTray: (enabled: boolean) => Promise<AppSettings | null>
+  setAutoStart: (enabled: boolean) => Promise<AppSettings | null>
+  setTrayState: (state: TraySyncState) => void
+  onTraySyncNow: (callback: () => void) => () => void
   setClipboardWatch: (enabled: boolean) => Promise<void>
   setClipboardHotkey: (hotkey: string) => Promise<HotkeyResult | null>
   chooseSaveDir: () => Promise<AppSettings | null>

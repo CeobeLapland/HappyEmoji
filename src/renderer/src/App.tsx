@@ -752,6 +752,9 @@ export default function App() {
   const notify = useLibrary((state) => state.notify)
   const clearMessage = useLibrary((state) => state.clearMessage)
   const maybeAutoSync = useLibrary((state) => state.maybeAutoSync)
+  const cloudSession = useLibrary((state) => state.cloudSession)
+  const cloudSyncing = useLibrary((state) => state.cloudSyncing)
+  const cloudError = useLibrary((state) => state.cloudError)
 
   const [view, setView] = useState<'library' | 'trash' | 'profile' | 'community'>('library')
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -803,6 +806,35 @@ export default function App() {
   useEffect(() => {
     void load().then(() => maybeAutoSync())
   }, [load, maybeAutoSync])
+
+  useEffect(() => {
+    if (!platform.capabilities.tray) return
+    platform.setTrayState({
+      loggedIn: Boolean(cloudSession),
+      syncing: cloudSyncing,
+      error: Boolean(cloudError)
+    })
+  }, [cloudSession, cloudSyncing, cloudError])
+
+  useEffect(() => {
+    if (!platform.capabilities.tray) return
+    return platform.onTraySyncNow(() => {
+      const state = useLibrary.getState()
+      if (!state.cloudSession) {
+        state.notify('先在「我的」登录云端账号')
+        return
+      }
+      void state.cloudSyncNow({ silent: true })
+    })
+  }, [])
+
+  useEffect(() => {
+    if (!cloudSession) return
+    const timer = window.setInterval(() => {
+      void useLibrary.getState().maybeAutoSync()
+    }, 5 * 60 * 1000)
+    return () => window.clearInterval(timer)
+  }, [cloudSession])
 
   useEffect(() => {
     if (isMobile) void navigator.storage?.persist?.()

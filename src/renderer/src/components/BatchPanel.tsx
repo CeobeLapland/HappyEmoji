@@ -39,7 +39,7 @@ export default function BatchPanel({ ids, onClose, onDone }: Props) {
   }, [onClose, progress, ocrProgress])
 
   async function runConvert() {
-    if (busy || staticCount === 0) return
+    if (busy || selected.length === 0) return
     const side = Math.max(32, Math.min(2048, Number.parseInt(maxSide, 10) || 512))
     setMaxSide(String(side))
     await batchConvert(ids, { mode, maxSide: side, trashOriginal })
@@ -72,7 +72,7 @@ export default function BatchPanel({ ids, onClose, onDone }: Props) {
             <h2>批量处理</h2>
             <p>
               已选 {ids.length} 张 · 静图 {staticCount} 张
-              {animatedCount > 0 ? ` · 动图 ${animatedCount} 张转换时跳过` : ''}
+              {animatedCount > 0 ? ` · 动图 ${animatedCount} 张` : ''}
             </p>
           </div>
           <button
@@ -105,7 +105,7 @@ export default function BatchPanel({ ids, onClose, onDone }: Props) {
               disabled={busy}
             >
               <strong>缩放到最长边</strong>
-              <span>保持比例，输出 PNG</span>
+              <span>保持比例，静图 PNG / 动图 GIF</span>
             </button>
           </div>
 
@@ -138,15 +138,16 @@ export default function BatchPanel({ ids, onClose, onDone }: Props) {
             className="batch-convert"
             type="button"
             onClick={() => void runConvert()}
-            disabled={busy || staticCount === 0}
+            disabled={busy || selected.length === 0}
           >
             <ImageDown size={14} />
             {progress
               ? `处理中… ${progress.done}/${progress.total}`
-              : `开始转换 ${staticCount} 张`}
+              : `开始转换 ${selected.length} 张`}
           </button>
           <p className="settings-note">
-            每次处理生成新表情包，原图默认保留；动图不参与转换；微信规格超 500KB 时自动转 JPEG，透明背景会丢失。
+            每次处理生成新表情包，原图默认保留；静图输出 PNG，动图按 GIF 重新编码。微信规格超
+            500KB 时静图自动转 JPEG（透明背景会丢），动图会自动降色或降帧；动图受帧数与像素上限限制。
           </p>
         </section>
 

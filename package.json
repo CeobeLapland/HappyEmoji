@@ -31,6 +31,7 @@
     "fflate": "^0.8.3",
     "gifenc": "^1.0.3",
     "gifuct-js": "^2.1.2",
+    "heic-decode": "^2.1.0",
     "idb": "^8.0.4",
     "lucide-react": "^1.63.0",
     "pinyin-pro": "^3.29.5",

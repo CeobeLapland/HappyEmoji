@@ -4131,13 +4131,33 @@ body {
   padding: 14px 16px 16px;
 }
 
-.community-card-body > strong {
+.community-card-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.community-card-title strong {
   overflow: hidden;
   font-family: "Songti SC", "SimSun", serif;
   font-size: 18px;
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.community-status-badge {
+  flex: none;
+  padding: 3px 7px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-soft);
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 9.5px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
 }
 
 .community-card-author {
@@ -4322,6 +4342,63 @@ body {
   cursor: not-allowed;
 }
 
+.community-edit-card {
+  margin-bottom: 16px;
+  padding: 18px 22px 20px;
+  border: 1px solid var(--accent);
+  border-radius: 16px;
+  background: var(--surface);
+}
+
+.community-edit-card .community-section-head {
+  margin-bottom: 4px;
+}
+
+.community-edit-card label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+  color: var(--muted);
+  font-size: 10.5px;
+}
+
+.community-edit-card input,
+.community-edit-card textarea {
+  width: 100%;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  outline: none;
+  background: var(--surface-soft);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 12px;
+}
+
+.community-edit-card textarea {
+  min-height: 78px;
+  resize: vertical;
+  line-height: 1.7;
+}
+
+.community-edit-card input:focus,
+.community-edit-card textarea:focus {
+  border-color: var(--accent);
+}
+
+.community-edit-card input:disabled,
+.community-edit-card textarea:disabled {
+  opacity: 0.6;
+}
+
+.community-edit-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 14px;
+}
+
 .community-detail-card {
   padding: 22px;
   border: 1px solid var(--line);
@@ -4336,7 +4413,12 @@ body {
   font-weight: 600;
 }
 
-.community-detail-title span {
+.community-detail-title h1 .community-status-badge {
+  margin-left: 9px;
+  vertical-align: middle;
+}
+
+.community-detail-title > span {
   display: block;
   margin-top: 6px;
   color: var(--muted);
@@ -4406,7 +4488,6 @@ body {
 .community-comment-meta {
   display: flex;
   align-items: baseline;
-  justify-content: space-between;
   gap: 10px;
 }
 
@@ -4415,8 +4496,32 @@ body {
 }
 
 .community-comment-meta span {
+  margin-left: auto;
   color: var(--muted);
   font-size: 9.5px;
+}
+
+.community-comment-delete {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.community-comment-delete:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.community-comment-delete:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .community-comment p {

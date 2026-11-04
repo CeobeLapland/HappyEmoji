@@ -17,7 +17,8 @@ export const electronPlatform: Platform = {
     galleryScan: false,
     lanServer: true,
     lanSend: false,
-    ocr: true
+    ocr: true,
+    tray: true
   },
 
   pickImages: () => bridge.pickImages(),
@@ -29,6 +30,10 @@ export const electronPlatform: Platform = {
   openLibrary: () => bridge.openLibrary(),
 
   getSettings: () => bridge.getSettings(),
+  setCloseToTray: (enabled) => bridge.setCloseToTray(enabled),
+  setAutoStart: (enabled) => bridge.setAutoStart(enabled),
+  setTrayState: (state) => bridge.setTrayState(state),
+  onTraySyncNow: (callback) => bridge.onTraySyncNow(callback),
   setClipboardWatch: (enabled) => bridge.setClipboardWatch(enabled),
   setClipboardHotkey: (hotkey) => bridge.setClipboardHotkey(hotkey),
   chooseSaveDir: () => bridge.chooseSaveDir(),

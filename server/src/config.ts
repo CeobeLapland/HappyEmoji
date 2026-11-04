@@ -25,7 +25,11 @@ export const config = {
   jwtSecret: process.env.JWT_SECRET ?? 'happyemoji-dev-secret-change-me',
   tokenTtlSeconds: numberFromEnv('TOKEN_TTL_SECONDS', 7 * 24 * 60 * 60),
   maxBlobBytes: numberFromEnv('MAX_BLOB_BYTES', 50 * 1024 * 1024),
-  maxJsonBytes: 12 * 1024 * 1024
+  maxJsonBytes: 12 * 1024 * 1024,
+  adminUsernames: (process.env.ADMIN_USERNAMES ?? '')
+    .split(',')
+    .map((value) => value.trim().toLowerCase())
+    .filter(Boolean)
 }
 
 config.dbPath = path.join(config.dataDir, 'happyemoji.db')

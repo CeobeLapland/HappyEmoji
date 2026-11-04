@@ -83,7 +83,8 @@ export const capacitorPlatform: Platform = {
     galleryScan: true,
     lanServer: false,
     lanSend: true,
-    ocr: false
+    ocr: false,
+    tray: false
   },
 
   async pickImages() {
@@ -161,6 +162,16 @@ export const capacitorPlatform: Platform = {
 
   async getSettings() {
     return null
+  },
+  async setCloseToTray() {
+    return null
+  },
+  async setAutoStart() {
+    return null
+  },
+  setTrayState() {},
+  onTraySyncNow() {
+    return () => {}
   },
   async setClipboardWatch() {},
   async setClipboardHotkey() {

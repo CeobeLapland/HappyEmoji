@@ -1,4 +1,6 @@
+import { isMobile } from '../platform'
 import { getOriginal } from './db'
+import { decodeGif, encodeGif, type GifFrame } from './gif'
 
 export type BatchMode = 'wechat' | 'resize'
 
@@ -10,12 +12,15 @@ export type BatchOptions = {
 
 export type BatchImageResult = {
   blob: Blob
-  mime: 'image/png' | 'image/jpeg'
+  mime: 'image/png' | 'image/jpeg' | 'image/gif'
   width: number
   height: number
 }
 
 const WECHAT_MAX_BYTES = 500 * 1024
+const GIF_LIMITS = isMobile
+  ? { maxFrames: 80, maxPixels: 20_000_000 }
+  : { maxFrames: 400, maxPixels: 120_000_000 }
 
 function canvasToBlob(
   canvas: HTMLCanvasElement,
@@ -102,5 +107,70 @@ export async function renderBatchImage(
     return { blob: png, mime: 'image/png', width: outW, height: outH }
   } finally {
     bitmap.close()
+  }
+}
+
+function scaleFrame(
+  frame: GifFrame,
+  mode: BatchMode,
+  maxSide: number
+): { canvas: HTMLCanvasElement; delay: number } {
+  const source = frame.canvas
+  let sourceX = 0
+  let sourceY = 0
+  let sourceW = source.width
+  let sourceH = source.height
+  let outW = source.width
+  let outH = source.height
+
+  if (mode === 'wechat') {
+    const side = Math.min(source.width, source.height)
+    sourceX = (source.width - side) / 2
+    sourceY = (source.height - side) / 2
+    sourceW = side
+    sourceH = side
+    outW = 240
+    outH = 240
+  } else {
+    const target = Math.max(32, Math.min(2048, Math.round(maxSide)))
+    const scale = Math.min(1, target / Math.max(source.width, source.height))
+    outW = Math.max(1, Math.round(source.width * scale))
+    outH = Math.max(1, Math.round(source.height * scale))
+  }
+
+  const canvas = document.createElement('canvas')
+  canvas.width = outW
+  canvas.height = outH
+  const ctx = canvas.getContext('2d')
+  if (!ctx) throw new Error('处理失败')
+  ctx.imageSmoothingQuality = 'high'
+  ctx.drawImage(source, sourceX, sourceY, sourceW, sourceH, 0, 0, outW, outH)
+
+  return { canvas, delay: frame.delay }
+}
+
+export async function renderBatchAnimatedImage(
+  assetId: string,
+  options: BatchOptions
+): Promise<BatchImageResult> {
+  const original = await getOriginal(assetId)
+  if (!original) throw new Error('原图不存在')
+
+  const decoded = await decodeGif(original, GIF_LIMITS)
+  if (!decoded || decoded.frames.length === 0) throw new Error('无法解码动图')
+
+  const frames = decoded.frames.map((frame) =>
+    scaleFrame(frame, options.mode, options.maxSide)
+  )
+  const blob = await encodeGif(
+    frames,
+    options.mode === 'wechat' ? WECHAT_MAX_BYTES : undefined
+  )
+
+  return {
+    blob,
+    mime: 'image/gif',
+    width: frames[0].canvas.width,
+    height: frames[0].canvas.height
   }
 }

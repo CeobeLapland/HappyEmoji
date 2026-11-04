@@ -38,6 +38,7 @@ async function main() {
   })
   assert(registered.status === 200 && registered.body?.ok, '注册失败')
   const token = registered.body.token
+  const isAdmin = registered.body.user?.role === 'admin'
 
   const image = Buffer.from(`happyemoji-smoke-${suffix}`)
   const hash = createHash('sha256').update(image).digest('hex')
@@ -186,6 +187,7 @@ async function main() {
     token
   )
   assert(commented.status === 200 && commented.body?.ok, '社区评论失败')
+  const commentId = commented.body.comment.id
 
   const packageResponse = await fetch(`${base}/api/posts/${postId}/package`, {
     headers: { Authorization: `Bearer ${token}` }
@@ -213,13 +215,116 @@ async function main() {
   const badToken = await request('/api/sync/manifest?since=0', {}, 'bad-token')
   assert(badToken.status === 401, '错误 token 未拒绝')
 
+  const edited = await request(
+    `/api/posts/${postId}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({
+        title: '冒烟社区合集（已编辑）',
+        description: '编辑后的描述',
+        tags: ['smoke', '已编辑']
+      })
+    },
+    token
+  )
+  assert(edited.status === 200 && edited.body?.ok, '帖子编辑失败')
+
+  const detail = await request(`/api/posts/${postId}`, {}, token)
+  assert(detail.status === 200 && detail.body?.ok, '帖子详情读取失败')
+  assert(detail.body.post.title === '冒烟社区合集（已编辑）', '编辑标题未生效')
+  assert(detail.body.post.tags.includes('已编辑'), '编辑标签未生效')
+  const firstItemId = detail.body.post.items[0]?.id
+  assert(firstItemId, '帖子缺少图片')
+
+  const sharePage = await fetch(`${base}/share/${postId}`)
+  assert(sharePage.status === 200, '公开分享页不可访问')
+  assert((sharePage.headers.get('content-type') ?? '').includes('text/html'), '分享页类型不正确')
+  const shareHtml = await sharePage.text()
+  assert(shareHtml.includes('冒烟社区合集（已编辑）'), '分享页标题缺失')
+  assert(shareHtml.includes(`/share/${postId}/image/${firstItemId}`), '分享页图片缺失')
+
+  const shareImage = await fetch(`${base}/share/${postId}/image/${firstItemId}`)
+  assert(shareImage.status === 200, '分享页图片不可访问')
+
   const other = await request('/api/auth/register', {
     method: 'POST',
     body: JSON.stringify({ username: `other_${suffix}`, password })
   })
   assert(other.status === 200 && other.body?.ok, '第二个账号注册失败')
+  assert(other.body.user.role === 'user', '第二个账号不应是管理员')
   const otherDownload = await request(`/api/sync/blobs/${hash}`, {}, other.body.token)
   assert(otherDownload.status === 404, '其他账号不应下载到该文件')
+
+  const otherAdminList = await request('/api/admin/posts', {}, other.body.token)
+  assert(otherAdminList.status === 403, '非管理员不应访问管理列表')
+
+  const otherEdit = await request(
+    `/api/posts/${postId}`,
+    { method: 'PATCH', body: JSON.stringify({ title: '越权改名', description: '', tags: [] }) },
+    other.body.token
+  )
+  assert(otherEdit.status === 403, '非作者不应编辑帖子')
+
+  if (isAdmin) {
+    const hidden = await request(
+      `/api/admin/posts/${postId}/status`,
+      { method: 'POST', body: JSON.stringify({ status: 'hidden' }) },
+      token
+    )
+    assert(hidden.status === 200 && hidden.body.status === 'hidden', '隐藏帖子失败')
+
+    const hiddenFeed = await request('/api/feed?limit=10', {}, other.body.token)
+    assert(
+      !hiddenFeed.body.items.some((item) => item.id === postId),
+      '隐藏帖子仍出现在 Feed'
+    )
+
+    const hiddenDetail = await request(`/api/posts/${postId}`, {}, other.body.token)
+    assert(hiddenDetail.status === 404, '其他用户不应看到隐藏帖子')
+
+    const hiddenShare = await fetch(`${base}/share/${postId}`)
+    assert(hiddenShare.status === 404, '隐藏帖子的分享页仍可访问')
+    const hiddenShareImage = await fetch(`${base}/share/${postId}/image/${firstItemId}`)
+    assert(hiddenShareImage.status === 404, '隐藏帖子的分享图片仍可访问')
+
+    const adminList = await request('/api/admin/posts?status=hidden&q=冒烟', {}, token)
+    assert(adminList.status === 200 && adminList.body?.ok, '管理列表读取失败')
+    assert(
+      adminList.body.items.some((item) => item.id === postId && item.status === 'hidden'),
+      '管理列表缺少隐藏帖子'
+    )
+
+    const adminDetail = await request(`/api/posts/${postId}`, {}, token)
+    assert(adminDetail.body.post.status === 'hidden', '帖子状态未更新')
+
+    const restoredPost = await request(
+      `/api/admin/posts/${postId}/status`,
+      { method: 'POST', body: JSON.stringify({ status: 'published' }) },
+      token
+    )
+    assert(restoredPost.status === 200 && restoredPost.body.status === 'published', '恢复帖子失败')
+
+    const shareAgain = await fetch(`${base}/share/${postId}`)
+    assert(shareAgain.status === 200, '恢复后分享页不可访问')
+
+    const deletedComment = await request(
+      `/api/admin/comments/${commentId}`,
+      { method: 'DELETE' },
+      token
+    )
+    assert(
+      deletedComment.status === 200 && deletedComment.body.commentCount === 0,
+      '删除评论失败'
+    )
+    const commentsAfter = await request(`/api/posts/${postId}/comments`, {}, token)
+    assert(
+      !commentsAfter.body.items.some((item) => item.id === commentId),
+      '删除后评论仍存在'
+    )
+  } else {
+    const adminList = await request('/api/admin/posts', {}, token)
+    assert(adminList.status === 403, '非管理员不应访问管理列表')
+  }
 
   console.log(
     JSON.stringify(
@@ -227,6 +332,7 @@ async function main() {
         ok: true,
         username,
         hash,
+        role: isAdmin ? 'admin' : 'user',
         revision: afterRestore.body.revision,
         checks: [
           'register',
@@ -242,7 +348,11 @@ async function main() {
           'community-interactions',
           'community-package',
           'community-single',
-          'auth'
+          'community-edit',
+          'share-page',
+          'auth',
+          isAdmin ? 'admin-hide' : 'admin-denied',
+          ...(isAdmin ? ['admin-restore', 'admin-comment-delete'] : [])
         ]
       },
       null,

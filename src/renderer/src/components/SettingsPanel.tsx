@@ -228,6 +228,28 @@ export default function SettingsPanel({
     if (!opened) notify(kind === 'data' ? '打开数据目录失败' : '先选择默认保存位置')
   }
 
+  async function toggleCloseToTray(): Promise<void> {
+    if (!settings) return
+    const next = await platform.setCloseToTray(!settings.closeToTray)
+    if (next) {
+      setSettings(next)
+      notify(next.closeToTray ? '关闭窗口后会最小化到托盘' : '关闭窗口将直接退出')
+    }
+  }
+
+  async function toggleAutoStart(): Promise<void> {
+    if (!settings) return
+    if (!settings.autoStartAvailable) {
+      notify('开发模式不修改开机自启，安装版可用')
+      return
+    }
+    const next = await platform.setAutoStart(!settings.autoStart)
+    if (next) {
+      setSettings(next)
+      notify(next.autoStart ? '已开启开机自启，将隐藏到托盘启动' : '已关闭开机自启')
+    }
+  }
+
   async function toggleAutoCollectGallery(): Promise<void> {
     if (galleryBusy) return
     setGalleryBusy(true)
@@ -815,6 +837,45 @@ export default function SettingsPanel({
           </div>
           {platform.capabilities.folderSettings && (
             <>
+              {platform.capabilities.tray && (
+                <>
+                  <div className="settings-row">
+                    <div>
+                      <strong>关闭窗口时最小化到托盘</strong>
+                      <p>
+                        关闭窗口后全局热键、剪贴板收集、手机互传和自动同步继续运行；从托盘菜单退出。
+                      </p>
+                    </div>
+                    <button
+                      className={`settings-btn ${settings?.closeToTray ? 'active' : ''}`}
+                      type="button"
+                      aria-pressed={Boolean(settings?.closeToTray)}
+                      onClick={() => void toggleCloseToTray()}
+                    >
+                      {settings?.closeToTray ? '已开启' : '已关闭'}
+                    </button>
+                  </div>
+                  <div className="settings-row">
+                    <div>
+                      <strong>开机自启</strong>
+                      <p>登录 Windows 后自动启动并隐藏到托盘；只在安装版生效。</p>
+                    </div>
+                    <button
+                      className={`settings-btn ${settings?.autoStart ? 'active' : ''}`}
+                      type="button"
+                      disabled={!settings?.autoStartAvailable}
+                      aria-pressed={Boolean(settings?.autoStart)}
+                      onClick={() => void toggleAutoStart()}
+                    >
+                      {!settings?.autoStartAvailable
+                        ? '仅安装版'
+                        : settings?.autoStart
+                          ? '已开启'
+                          : '已关闭'}
+                    </button>
+                  </div>
+                </>
+              )}
               <div className="settings-row">
                 <div>
                   <strong>默认保存位置</strong>

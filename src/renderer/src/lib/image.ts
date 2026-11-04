@@ -3,7 +3,9 @@ const MIME_BY_EXT: Record<string, string> = {
   jpg: 'image/jpeg',
   jpeg: 'image/jpeg',
   gif: 'image/gif',
-  webp: 'image/webp'
+  webp: 'image/webp',
+  heic: 'image/heic',
+  heif: 'image/heic'
 }
 
 export function mimeOf(name: string): string | undefined {
@@ -51,7 +53,24 @@ export function detectImageMime(data: Uint8Array): string | undefined {
     return 'image/webp'
   }
 
+  if (asciiAt(data, 4, 4) === 'ftyp') {
+    const brand = asciiAt(data, 8, 4).toLowerCase()
+    if (
+      ['heic', 'heix', 'heim', 'heis', 'hevc', 'hevx', 'mif1', 'msf1'].includes(brand)
+    ) {
+      return 'image/heic'
+    }
+  }
+
   return undefined
+}
+
+export function isAnimatedWebp(data: Uint8Array): boolean {
+  if (asciiAt(data, 0, 4) !== 'RIFF' || asciiAt(data, 8, 4) !== 'WEBP') return false
+  if (asciiAt(data, 12, 4) === 'VP8X' && data.length >= 21) {
+    return (data[20] & 0x02) !== 0
+  }
+  return asciiAt(data, 12, 4) === 'ANIM'
 }
 
 export function displayName(name: string): string {

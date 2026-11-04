@@ -19,7 +19,8 @@ import {
   type CloudSession
 } from './cloud'
 import { syncCloud } from './cloudSync'
-import { renderBatchImage, type BatchOptions } from './batch'
+import { renderBatchAnimatedImage, renderBatchImage, type BatchOptions } from './batch'
+import { GifTooLargeError } from './gif'
 import {
   deleteAssetsPermanently,
   deleteCollection as deleteCollectionRecord,
@@ -40,10 +41,20 @@ import {
   setAssetsCollection,
   updateAssets
 } from './db'
-import { detectImageMime, displayName, makeThumbnail, mimeOf, sha256Hex } from './image'
+import { encodeGif } from './gif'
+import { convertHeic } from './heic'
+import {
+  detectImageMime,
+  displayName,
+  isAnimatedWebp,
+  makeThumbnail,
+  mimeOf,
+  sha256Hex
+} from './image'
 import { recognizeAsset, tagCandidates } from './ocr'
 import { readTrashRetentionDays } from './prefs'
 import type { Asset, AssetConflict, Collection } from './types'
+import { decodeAnimatedWebp } from './webp'
 
 type ImportOutcome = 'added' | 'duplicate' | 'updated'
 type AssetPatch = Partial<Pick<Asset, 'name' | 'note' | 'tags' | 'ocrText'>>
@@ -73,10 +84,35 @@ async function clearTombstonesFor(ids: string[]): Promise<void> {
   }
 }
 
+async function prepareImportedImage(
+  data: Uint8Array,
+  mime: string
+): Promise<{ data: Uint8Array; mime: string }> {
+  if (mime === 'image/webp' && isAnimatedWebp(data)) {
+    try {
+      const decoded = await decodeAnimatedWebp(data)
+      const gif = await encodeGif(decoded.frames)
+      return { data: new Uint8Array(await gif.arrayBuffer()), mime: 'image/gif' }
+    } catch {
+      return { data, mime }
+    }
+  }
+
+  if (mime === 'image/heic') {
+    return { data: await convertHeic(data), mime: 'image/jpeg' }
+  }
+
+  return { data, mime }
+}
+
 async function importOne(file: PickedImage): Promise<ImportOutcome> {
-  const data = new Uint8Array(file.data)
-  const mime = detectImageMime(data) ?? mimeOf(file.name)
-  if (!mime) throw new Error('不支持的格式')
+  const raw = new Uint8Array(file.data)
+  const detected = detectImageMime(raw) ?? mimeOf(file.name)
+  if (!detected) throw new Error('不支持的格式')
+
+  const prepared = await prepareImportedImage(raw, detected)
+  const data = prepared.data
+  const mime = prepared.mime
 
   const hash = await sha256Hex(data)
   const existing = await findByHash(hash)
@@ -95,7 +131,7 @@ async function importOne(file: PickedImage): Promise<ImportOutcome> {
     return 'duplicate'
   }
 
-  const original = new Blob([data], { type: mime })
+  const original = new Blob([new Uint8Array(data)], { type: mime })
   const decoded = await makeThumbnail(original)
   const now = Date.now()
 
@@ -822,26 +858,25 @@ export const useLibrary = create<LibraryState>((set, get) => {
       if (ids.length === 0 || get().batchProgress) return
 
       const targets = get().assets.filter((asset) => ids.includes(asset.id))
-      const staticTargets = targets.filter((asset) => asset.type === 'static')
-      const animatedSkipped = targets.length - staticTargets.length
+      if (targets.length === 0) return
 
-      if (staticTargets.length === 0) {
-        set({ message: '选中的都是动图，暂不支持批量处理' })
-        return
-      }
-
-      set({ batchProgress: { done: 0, total: staticTargets.length } })
+      set({ batchProgress: { done: 0, total: targets.length } })
 
       let converted = 0
+      let animatedConverted = 0
       let duplicate = 0
       let failed = 0
+      let oversized = 0
       const convertedIds: string[] = []
 
       try {
-        for (let index = 0; index < staticTargets.length; index += 1) {
-          const asset = staticTargets[index]
+        for (let index = 0; index < targets.length; index += 1) {
+          const asset = targets[index]
           try {
-            const result = await renderBatchImage(asset.id, options)
+            const result =
+              asset.type === 'animated'
+                ? await renderBatchAnimatedImage(asset.id, options)
+                : await renderBatchImage(asset.id, options)
             const hash = await sha256Hex(new Uint8Array(await result.blob.arrayBuffer()))
             const existing = await findByHash(hash)
 
@@ -854,10 +889,11 @@ export const useLibrary = create<LibraryState>((set, get) => {
                   ? '微信'
                   : String(Math.max(result.width, result.height))
               const now = Date.now()
+              const animated = result.mime === 'image/gif'
               const next: Asset = {
                 id: crypto.randomUUID(),
                 name: `${asset.name}_${suffix}`.slice(0, 80),
-                type: 'static',
+                type: animated ? 'animated' : 'static',
                 format: result.mime.replace('image/', ''),
                 width: decoded.width,
                 height: decoded.height,
@@ -873,13 +909,15 @@ export const useLibrary = create<LibraryState>((set, get) => {
               await saveAsset(next, result.blob, decoded.thumb)
               await deleteTombstone(hash)
               converted += 1
+              if (animated) animatedConverted += 1
               convertedIds.push(asset.id)
             }
-          } catch {
+          } catch (error) {
             failed += 1
+            if (error instanceof GifTooLargeError) oversized += 1
           }
 
-          set({ batchProgress: { done: index + 1, total: staticTargets.length } })
+          set({ batchProgress: { done: index + 1, total: targets.length } })
         }
 
         if (options.trashOriginal && convertedIds.length > 0) {
@@ -890,9 +928,10 @@ export const useLibrary = create<LibraryState>((set, get) => {
         await refresh()
 
         const parts = [`已转换 ${converted} 张`]
+        if (animatedConverted > 0) parts.push(`含动图 ${animatedConverted} 张`)
         if (duplicate > 0) parts.push(`跳过 ${duplicate} 张重复`)
-        if (animatedSkipped > 0) parts.push(`动图 ${animatedSkipped} 张未处理`)
-        if (failed > 0) parts.push(`失败 ${failed} 张`)
+        if (oversized > 0) parts.push(`${oversized} 张动图超出上限`)
+        if (failed - oversized > 0) parts.push(`失败 ${failed - oversized} 张`)
         if (options.trashOriginal && convertedIds.length > 0) {
           parts.push('原图已移入回收站')
         }

@@ -18,7 +18,8 @@ const webPlatform: Platform = {
     galleryScan: false,
     lanServer: false,
     lanSend: false,
-    ocr: false
+    ocr: false,
+    tray: false
   },
   pickImages: async () => [],
   ocrImage: async () => {
@@ -34,6 +35,10 @@ const webPlatform: Platform = {
   saveLibrary: async () => false,
   openLibrary: async () => null,
   getSettings: async () => null,
+  setCloseToTray: async () => null,
+  setAutoStart: async () => null,
+  setTrayState: () => {},
+  onTraySyncNow: () => () => {},
   setClipboardWatch: async () => {},
   setClipboardHotkey: async () => null,
   chooseSaveDir: async () => null,

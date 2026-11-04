@@ -76,6 +76,7 @@ tags(string[]), collectionIds(string[]), note, createdAt, favorite, deletedAt?
 ```
 选择文件 / 拖拽 / 粘贴
   → 主进程或界面拿到字节
+  → 动画 WebP → ImageDecoder 解码为 GIF；HEIC/HEIF → libheif WASM 转 JPEG/PNG
   → 识别格式、宽高、动图时长与帧数
   → 生成缩略图（最长边 320，WebP；动图取首帧）
   → 计算内容指纹，查重
@@ -83,7 +84,9 @@ tags(string[]), collectionIds(string[]), note, createdAt, favorite, deletedAt?
   → 刷新列表
 ```
 
-- 格式识别优先读文件头（GIF87a/89a、PNG 签名、JPEG `FFD8FF`、`RIFF`+`WEBP`），扩展名只作兜底；因此 QQ 另存为 `.jpg`、实际内容是 GIF 的表情也能正确识别为动图。
+- 格式识别优先读文件头（GIF87a/89a、PNG 签名、JPEG `FFD8FF`、`RIFF`+`WEBP`、HEIF 的 `ftyp` 品牌），扩展名只作兜底；因此 QQ 另存为 `.jpg`、实际内容是 GIF 的表情也能正确识别为动图。
+- 动画 WebP 在导入时用 Chromium `ImageDecoder` 逐帧解码（`completeFramesOnly`），按帧时长重新编码为 GIF；静态 WebP 原样保留。解码失败或超出 GIF 帧数/像素上限时保持原 WebP 静图，避免导入失败。
+- HEIC/HEIF 用 `heic-decode`（libheif WASM，约 2MB）解码主图：用 Canvas 铺白后转 JPEG 0.92，有透明通道时转 PNG；连拍与 Live Photo 只取第一张静态图。
 - 拖拽与粘贴不再按 `file.type` 过滤，先收下字节再嗅探格式；拖拽拿不到 File 时，尝试解析 `text/html` 里的 `data:image/*` 作为兜底，仍失败才提示。
 - 重复导入时若嗅探格式与已有记录不一致，只修复资产的 `type`/`format` 元数据并提示「修复 N 张格式信息」，不重建 Blob。
 - 微信电脑版收藏表情是私有格式，拖拽不提供 File / 标准图片 MIME，复制也不写标准位图；这不是嗅探能解决的，UI 明确提示改用截图或另存为。普通微信聊天图片仍走标准文件拖拽。
@@ -150,10 +153,10 @@ tags(string[]), collectionIds(string[]), note, createdAt, favorite, deletedAt?
 
 ### 批量处理
 
-- `lib/batch.ts` 只处理静态图：读原图 Blob → `createImageBitmap` → 绘制到目标画布 → 编码。
-- 微信规格取中心正方形裁切，输出 240×240；PNG 超过 500KB 时铺白底逐个质量档转 JPEG，与编辑器导出规则一致。
-- 缩放模式按最长边等比缩小（32–2048），不做放大，输出 PNG，名称追加实际最长边。
-- 处理结果作为新资产入库，沿用 SHA-256 内容去重；可选把成功转换的原图移入回收站。动图直接跳过并在汇总里报数量。
+- `lib/batch.ts` 静图：读原图 Blob → `createImageBitmap` → 绘制到目标画布 → 编码；动图：`decodeGif` → 逐帧裁切/缩放 → `encodeGif`，复用编辑器同一套 GIF 编解码与帧上限。
+- 微信规格取中心正方形裁切，输出 240×240；静图 PNG 超过 500KB 时铺白底逐个质量档转 JPEG；动图 GIF 超过 500KB 时复用 `encodeGif` 的降色/隔帧采样，保留总时长。
+- 缩放模式按最长边等比缩小（32–2048），不做放大，静图输出 PNG、动图输出 GIF，名称追加实际最长边。
+- 处理结果作为新资产入库，沿用 SHA-256 内容去重；可选把成功转换的原图移入回收站。超出桌面 400 帧/1.2 亿像素或手机 80 帧/2000 万像素的动图计入「超出上限」，不生成资产。
 - 串行处理避免同时解码多张大图；`batchProgress` 放在 Zustand，面板显示 `已完成/总数`，处理完统一刷新图库。
 - 批量重命名只追加前缀/后缀（各最多 20 字），不碰 Blob 与其他元数据。
 
@@ -245,7 +248,7 @@ P0 在内存里对元数据做包含匹配，字段为名称、标签、备注�
 - 账号：用户名 + 密码；密码用 `scrypt` 加盐哈希，token 用 HMAC-SHA256 自签 JWT（7 天），`requireUser` 统一校验 `Authorization: Bearer`。
 - 同步：`GET /api/sync/manifest?since=` 拉修订号之后的资产、合集与墓碑；`PUT /api/sync/blobs/:hash` 收原始字节并重算 SHA-256 校验；`GET /api/sync/blobs/:hash` 按用户鉴权读取；`POST /api/sync/metadata` 合并资产、合集与墓碑。
 - 数据模型与客户端对齐：`assets` 带 `tags`、`collection_ids` JSON 文本、`updated_at`、`deleted_at`、`rev`；`tombstones` 记录未在资产表中的删除 hash；`user_state.revision` 是用户级单调修订号，每次写入 +1。墓碑在永久删除后仍保留，恢复时清掉。
-- `server/scripts/smoke.mjs` 做本地冒烟：注册 → 上传 blob → 提交资料 → 拉清单 → 冲突检测 → 下载 → 删除 → 恢复 → 社区合集发布/Feed/点赞收藏评论/导入包/单张发布 → 错误 token → 跨账号隔离；输出 PASS 与 revision。
+- `server/scripts/smoke.mjs` 做本地冒烟：注册 → 上传 blob → 提交资料 → 拉清单 → 冲突检测 → 下载 → 删除 → 恢复 → 社区合集发布/Feed/点赞收藏评论/导入包/单张发布 → 帖子编辑 → 公开分享页 → 错误 token → 跨账号隔离 → 管理员隐藏/恢复/评论删除（非管理员校验 403）；输出 PASS 与 revision。
 - 客户端已接入：`lib/cloud.ts` 负责地址、token 会话、注册/登录、manifest/blob/metadata 请求与设备登记；`lib/cloudSync.ts` 负责拉清单、下载缺失图片、上传本地新增、合并资料与墓碑。独立「我的」个人页（`components/ProfilePage.tsx`）支持注册、登录、退出与立即同步；设置面板只保留应用偏好。
 - 自动同步：`maybeAutoSync()` 在 App 启动、窗口重新获得焦点、Android `resume`/页面可见时触发静默同步，间隔至少 5 分钟；「我的」页有开关（默认开启）。静默同步没有变化时不弹提示，失败信息会留在同步卡片里。
 - token：客户端解析 JWT 的 `exp`，剩余不足 48 小时时先调 `/api/auth/refresh` 换新 token；刷新失败继续用旧 token，真正 401 时清会话并提示重新登录。
@@ -253,7 +256,7 @@ P0 在内存里对元数据做包含匹配，字段为名称、标签、备注�
 - 同步策略：为保证“清空本地后重新登录”也能恢复整库，每次拉 `since=0` 的完整资料清单；图片仍按 hash 只传缺失的 blob。资料按 `updatedAt` 最近修改优先，删除按 `deletedAt` 墓碑；远端新增先下载再保存缩略图，重复 hash 不会重复入库。`applyMetadataPatch` 继续复用，合集按名称映射。
 - 已验证（桌面端 CDP 端到端）：本地写入一张图与合集 → 注册 → 自动上传 → 清空本地库 → 同步下载恢复 → 本地删除 → 云端出现墓碑 → 再清空本地 → 墓碑拉回。
 - 冲突副本已验证：云端更新覆盖本地资料时生成“云端版本 / 我的版本”副本；点“用我的版本”后推回云端，点“保留云端”后清理副本；Android 启动后 IndexedDB 从 v4 升到 v5，原有图库不受影响。
-- 仍未做：社区管理后台、审核与隐藏、HTTPS/Docker 部署。部署到 ECS 时可直接跑同一套 SQLite，或按 `课设方案.md` 再迁 Postgres。
+- 仍未做：社区审核（举报/待审）、HTTPS/Docker 部署。部署到 ECS 时可直接跑同一套 SQLite，或按 `课设方案.md` 再迁 Postgres。
 
 ### 社区（本地版）
 
@@ -261,7 +264,11 @@ P0 在内存里对元数据做包含匹配，字段为名称、标签、备注�
 - API：`POST /api/posts` 支持按 `collectionId` 发布合集，或按 `assetHashes` 发布单张/多选；`GET /api/feed` 支持搜索、标签、游标分页和 `sort=popular`；另有详情、封面/图片、点赞/收藏、评论、删除自己的帖子、`GET /api/my/posts`、`GET /api/posts/:id/package`。
 - 导入包：服务端用 `fflate` 生成兼容整库备份的 zip（`manifest.json` + `images/`）；客户端直接调用现有 `restoreBackup`，按 hash 去重。多图帖子按标题建成合集，单图帖子导入为未分类图片。
 - 客户端：`lib/community.ts` 封装社区 API；`components/CommunityPage.tsx` 提供 Feed、搜索、最新/热门/我的发布、发布合集或单张/多选、详情、点赞收藏评论、删除和导入。桌面侧边栏与手机底部导航都有「社区」入口。
-- 限制：所有社区接口要求登录；没有管理后台和审核；帖子是发布时的快照，后续修改不会自动更新。
+- 角色：`users.role` 为 `user/admin`。空库第一个注册用户自动成为 `admin`；`ADMIN_USERNAMES`（逗号分隔、不区分大小写）中的用户名在注册、登录与 `/api/me` 读取时自动提升。`requireAdmin()` 在服务端校验，客户端只按 `cloudSession.user.role` 显示入口，不能作为权限依据。
+- 管理 API：`PATCH /api/posts/:id`（作者或管理员改标题/描述/标签）、`GET /api/admin/posts?q=&status=&before=&limit=`（含隐藏帖）、`POST /api/admin/posts/:id/status`（`published`/`hidden`）、`DELETE /api/admin/comments/:id`（删除评论并递减 `comment_count`）；已有 `DELETE /api/posts/:id` 同时允许作者与管理员。隐藏只影响公开可见性，管理员与作者仍可读取详情与导入包。
+- 公开分享：`GET /share/:id` 生成自包含 HTML（内联样式、标题/作者/日期/标签/图片网格、OG meta），`GET /share/:id/image/:itemId` 直接输出图片流；两者只允许 `status='published'`，隐藏或删除后返回 404。所有用户文本经 `escapeHtml()` 转义，防止标题/描述/标签注入 HTML；分享页不需要 token，是社区唯一的公开读取入口。CORS 的 `methods` 必须包含 `PATCH`，否则客户端预检会拒绝编辑请求。
+- 客户端管理入口：社区页签为「最新 / 热门 / 我的发布 / 管理」，仅 `role === 'admin'` 显示「管理」；管理员列表保留隐藏帖并显示「已隐藏」徽标；详情栏按身份显示分享链接、编辑、隐藏/恢复、删除；评论的删除按钮仅管理员可见。分享链接由客户端拼接 `${session.server}/share/${post.id}` 后写入剪贴板。
+- 限制：所有 `/api/*` 社区接口要求登录；帖子是发布时的快照，编辑只改标题/描述/标签，图库后续修改不会同步；未做审核流程与分享页评论。
 
 ### 平台适配层
 
@@ -306,6 +313,7 @@ P0 在内存里对元数据做包含匹配，字段为名称、标签、备注�
 - 配置在 `electron-builder.yml`：x64、按用户安装、允许改目录、创建桌面与开始菜单快捷方式。
 - 图标用 `build/icon.png`（256×256 圆角红底白 H）。未配置代码签名，SmartScreen 会提示。
 - 产物：`release/HappyEmoji-Setup-0.0.1.exe`（约 148MB，含 OCR 依赖与中英模型），`release/win-unpacked/` 是免安装版。
+- 托盘：主进程 `createTray` + 窗口 `close` 拦截隐藏，`isQuitting` 区分「隐藏」与「退出」；托盘菜单直接查询 LAN 服务状态，云端登录/同步状态由渲染层通过 `tray:state` 推送，「立即同步」通过 `tray:sync-now` 回渲染层触发；`--hidden` 供开机自启静默进托盘；`requestSingleInstanceLock` 保证再次启动唤起已有窗口。托盘图标复用 `build/icon.png`，打包时复制到 `resources/icon.png`。
 - 不接自动更新与发布。
 
 ## 开发调试

@@ -5,7 +5,8 @@ import type {
   LanExportRequest,
   LanInfo,
   OcrResult,
-  PickedImage
+  PickedImage,
+  TraySyncState
 } from '../shared/types'
 
 declare global {
@@ -26,6 +27,10 @@ declare global {
       prepareDragSync: (data: Uint8Array, fileName: string, mime: string) => string
       startDrag: (filePaths: string | string[], iconDataUrl?: string) => void
       getSettings: () => Promise<AppSettings>
+      setCloseToTray: (enabled: boolean) => Promise<AppSettings>
+      setAutoStart: (enabled: boolean) => Promise<AppSettings>
+      setTrayState: (state: TraySyncState) => void
+      onTraySyncNow: (callback: () => void) => () => void
       chooseSaveDir: () => Promise<AppSettings | null>
       resetSaveDir: () => Promise<AppSettings>
       setClipboardHotkey: (accelerator: string) => Promise<HotkeyResult>

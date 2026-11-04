@@ -3,10 +3,15 @@ import {
   ArrowLeft,
   Compass,
   Download,
+  Eye,
+  EyeOff,
   Heart,
+  Link,
   MessageCircle,
+  Pencil,
   Plus,
   Search,
+  Shield,
   Star,
   Trash2,
   X
@@ -15,16 +20,20 @@ import { restoreBackup } from '../lib/backup'
 import {
   addCommunityComment,
   createCommunityPost,
+  deleteCommunityComment,
   deleteCommunityPost,
   downloadCommunityPackage,
+  fetchAdminCommunityPosts,
   fetchCommunityComments,
   fetchCommunityCover,
   fetchCommunityFeed,
   fetchCommunityItem,
   fetchCommunityPost,
   fetchMyCommunityPosts,
+  setCommunityPostStatus,
   toggleCommunityFavorite,
   toggleCommunityLike,
+  updateCommunityPost,
   type CommunityComment,
   type CommunityPost,
   type CommunityPostDetail
@@ -83,8 +92,11 @@ export default function CommunityPage({ onOpenProfile }: Props) {
   const [error, setError] = useState('')
   const [query, setQuery] = useState('')
   const [activeQuery, setActiveQuery] = useState('')
-  const [feedTab, setFeedTab] = useState<'latest' | 'popular' | 'mine'>('latest')
+  const [feedTab, setFeedTab] = useState<'latest' | 'popular' | 'mine' | 'admin'>(
+    'latest'
+  )
   const [coverUrls, setCoverUrls] = useState<Record<string, string>>({})
+  const isAdmin = cloudSession?.user.role === 'admin'
 
   const [selectedPostId, setSelectedPostId] = useState<string | null>(null)
   const [post, setPost] = useState<CommunityPostDetail | null>(null)
@@ -96,6 +108,14 @@ export default function CommunityPage({ onOpenProfile }: Props) {
   const [referencing, setReferencing] = useState(false)
   const [importing, setImporting] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const [statusBusy, setStatusBusy] = useState(false)
+  const [shareBusy, setShareBusy] = useState(false)
+  const [commentDeleting, setCommentDeleting] = useState<string | null>(null)
+  const [editOpen, setEditOpen] = useState(false)
+  const [editTitle, setEditTitle] = useState('')
+  const [editDescription, setEditDescription] = useState('')
+  const [editTags, setEditTags] = useState('')
+  const [savingEdit, setSavingEdit] = useState(false)
 
   const [publishOpen, setPublishOpen] = useState(false)
   const [publishMode, setPublishMode] = useState<'collection' | 'assets'>('collection')
@@ -170,6 +190,14 @@ export default function CommunityPage({ onOpenProfile }: Props) {
           )
         }
         next = null
+      } else if (tab === 'admin') {
+        const result = await fetchAdminCommunityPosts(session, {
+          q: keyword,
+          before: reset ? undefined : nextBefore ?? undefined,
+          limit: 20
+        })
+        items = result.items
+        next = result.nextBefore
       } else {
         const result = await fetchCommunityFeed(session, {
           q: keyword,
@@ -200,7 +228,7 @@ export default function CommunityPage({ onOpenProfile }: Props) {
     }
   }
 
-  function chooseFeedTab(tab: 'latest' | 'popular' | 'mine'): void {
+  function chooseFeedTab(tab: 'latest' | 'popular' | 'mine' | 'admin'): void {
     setFeedTab(tab)
     void loadFeed(true, activeQuery, tab)
   }
@@ -235,6 +263,10 @@ export default function CommunityPage({ onOpenProfile }: Props) {
     setComments([])
     setCommentText('')
     setConfirmDelete(false)
+    setEditOpen(false)
+    setStatusBusy(false)
+    setShareBusy(false)
+    setCommentDeleting(null)
     setError('')
     setLoadingPost(true)
     clearPostImages()
@@ -275,6 +307,10 @@ export default function CommunityPage({ onOpenProfile }: Props) {
     setComments([])
     setCommentText('')
     setConfirmDelete(false)
+    setEditOpen(false)
+    setStatusBusy(false)
+    setShareBusy(false)
+    setCommentDeleting(null)
     setError('')
   }
 
@@ -391,6 +427,106 @@ export default function CommunityPage({ onOpenProfile }: Props) {
     } catch (deleteError) {
       notify(deleteError instanceof Error ? deleteError.message : '删除失败')
       setConfirmDelete(false)
+    }
+  }
+
+  function openEditPost(): void {
+    if (!post) return
+    setEditTitle(post.title)
+    setEditDescription(post.description)
+    setEditTags(post.tags.join(' '))
+    setEditOpen(true)
+  }
+
+  async function saveEditPost(): Promise<void> {
+    const session = cloudSession
+    if (!session || !post || savingEdit) return
+    const title = editTitle.trim().slice(0, 80)
+    if (!title) {
+      notify('标题不能为空')
+      return
+    }
+    const description = editDescription.trim().slice(0, 2000)
+    const tags = Array.from(
+      new Set(editTags.split(/[,，\s]+/).map((tag) => tag.trim()).filter(Boolean))
+    ).slice(0, 10)
+
+    setSavingEdit(true)
+    try {
+      await updateCommunityPost(session, post.id, { title, description, tags })
+      const detail = await fetchCommunityPost(session, post.id)
+      setPost(detail)
+      setFeed((current) =>
+        current.map((item) =>
+          item.id === post.id
+            ? { ...item, title, description, tags, updatedAt: Date.now() }
+            : item
+        )
+      )
+      setEditOpen(false)
+      notify('帖子已更新')
+    } catch (editError) {
+      notify(editError instanceof Error ? editError.message : '编辑失败')
+    } finally {
+      setSavingEdit(false)
+    }
+  }
+
+  async function togglePostVisibility(): Promise<void> {
+    const session = cloudSession
+    if (!session || !post || statusBusy) return
+    const nextStatus = post.status === 'hidden' ? 'published' : 'hidden'
+    setStatusBusy(true)
+    try {
+      await setCommunityPostStatus(session, post.id, nextStatus)
+      setPost((current) => (current ? { ...current, status: nextStatus } : current))
+      setFeed((current) => {
+        if (feedTab !== 'admin' && nextStatus === 'hidden') {
+          return current.filter((item) => item.id !== post.id)
+        }
+        return current.map((item) =>
+          item.id === post.id ? { ...item, status: nextStatus } : item
+        )
+      })
+      notify(nextStatus === 'hidden' ? '帖子已隐藏' : '帖子已恢复公开')
+    } catch (statusError) {
+      notify(statusError instanceof Error ? statusError.message : '操作失败')
+    } finally {
+      setStatusBusy(false)
+    }
+  }
+
+  async function sharePost(): Promise<void> {
+    const session = cloudSession
+    if (!session || !post || shareBusy) return
+    const url = `${session.server}/share/${post.id}`
+    setShareBusy(true)
+    try {
+      await navigator.clipboard.writeText(url)
+      notify('分享链接已复制')
+    } catch {
+      notify(`分享链接：${url}`)
+    } finally {
+      setShareBusy(false)
+    }
+  }
+
+  async function removeComment(commentId: string): Promise<void> {
+    const session = cloudSession
+    if (!session || !post || commentDeleting) return
+    setCommentDeleting(commentId)
+    try {
+      const commentCount = await deleteCommunityComment(session, commentId)
+      setComments((current) => current.filter((comment) => comment.id !== commentId))
+      setPost((current) => (current ? { ...current, commentCount } : current))
+      setFeed((current) =>
+        current.map((item) => (item.id === post.id ? { ...item, commentCount } : item))
+      )
+      notify('评论已删除')
+    } catch (commentError) {
+      notify(commentError instanceof Error ? commentError.message : '删除评论失败')
+    } finally {
+      setCommentDeleting(null)
     }
   }
 
@@ -512,6 +648,15 @@ export default function CommunityPage({ onOpenProfile }: Props) {
           {post && (
             <div className="community-detail-actions">
               <button
+                className="community-action"
+                type="button"
+                disabled={shareBusy}
+                onClick={() => void sharePost()}
+              >
+                <Link size={15} />
+                {shareBusy ? '复制中…' : '分享链接'}
+              </button>
+              <button
                 className={`community-action ${post.liked ? 'active' : ''}`}
                 type="button"
                 disabled={referencing}
@@ -538,7 +683,28 @@ export default function CommunityPage({ onOpenProfile }: Props) {
                 <Download size={15} />
                 {importing ? '导入中…' : '导入到我的图库'}
               </button>
-              {post.author.id === cloudSession.user.id && (
+              {(post.author.id === cloudSession.user.id || isAdmin) && (
+                <button className="community-action" type="button" onClick={openEditPost}>
+                  <Pencil size={15} />
+                  编辑
+                </button>
+              )}
+              {isAdmin && (
+                <button
+                  className="community-action"
+                  type="button"
+                  disabled={statusBusy}
+                  onClick={() => void togglePostVisibility()}
+                >
+                  {post.status === 'hidden' ? <Eye size={15} /> : <EyeOff size={15} />}
+                  {statusBusy
+                    ? '处理中…'
+                    : post.status === 'hidden'
+                      ? '恢复公开'
+                      : '隐藏帖子'}
+                </button>
+              )}
+              {(post.author.id === cloudSession.user.id || isAdmin) && (
                 <button
                   className={`community-action danger ${confirmDelete ? 'confirm' : ''}`}
                   type="button"
@@ -556,9 +722,67 @@ export default function CommunityPage({ onOpenProfile }: Props) {
           <div className="hint">正在读取帖子…</div>
         ) : post ? (
           <>
+            {editOpen && (
+              <section className="community-edit-card">
+                <div className="community-section-head">
+                  <Pencil size={15} />
+                  <strong>编辑帖子</strong>
+                </div>
+                <label>
+                  标题
+                  <input
+                    value={editTitle}
+                    maxLength={80}
+                    onChange={(event) => setEditTitle(event.target.value)}
+                    disabled={savingEdit}
+                  />
+                </label>
+                <label>
+                  描述
+                  <textarea
+                    value={editDescription}
+                    maxLength={2000}
+                    onChange={(event) => setEditDescription(event.target.value)}
+                    disabled={savingEdit}
+                  />
+                </label>
+                <label>
+                  标签
+                  <input
+                    value={editTags}
+                    placeholder="空格或逗号分隔，最多 10 个"
+                    onChange={(event) => setEditTags(event.target.value)}
+                    disabled={savingEdit}
+                  />
+                </label>
+                <div className="community-edit-actions">
+                  <button
+                    className="community-action"
+                    type="button"
+                    disabled={savingEdit}
+                    onClick={() => setEditOpen(false)}
+                  >
+                    取消
+                  </button>
+                  <button
+                    className="community-action primary"
+                    type="button"
+                    disabled={savingEdit}
+                    onClick={() => void saveEditPost()}
+                  >
+                    {savingEdit ? '保存中…' : '保存修改'}
+                  </button>
+                </div>
+              </section>
+            )}
             <section className="community-detail-card">
               <div className="community-detail-title">
-                <h1>{post.title}</h1>
+                <h1>
+                  {post.title}
+                  {post.status === 'hidden' && (
+                    <span className="community-status-badge">已隐藏</span>
+                  )}
+                </h1>
                 <span>
                   {post.author.displayName} · {formatWhen(post.createdAt)} · {post.itemCount} 张
                 </span>
@@ -601,6 +825,17 @@ export default function CommunityPage({ onOpenProfile }: Props) {
                       <div className="community-comment-meta">
                         <strong>{comment.author.displayName}</strong>
                         <span>{formatWhen(comment.createdAt)}</span>
+                        {isAdmin && (
+                          <button
+                            className="community-comment-delete"
+                            type="button"
+                            title="删除评论"
+                            disabled={commentDeleting === comment.id}
+                            onClick={() => void removeComment(comment.id)}
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        )}
                       </div>
                       <p>{comment.content}</p>
                     </div>
@@ -705,6 +940,16 @@ export default function CommunityPage({ onOpenProfile }: Props) {
         >
           我的发布
         </button>
+        {isAdmin && (
+          <button
+            className={feedTab === 'admin' ? 'active' : ''}
+            type="button"
+            onClick={() => chooseFeedTab('admin')}
+          >
+            <Shield size={13} />
+            管理
+          </button>
+        )}
       </div>
 
       {error && <div className="community-error">{error}</div>}
@@ -721,16 +966,20 @@ export default function CommunityPage({ onOpenProfile }: Props) {
               ? '没有找到相关帖子'
               : feedTab === 'mine'
                 ? '你还没有发布过帖子'
-                : feedTab === 'popular'
-                  ? '还没有热门帖子'
-                  : '社区还没有内容'}
+                : feedTab === 'admin'
+                  ? '还没有可管理的帖子'
+                  : feedTab === 'popular'
+                    ? '还没有热门帖子'
+                    : '社区还没有内容'}
           </h2>
           <p>
             {activeQuery
               ? '换个关键词，或者清除搜索再试。'
               : feedTab === 'mine'
                 ? '点右上角「发布内容」，可以发布一个合集、一张或多张表情。'
-                : '在「图库」里整理一个合集或选中一张表情，然后点右上角「发布内容」分享出来。'}
+                : feedTab === 'admin'
+                  ? '这里会列出全部帖子（包括已隐藏的），可以编辑、隐藏或删除。'
+                  : '在「图库」里整理一个合集或选中一张表情，然后点右上角「发布内容」分享出来。'}
           </p>
         </div>
       ) : (
@@ -754,7 +1003,12 @@ export default function CommunityPage({ onOpenProfile }: Props) {
                   <span className="community-count">{item.itemCount} 张</span>
                 </div>
                 <div className="community-card-body">
-                  <strong>{item.title}</strong>
+                  <div className="community-card-title">
+                    <strong>{item.title}</strong>
+                    {item.status === 'hidden' && (
+                      <span className="community-status-badge">已隐藏</span>
+                    )}
+                  </div>
                   <span className="community-card-author">
                     {item.author.displayName} · {formatWhen(item.createdAt)}
                   </span>
