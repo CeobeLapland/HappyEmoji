@@ -4,6 +4,7 @@ import type {
   LanBackup,
   LanExportRequest,
   LanInfo,
+  OcrResult,
   PickedImage
 } from '../shared/types'
 
@@ -11,6 +12,7 @@ declare global {
   interface Window {
     happy: {
       pickImages: () => Promise<PickedImage[]>
+      ocrImage: (data: Uint8Array) => Promise<OcrResult>
       saveLibrary: (data: Uint8Array, fileName: string) => Promise<boolean>
       openLibrary: () => Promise<Uint8Array | null>
       saveImage: (data: Uint8Array, fileName: string, mime: string) => Promise<string | null>

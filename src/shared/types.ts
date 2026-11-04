@@ -5,6 +5,12 @@ export type PickedImage = {
   data: Uint8Array
 }
 
+export type OcrResult = {
+  text: string
+  confidence: number
+  durationMs: number
+}
+
 export type AppSettings = {
   defaultSaveDir: string | null
   clipboardHotkey: string
@@ -52,6 +58,7 @@ export type LanAssetMeta = {
   favorite?: boolean
   tags?: string[]
   note?: string
+  ocrText?: string
   collectionIds?: string[]
 }
 

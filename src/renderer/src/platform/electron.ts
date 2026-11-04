@@ -16,10 +16,12 @@ export const electronPlatform: Platform = {
     receiveShare: false,
     galleryScan: false,
     lanServer: true,
-    lanSend: false
+    lanSend: false,
+    ocr: true
   },
 
   pickImages: () => bridge.pickImages(),
+  ocrImage: (data) => bridge.ocrImage(data),
   saveImage: (data, fileName, mime) => bridge.saveImage(data, fileName, mime),
   copyImage: (data, mime) => bridge.copyImage(data, mime),
   shareFile: (data, fileName, mime) => bridge.copyFile(data, fileName, mime),

@@ -17,6 +17,7 @@ import { mkdir, readFile, rm, writeFile } from 'fs/promises'
 import { pathToFileURL } from 'url'
 import type { AppSettings, HotkeyResult, PickedImage } from '../shared/types'
 import { completeLanExport, getLanInfo, shutdownLanServer, startLanServer, stopLanServer } from './lan'
+import { recognizeImage, shutdownOcr } from './ocr'
 import { readMainSettings, updateMainSettings } from './settings'
 
 const debugPort = process.env['HAPPY_DEBUG_PORT']
@@ -433,6 +434,7 @@ function createWindow(): void {
 app.whenReady().then(() => {
   Menu.setApplicationMenu(null)
   ipcMain.handle('dialog:pick-images', pickImages)
+  ipcMain.handle('ocr:recognize', (_event, data: Uint8Array) => recognizeImage(data))
   ipcMain.handle('dialog:save-library', saveLibrary)
   ipcMain.handle('dialog:open-library', openLibrary)
   ipcMain.handle('dialog:save-image', saveImage)
@@ -494,6 +496,7 @@ app.on('will-quit', () => {
   globalShortcut.unregisterAll()
   stopClipboardWatch()
   void shutdownLanServer()
+  void shutdownOcr()
   void rm(join(app.getPath('temp'), 'HappyEmoji', 'drag'), {
     recursive: true,
     force: true

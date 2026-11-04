@@ -20,6 +20,24 @@ export type Asset = {
   favorite: boolean
   tags: string[]
   note: string
+  ocrText?: string
   collectionIds: string[]
   deletedAt?: number
+}
+
+export type ConflictAssetMeta = {
+  name: string
+  favorite: boolean
+  tags: string[]
+  note: string
+  ocrText?: string
+  collectionIds: string[]
+  updatedAt: number
+}
+
+export type AssetConflict = {
+  hash: string
+  client: ConflictAssetMeta
+  server: ConflictAssetMeta
+  detectedAt: number
 }

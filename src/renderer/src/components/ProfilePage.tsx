@@ -13,9 +13,16 @@ import {
   Trash2,
   UserPlus
 } from 'lucide-react'
-import { readCloudServer, readLastCloudSync, saveCloudServer } from '../lib/cloud'
+import {
+  readCloudAutoSync,
+  readCloudServer,
+  readLastCloudSync,
+  saveCloudAutoSync,
+  saveCloudServer
+} from '../lib/cloud'
 import { useLibrary } from '../lib/library'
 import { platform } from '../platform'
+import type { ConflictAssetMeta } from '../lib/types'
 
 type Props = {
   onOpenSettings: () => void
@@ -31,32 +38,51 @@ function formatSyncTime(value: number): string {
   })
 }
 
+function conflictSummary(meta: ConflictAssetMeta): string {
+  const parts: string[] = [`名称「${meta.name}」`]
+  if (meta.favorite) parts.push('已收藏')
+  if (meta.tags.length > 0) parts.push(`标签 ${meta.tags.join('、')}`)
+  if (meta.note) {
+    const note = meta.note.length > 60 ? `${meta.note.slice(0, 60)}…` : meta.note
+    parts.push(`备注「${note}」`)
+  }
+  if (meta.collectionIds.length > 0) parts.push(`合集 ${meta.collectionIds.length} 个`)
+  return parts.join(' · ')
+}
+
 export default function ProfilePage({ onOpenSettings }: Props) {
   const assets = useLibrary((state) => state.assets)
   const trash = useLibrary((state) => state.trash)
   const collections = useLibrary((state) => state.collections)
   const cloudSession = useLibrary((state) => state.cloudSession)
   const cloudSyncing = useLibrary((state) => state.cloudSyncing)
+  const cloudError = useLibrary((state) => state.cloudError)
   const cloudLogin = useLibrary((state) => state.cloudLogin)
   const cloudRegister = useLibrary((state) => state.cloudRegister)
   const cloudLogout = useLibrary((state) => state.cloudLogout)
   const cloudSyncNow = useLibrary((state) => state.cloudSyncNow)
+  const conflicts = useLibrary((state) => state.conflicts)
+  const dismissConflict = useLibrary((state) => state.dismissConflict)
+  const restoreConflict = useLibrary((state) => state.restoreConflict)
   const notify = useLibrary((state) => state.notify)
 
   const [server, setServer] = useState(readCloudServer)
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [busy, setBusy] = useState<'login' | 'register' | null>(null)
+  const [autoSync, setAutoSync] = useState(readCloudAutoSync)
 
   const loggedIn = Boolean(cloudSession)
   const displayName = cloudSession?.user.displayName ?? ''
   const initial = (Array.from(displayName)[0] ?? 'H').toUpperCase()
   const lastSync = cloudSession ? readLastCloudSync(cloudSession) : 0
-  const syncText = cloudSyncing
-    ? '正在与云端合并…'
-    : lastSync > 0
-      ? `上次同步 ${formatSyncTime(lastSync)}`
-      : '还没有同步过'
+  const syncText = cloudError
+    ? '上次同步失败'
+    : cloudSyncing
+      ? '正在与云端合并…'
+      : lastSync > 0
+        ? `上次同步 ${formatSyncTime(lastSync)}`
+        : '还没有同步过'
 
   function persistServer(): void {
     try {
@@ -160,6 +186,56 @@ export default function ProfilePage({ onOpenSettings }: Props) {
           <span>云端状态</span>
         </div>
       </section>
+
+      {conflicts.length > 0 && (
+        <section className="profile-card profile-conflicts" aria-label="资料冲突">
+          <div className="profile-card-head">
+            <span className="profile-card-kicker">CONFLICTS</span>
+            <h2>资料冲突 · {conflicts.length}</h2>
+            <p>
+              两端同时改动同一张表情时，云端保留较新的版本；这里保留了被覆盖的你的版本，
+              确认后可以恢复并重新同步。
+            </p>
+          </div>
+          <div className="profile-conflict-list">
+            {conflicts.map((conflict) => (
+              <div className="profile-conflict-item" key={conflict.hash}>
+                <div className="profile-conflict-title">
+                  <strong>{conflict.client.name}</strong>
+                  <span>{new Date(conflict.detectedAt).toLocaleString('zh-CN')}</span>
+                </div>
+                <div className="profile-conflict-grid">
+                  <div className="profile-conflict-version">
+                    <span>云端版本</span>
+                    <p>{conflictSummary(conflict.server)}</p>
+                  </div>
+                  <div className="profile-conflict-version mine">
+                    <span>我的版本</span>
+                    <p>{conflictSummary(conflict.client)}</p>
+                  </div>
+                </div>
+                <div className="profile-conflict-actions">
+                  <button
+                    className="profile-btn ghost"
+                    type="button"
+                    onClick={() => void dismissConflict(conflict.hash)}
+                  >
+                    保留云端
+                  </button>
+                  <button
+                    className="profile-btn primary"
+                    type="button"
+                    disabled={cloudSyncing}
+                    onClick={() => void restoreConflict(conflict.hash)}
+                  >
+                    用我的版本
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       <div className="profile-layout">
         <section className="profile-card profile-account">
@@ -287,10 +363,12 @@ export default function ProfilePage({ onOpenSettings }: Props) {
             </span>
             <div>
               <strong>{loggedIn ? syncText : '登录后开启云端同步'}</strong>
-              <p>
-                {loggedIn
-                  ? '图片按 SHA-256 去重，只传缺失文件；本地删除会同步到其他设备。'
-                  : '当前所有内容只保存在这台设备，不会上传。'}
+              <p className={cloudError ? 'profile-sync-error' : undefined}>
+                {cloudError
+                  ? cloudError
+                  : loggedIn
+                    ? '图片按 SHA-256 去重，只传缺失文件；本地删除会同步到其他设备。'
+                    : '当前所有内容只保存在这台设备，不会上传。'}
               </p>
             </div>
           </div>
@@ -304,6 +382,30 @@ export default function ProfilePage({ onOpenSettings }: Props) {
             <RefreshCw size={15} className={cloudSyncing ? 'profile-spin' : ''} />
             {cloudSyncing ? '同步中…' : '立即同步'}
           </button>
+
+          {loggedIn && (
+            <div className="profile-auto-sync">
+              <div>
+                <strong>自动同步</strong>
+                <p>打开应用或从后台回来时静默检查一次，最多每 5 分钟。</p>
+              </div>
+              <button
+                className={`profile-toggle ${autoSync ? 'on' : ''}`}
+                type="button"
+                role="switch"
+                aria-checked={autoSync}
+                aria-label="自动同步"
+                onClick={() => {
+                  const next = !autoSync
+                  setAutoSync(next)
+                  saveCloudAutoSync(next)
+                  if (next) void cloudSyncNow()
+                }}
+              >
+                <span />
+              </button>
+            </div>
+          )}
         </section>
 
         <section className="profile-card profile-device">

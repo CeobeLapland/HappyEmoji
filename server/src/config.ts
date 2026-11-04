@@ -21,6 +21,7 @@ export const config = {
   dataDir: path.resolve(serverRoot, process.env.DATA_DIR ?? 'data'),
   dbPath: '',
   blobDir: '',
+  postBlobDir: '',
   jwtSecret: process.env.JWT_SECRET ?? 'happyemoji-dev-secret-change-me',
   tokenTtlSeconds: numberFromEnv('TOKEN_TTL_SECONDS', 7 * 24 * 60 * 60),
   maxBlobBytes: numberFromEnv('MAX_BLOB_BYTES', 50 * 1024 * 1024),
@@ -29,6 +30,8 @@ export const config = {
 
 config.dbPath = path.join(config.dataDir, 'happyemoji.db')
 config.blobDir = path.join(config.dataDir, 'blobs')
+config.postBlobDir = path.join(config.dataDir, 'post-blobs')
 
 mkdirSync(config.dataDir, { recursive: true })
 mkdirSync(config.blobDir, { recursive: true })
+mkdirSync(config.postBlobDir, { recursive: true })

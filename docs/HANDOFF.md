@@ -1,7 +1,7 @@
 # 交接说明
 
-- 更新时间：2026-11-02
-- 一句话：Windows 桌面端核心闭环可用并已打包；Android 能收系统分享、相册多选、微信/QQ 保存到手机后自动入库，搜索、分享回聊天与保存到相册可用，编辑器在手机上可跑；OCR 未开始。
+- 更新时间：2026-11-04
+- 一句话：Windows 桌面端核心闭环可用并已打包，OCR 可在本地识别图中文字、自动打标签并接入搜索；Android 能收系统分享、相册多选、微信/QQ 保存到手机后自动入库，搜索、分享回聊天与保存到相册可用，编辑器在手机上可跑；Android 端 OCR 未开始。
 
 ## 快速开始
 
@@ -20,6 +20,8 @@ Android 真机安装：
 & 'D:\Android\Sdk\platform-tools\adb.exe' install -r android\app\build\outputs\apk\debug\app-debug.apk
 ```
 
+OCR 模型在 `resources/tessdata/`（`chi_sim` + `eng`，约 3.7MB），开发模式与安装包都从这里取；删掉后识别会提示缺少模型。
+
 `adb` 不在 PATH；SDK 在 `D:\Android\Sdk`（platform 34–36）。`android/local.properties` 已指向该 SDK，该文件被 android/.gitignore 忽略。Gradle 包装器改用腾讯云镜像，避免 services.gradle.org 超时；`JAVA_HOME` 用现有 JDK 24 可以构建。
 
 生产模式调试：
@@ -36,6 +38,7 @@ $env:HAPPY_DEBUG_PORT='9222'; npm run preview
 | --- | --- |
 | `src/main/index.ts` | 窗口、文件对话框、图片选择、备份保存/打开、剪贴板与另存为 |
 | `src/main/lan.ts` | 手机互传：本地 HTTP 服务、PIN、局域网地址、USB `adb reverse`、接收备份、导出清单与增量 zip、合并资料 |
+| `src/main/ocr.ts` | 桌面 OCR：主进程 tesseract.js worker、离线中英模型路径、懒加载与退出清理 |
 | `src/preload/index.ts` / `index.d.ts` | 白名单桥接，只暴露具体能力 |
 | `src/renderer/src/platform/` | 平台适配层：`electron` 包装 `window.happy`，`capacitor` 接系统分享/相册/文件选择，组件只依赖 `platform` 与 `capabilities` |
 | `android/app/src/main/java/com/happyemoji/app/ReceiveSharePlugin.java` | 原生分享接收：`ACTION_SEND` / `SEND_MULTIPLE`，冷启动与前台两路 |
@@ -47,25 +50,29 @@ $env:HAPPY_DEBUG_PORT='9222'; npm run preview
 | `components/SettingsPanel.tsx` | 备份导出/导入与关于 |
 | `components/BatchBar.tsx` | 批量加标签、收藏、合集、删除 |
 | `components/SidebarCollections.tsx` | 合集新建、删除、筛选 |
-| `lib/db.ts` | IndexedDB v4：assets、blobs、collections、drafts、tombstones |
-| `lib/library.ts` | Zustand store：导入、批量、合集、备份动作 |
+| `lib/db.ts` | IndexedDB v5：assets、blobs、collections、drafts、tombstones、conflicts |
+| `lib/library.ts` | Zustand store：导入、批量、OCR、合集、备份动作 |
 | `lib/editor.ts` | Canvas 渲染、裁剪、文字、导出 |
 | `lib/send.ts` | 发送：复制图片、复制文件、另存为 |
 | `lib/grid.ts` | 排序、缩略图尺寸与视图偏好 |
 | `lib/backup.ts` | zip 备份与合并恢复 |
+| `lib/ocr.ts` | 识别前图片预处理（白底、限尺寸、动图首帧）与候选标签提取 |
 | `lib/cloud.ts` | 云 API 客户端、token 会话、注册/登录、设备登记、服务器地址 |
 | `lib/cloudSync.ts` | 云端同步：拉清单、下载缺失图片、上传新增、资料与墓碑合并 |
 | `components/ProfilePage.tsx` | 「我的」个人页：账号、云端同步、图库概览与设备信息 |
+| `components/CommunityPage.tsx` | 社区：Feed、搜索、发布合集、详情、点赞收藏评论与导入 |
+| `lib/community.ts` | 社区 API 客户端：Feed、帖子、互动、封面/图片、导入 zip |
 | `build/icon.png` | 应用图标 |
-| `electron-builder.yml` | Windows NSIS 打包配置 |
-| `server/` | 后端：Fastify + Node 内置 SQLite、账号、manifest/blob/metadata、墓碑合并、冒烟脚本 |
+| `resources/tessdata/` | 离线 OCR 中英模型，随安装包分发到 `resources/tessdata` |
+| `electron-builder.yml` | Windows NSIS 打包配置，含 OCR 模型与依赖解包 |
+| `server/` | 后端：Fastify + Node 内置 SQLite、账号、manifest/blob/metadata、墓碑、社区帖子与导入包、冒烟脚本 |
 | `docs/` | 功能文档、技术方案、路线图、课设方案、本文件 |
 
 ## 数据
 
-- IndexedDB 名：`happyemoji`，版本 4。
-- 对象仓库：`assets`（元数据）、`blobs`（原图 + 缩略图）、`collections`（合集）、`drafts`（编辑器草稿）、`tombstones`（删除墓碑，`hash` 主键）。
-- 标签和合集 id 内嵌在资产上，不建关联表。
+- IndexedDB 名：`happyemoji`，版本 5。
+- 对象仓库：`assets`（元数据）、`blobs`（原图 + 缩略图）、`collections`（合集）、`drafts`（编辑器草稿）、`tombstones`（删除墓碑，`hash` 主键）、`conflicts`（资料冲突副本，`hash` 主键，保存本地/云端两版资料）。
+- 标签和合集 id 内嵌在资产上，不建关联表。OCR 识别文字存在资产的 `ocrText`（可选字符串），随整库备份、LAN 互传、云端资料与服务端清单同步；服务端旧数据迁移时补 `assets.ocr_text` 列。
 - 开发模式（`http://localhost`）、安装版（`file://`）与 Android（Capacitor 的 `https://localhost`）三份数据互不共享。迁移用设置里的整库导出/导入。
 - Android 端卸载应用或清除应用数据会丢库，设置页已提示定期导出；启动时会请求 `navigator.storage.persist()`，但系统仍可能回收空间。
 - 备份不包含回收站。
@@ -75,11 +82,16 @@ $env:HAPPY_DEBUG_PORT='9222'; npm run preview
 - 目录 `server/`，独立 npm 包；不依赖 Docker 或 Postgres，数据库用 Node 24 内置 `node:sqlite`，数据落在 `server/data/`。
 - 已实现：注册/登录、HMAC token、manifest（按修订号增量）、blob 上传/下载、metadata 合并（含删除/恢复墓碑）、设备登记、健康检查。
 - 客户端已接入：侧边栏/底部导航「我的」页填服务器地址、用户名、密码，注册/登录后会自动做首次同步；之后点「立即同步」。图片按 hash 只传缺失的 blob，资料按 `updatedAt`、删除按 `deletedAt` 合并。
+- 自动同步：默认开启，在 App 启动、窗口重新获得焦点、Android 回前台时静默检查，最多每 5 分钟一次；「我的」页可关闭。静默同步没有变化时不弹提示，失败信息留在同步卡片。
+- token：客户端在 JWT 剩余不足 48 小时时主动刷新；401 时清会话并提示重新登录。
+- 冲突副本：服务端在收到更旧但内容不同的资料时返回双方完整资料；客户端把被覆盖的本地版本存到 IndexedDB `conflicts`，「我的」页展示“云端版本 / 我的版本”，可保留云端或用我的版本重新同步。
+- 社区：服务端有 `posts/post_items/post_likes/post_favorites/comments`，支持按合集或按 `assetHashes` 发布单张/多选，原图复制到 `post-blobs/<postId>/`；客户端「社区」页支持 Feed、搜索、最新/热门/我的发布、发布合集或单张/多选、详情、点赞/收藏/评论、删除自己的帖子和导入 zip。多图导入按标题建合集，单图导入为未分类图片。
 - 本地跑法：`cd server && npm install`，复制 `.env.example` 为 `.env`，`npm run dev`（或在根目录 `npm run server:dev`）；桌面端服务器地址填 `http://127.0.0.1:8787`。
 - Android 连本地后端：USB 调试下先 `adb reverse tcp:8787 tcp:8787`，服务器地址填 `127.0.0.1:8787`；同一 Wi-Fi 填电脑局域网 IP。
-- 冒烟：服务启动后执行 `npm run smoke`（根目录 `npm run server:smoke`），覆盖注册→上传→资料→清单→下载→删除→恢复→鉴权。
+- 冒烟：服务启动后执行 `npm run smoke`（根目录 `npm run server:smoke`），覆盖注册→上传→资料→清单→冲突→下载→删除→恢复→社区合集发布/Feed/互动/导入包/单张发布→鉴权。
 - 端到端：桌面端已验证“写入→注册→上传→清空本地→下载→删除墓碑→墓碑拉回”；客户端测试脚本不留在仓库。
-- 当前边界：社区、管理后台、Docker/HTTPS 部署尚未做；自动同步开关、冲突副本、断点续传、TLS 未做。
+- 社区端到端：发布单张 → 详情 → 点赞/收藏/评论 → 热门/我的发布 → 清空本地库 → 导入包恢复为未分类图片。
+- 当前边界：社区管理后台/审核、Docker/HTTPS 部署尚未做；LAN 冲突副本、断点续传、TLS 未做。
 
 ## 已完成
 
@@ -88,6 +100,7 @@ $env:HAPPY_DEBUG_PORT='9222'; npm run preview
 - 剪贴板收集：右上角剪贴板按钮、全局热键（默认 Ctrl+Shift+E，可自定义）、设置页「剪贴板自动入库」开关；只读图片，自动监听默认关闭。
 - 图库网格、详情、标签、备注、搜索、收藏、回收站恢复。
 - 搜索：名称/标签/备注字面匹配，空格分词多关键词全部命中，纯英文支持拼音全拼与首字母（wuyu、wy 都能找「无语」），全拼允许少量跳字；结果与筛选、排序叠加。
+- OCR（桌面端）：详情页「识别文字」或批量面板「识别选中」，用内置 chi_sim+eng 离线模型在电脑本地识别（不联网）；结果存 `ocrText`，接入搜索与拼音；候选短词可一键加入标签，批量识别可自动打标；静图与动图首帧都支持，透明底统一铺白。`ocrText` 随整库备份、LAN 互传与云端同步。
 - 详情左右切换相邻表情；键盘 ←/→ 翻一张、↑/↓ 按行移动、Enter 打开编辑器、Delete 移入回收站、Ctrl+F 聚焦搜索、Esc 关闭详情。
 - 搜索历史：聚焦搜索框时显示最近 8 条，回车或失焦记录，可清空。
 - 标签筛选与批量标签：标签面板支持全部标签与数量、点击筛选、全局改名/删除；批量栏支持给所选批量加标签或移除标签。
@@ -124,11 +137,12 @@ $env:HAPPY_DEBUG_PORT='9222'; npm run preview
 - Android 返回键：关详情、退编辑器（带未保存确认）、收集合弹层、退多选，最后才退出应用。
 - 双端互传（双向增量 + 资料 + 删除）：电脑设置里开启服务后生成 6 位 PIN，并自动尝试 USB `adb reverse`；手机设置里填同一组地址与 PIN，发送和接收都会先取电脑 manifest，用 hash 只传新增图片；改名、标签、备注、收藏、合集加入按 `updatedAt` 以最近修改为准双向合并；删除写在 IndexedDB `tombstones`，永久删除后仍保留，另一端按 `deletedAt` / `updatedAt` 删除或恢复，清空回收站也不会复活；没有差异时直接提示已是最新。USB 模式在校园网可用，局域网模式供普通家庭/办公 Wi-Fi。
 - Android 编辑器 M2：双指缩放/平移（任意标签页，以双指中点为锚点）、画笔页长按 500ms 从画面取色且不落笔、GIF 帧数与像素上限。桌面同样受益于 GIF 上限，鼠标操作保持原来的滚轮缩放与 Alt 取色。
-- 云端账号与同步（本地后端）：「我的」个人页支持注册/登录/退出、立即同步与图库概览；图片按 SHA-256 只上传缺失文件，远端新增下载后自动生成缩略图；改名、标签、备注、收藏、合集按 `updatedAt` 合并，删除/恢复按墓碑同步。桌面端已做端到端验证，Android 可用 `adb reverse` 连本地服务。账号入口已从设置面板迁出，设置只保留应用偏好。
+- 云端账号与同步（本地后端）：「我的」个人页支持注册/登录/退出、立即同步、自动同步开关、同步错误提示与图库概览；图片按 SHA-256 只上传缺失文件，远端新增下载后自动生成缩略图；改名、标签、备注、收藏、合集按 `updatedAt` 合并，删除/恢复按墓碑同步。token 临近过期会自动刷新，资料冲突会保存成两版副本，可在「我的」恢复或保留云端。桌面端与 Android 真机（`adb reverse`）都已端到端验证。账号入口已从设置面板迁出，设置只保留应用偏好。
+- 社区（本地后端）：「社区」页支持发布合集快照、单张/多选发布、Feed 搜索、最新/热门/我的发布、详情、点赞/收藏/评论、删除自己的帖子与一键导入；帖子图片复制到 `post-blobs/`，导入 zip 复用整库备份格式。桌面端完整闭环已验证（单张发布→互动→热门/我的发布→清空本地→导入为未分类图片），Android 端 Feed 与封面加载通过。
 
 ## 未完成（按优先级）
 
-1. OCR 提取图中文字与自动标签。
+1. Android 端 OCR 与自动标签（桌面端已做，Android 复用同一套识别需要原生插件或 WebView 方案）。
 2. Android 整库导入的真机验收、release 签名与商店/侧载分发。
 3. P1：WebP/HEIC 与动图批处理。
 
@@ -150,6 +164,10 @@ $env:HAPPY_DEBUG_PORT='9222'; npm run preview
 - 动图编辑默认「全部帧」，也可以作用于当前帧、多选帧或指定区间；标注按帧序号记录，复制/删除/移动/拖动排序帧时会同步重映射。导出的 GIF 会重新量化颜色，画质与原图有差异。
 - 草稿保存图层和马赛克（含作用帧序号），但不保存帧的增删、排序、时长与多选状态；关闭后重新打开会按原 GIF 的帧结构恢复草稿，帧操作产生的结构差异不会保留。
 - 搜索历史最多 8 条，存在 localStorage，不随整库备份迁移；拼音只对纯英文/数字关键词生效，中文错字与语义近义词暂不支持；键盘导航在输入框、编辑器、设置或右键菜单打开时不生效。
+- OCR 只在桌面端：识别在主进程用 tesseract.js 完成，chi_sim+eng 模型随安装包分发；首次识别要加载模型，可能等几秒，之后复用同一个 worker。
+- OCR 统一把透明底铺白再识别；白字、花底、手写体、过小字号与复杂排版识别率有限；动图只识别第一帧；不做方向纠正、区域选择与多语言切换。
+- OCR 候选标签按空白与标点切分，最多 5 个、每个最长 12 字，可能误标；批量识别默认自动加入，可在面板取消；回收站内不显示 OCR 入口。
+- Android 未接入 OCR，详情与批量面板不显示相关入口；旧版客户端同步资料时不会清空已有的 `ocrText`，桌面端显式清除时会写入空字符串并同步。
 - GIF 编辑有帧数与像素上限（手机 80 帧 / 2000 万像素，桌面 400 帧 / 1.2 亿像素）；超限会拒绝进入编辑器并提示，边界内的大 GIF 解码与导出仍占用较多内存与时间。
 - 剪贴板只能拿到静态图片，复制 GIF 时通常只剩首帧；全局热键（默认 Ctrl+Shift+E）可能被其他应用占用，修改时冲突会保留旧值。
 - 批量处理只支持静态图，动图会跳过；结果是新资产，重复内容按 SHA-256 跳过；微信规格转 JPEG 时透明背景会丢，原图是否移入回收站由用户勾选。
@@ -173,7 +191,8 @@ $env:HAPPY_DEBUG_PORT='9222'; npm run preview
 - Android 上「复制图片」不可用（WebView 无法直接写位图剪贴板），已隐藏入口；需要发给聊天软件时用系统分享。
 - Android 深色模式下系统导航栏仍是系统默认色，未做沉浸式统一。
 - 双端互传已按 manifest + hash 增量，只传新增图片；资料按 `updatedAt` 最近修改双向合并，删除按 `deletedAt` 与 `updatedAt` 比较，墓碑在永久删除后仍保留。均依赖两端系统时间大致同步；仍未做冲突副本、断点续传与 TLS。
-- 云端同步每次拉全量资料清单（图片仍按 hash 增量），课设数据量可接受；没有自动同步开关，需手动点「立即同步」。token 存在 `localStorage`，只适合课设；两台设备时钟差太多时资料合并仍以客户端 `updatedAt` 为准。删除合集只在本机生效（本地会记住删除，避免下次同步被远端旧合集复活），其他已登录设备仍可能显示该合集。
+- 云端同步每次拉全量资料清单（图片仍按 hash 增量），课设数据量可接受；自动同步默认开启，最多每 5 分钟一次。token 存在 `localStorage`，只适合课设；两台设备时钟差太多时资料合并仍以客户端 `updatedAt` 为准。删除合集只在本机生效（本地会记住删除，避免下次同步被远端旧合集复活），其他已登录设备仍可能显示该合集。冲突副本只保存资料（名称、标签、备注、收藏、合集），不复制图片文件；LAN 互传仍没有冲突副本。
+- 社区所有接口都要求登录；没有管理后台、审核和隐藏；帖子是发布时的快照，后续修改不会自动同步；单图帖子导入为未分类图片，多图帖子导入为以标题命名的合集；删除帖子会清理帖子目录，但课设未做定时清理和 CDN。热门按点赞/收藏/评论加权排序，只取前 12 条，不分页。
 - 校园网/公司网常开客户端隔离，局域网地址通常连不上；优先用 USB 模式，电脑需能检测到 adb 与已授权设备。
 - 互传服务只在电脑 App 打开且手动开启时监听；关闭窗口或停止服务即断开。传输无断点续传，zip 上限 512MB。
 - 互传走 HTTP + PIN，没有 TLS；只适合同一局域网/USB，不要暴露到公网。
@@ -206,6 +225,11 @@ $env:HAPPY_DEBUG_PORT='9222'; npm run preview
 - 标签管理：在标签面板点「管理标签」，改名后所有相关卡片与回收站标签应同步；删除标签只移除标签，不删除图片；批量栏输入标签名可批量移除。
 - 搜索历史：聚焦空搜索框应看到最近搜索；回车或点到别处后记录，点历史词能回填，清空后不再显示。
 - 搜索匹配：名称「无语」应能被「wuyu」「wy」「wuy」找到；搜「无语 表情」应同时命中两个关键词；中文错字或语义近义词暂不命中。
+- OCR 单张：详情打开一张带文字的截图或表情，点「识别文字」应显示识别文字与置信度提示；「重新识别」「复制文字」「全部加入标签」「清除」逐项可用；透明底表情应能识别黑字。
+- OCR 搜索：识别后搜图中文字（如「无语」「wuyu」「wy」）应命中该图；清除识别文字后不再命中。
+- OCR 批量：多选几张图 →「批量处理」→「识别选中 N 张」，勾选自动标签后提示识别张数与新增标签；取消勾选只写识别文字；动图取首帧，没文字的图提示「没有识别到文字」。
+- OCR 打包：`npm run package:win` 后安装版在断网状态点识别仍应可用；`resources/tessdata` 应有 `chi_sim.traineddata.gz` 与 `eng.traineddata.gz`。
+- OCR 同步：整库备份、LAN 互传与云端 manifest 应保留 `ocrText`；云端旧数据启动时会补 `assets.ocr_text` 列。
 - 键盘与详情：选中卡片后按 ←/→ 应切换相邻资产，↑/↓ 按行移动，Enter 打开编辑器，Delete 移入回收站，Esc 关闭详情，Ctrl+F 聚焦搜索；在详情名称输入框里按 Esc 只取消改名。
 - 回收站保留期：设置 7 天后重启应用，应自动清理超过 7 天的回收站资产；关闭后不再自动清理；「清理」按钮可立即执行。
 - 设置：关闭「悬停显示文件名」后卡片悬停不再显示名称；默认导出规格选微信后新开编辑器应默认 1:1；关闭自动保存草稿后编辑不再提示恢复。
@@ -246,7 +270,7 @@ $env:HAPPY_DEBUG_PORT='9222'; npm run preview
 ## 下一步建议
 
 1. Android 收尾：整库导入真机验收、release 签名与侧载分发；补编辑器压感与自定义笔刷。
-2. 双端互传下一阶段：冲突副本、断点续传与 TLS；再往后接云端账号与同步。
+2. 双端互传下一阶段：LAN 冲突副本、断点续传与 TLS。
 3. 相册自动收图增强：可选收截图/所有新图、后台定时检查（目前只在启动与回前台扫）。
-4. 云端账号与同步：在云服务器上做登录、元数据同步与对象存储；跑通后再做社区表情包。
-5. OCR 提取图中文字，接上搜索与自动标签。
+4. 社区增强：管理后台审核/隐藏、帖子编辑、分享链接与图片 CDN。
+5. OCR 增强：Android 端接入、识别前自动裁掉聊天背景、语言包与识别区域选择。

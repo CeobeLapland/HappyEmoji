@@ -1,8 +1,18 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { createReadStream, existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import {
+  copyFileSync,
+  createReadStream,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync
+} from 'node:fs'
 import path from 'node:path'
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify'
 import cors from '@fastify/cors'
+import { zipSync, strToU8 } from 'fflate'
 import { z } from 'zod'
 import { config } from './config.js'
 import {
@@ -15,6 +25,9 @@ import {
   getUserByUsername,
   type AssetRow,
   type CollectionRow,
+  type CommentRow,
+  type PostItemRow,
+  type PostRow,
   type TombstoneRow
 } from './db.js'
 import {
@@ -39,6 +52,7 @@ type AssetMeta = {
   favorite?: boolean
   tags?: string[]
   note?: string
+  ocrText?: string
   collectionIds?: string[]
 }
 
@@ -51,6 +65,14 @@ type CollectionMeta = {
 type TombstoneMeta = {
   hash: string
   deletedAt: number
+}
+
+type ConflictMeta = {
+  hash: string
+  serverUpdatedAt: number
+  clientUpdatedAt: number
+  serverAsset: AssetMeta
+  clientAsset: AssetMeta
 }
 
 const assetSchema = z.object({
@@ -70,6 +92,7 @@ const assetSchema = z.object({
   favorite: z.boolean().optional(),
   tags: z.array(z.string().max(80)).max(200).optional(),
   note: z.string().max(20000).optional(),
+  ocrText: z.string().max(20000).optional(),
   collectionIds: z.array(z.string().max(80)).max(200).optional()
 })
 
@@ -114,8 +137,45 @@ const deviceSchema = z.object({
   platform: z.enum(['desktop', 'android', 'web'])
 })
 
+const postCreateSchema = z.object({
+  title: z.string().trim().min(1).max(80),
+  description: z.string().max(2000).default(''),
+  tags: z.array(z.string().trim().min(1).max(24)).max(10).default([]),
+  collectionId: z.string().min(1).max(80).optional(),
+  assetHashes: z
+    .array(
+      z
+        .string()
+        .regex(/^[a-f0-9]{64}$/i)
+        .transform((value) => value.toLowerCase())
+    )
+    .max(50)
+    .optional()
+})
+
+const commentCreateSchema = z.object({
+  content: z.string().trim().min(1).max(500)
+})
+
 function stamp(meta: { updatedAt?: number; createdAt?: number }): number {
   return Number(meta.updatedAt) || Number(meta.createdAt) || 0
+}
+
+function metadataChanged(current: AssetRow, meta: AssetMeta): boolean {
+  return (
+    current.name !== meta.name ||
+    current.type !== meta.type ||
+    current.format !== meta.format ||
+    Number(current.width) !== meta.width ||
+    Number(current.height) !== meta.height ||
+    Number(current.bytes) !== meta.bytes ||
+    Number(current.favorite) !== (meta.favorite ? 1 : 0) ||
+    current.tags !== JSON.stringify(meta.tags ?? []) ||
+    current.note !== (meta.note ?? '') ||
+    current.ocr_text !==
+      (typeof meta.ocrText === 'string' ? meta.ocrText : current.ocr_text) ||
+    current.collection_ids !== JSON.stringify(meta.collectionIds ?? [])
+  )
 }
 
 function parseStringArray(text: string): string[] {
@@ -142,6 +202,7 @@ function rowToAsset(row: AssetRow): AssetMeta {
     favorite: Number(row.favorite) === 1,
     tags: parseStringArray(row.tags),
     note: row.note ?? '',
+    ocrText: row.ocr_text || undefined,
     collectionIds: parseStringArray(row.collection_ids)
   }
 }
@@ -151,6 +212,70 @@ function rowToCollection(row: CollectionRow): CollectionMeta {
     id: row.id,
     name: row.name,
     createdAt: Number(row.created_at)
+  }
+}
+
+const MIME_BY_FORMAT: Record<string, string> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp'
+}
+
+function mimeForFormat(format: string): string {
+  return MIME_BY_FORMAT[format.toLowerCase()] ?? 'application/octet-stream'
+}
+
+function getPost(postId: string): PostRow | undefined {
+  return db.prepare('SELECT * FROM posts WHERE id = ?').get(postId) as PostRow | undefined
+}
+
+function getPostItems(postId: string): PostItemRow[] {
+  return db
+    .prepare('SELECT * FROM post_items WHERE post_id = ? ORDER BY position ASC')
+    .all(postId) as PostItemRow[]
+}
+
+function postCanView(post: PostRow, viewer: { id: string; role: string }): boolean {
+  return post.status === 'published' || post.user_id === viewer.id || viewer.role === 'admin'
+}
+
+function postAuthor(post: PostRow): { id: string; displayName: string } {
+  const user = getUser(post.user_id)
+  return {
+    id: post.user_id,
+    displayName: user?.display_name ?? '匿名用户'
+  }
+}
+
+function postSummary(post: PostRow, viewerId: string): Record<string, unknown> {
+  const items = getPostItems(post.id)
+  const liked = Boolean(
+    db.prepare('SELECT 1 FROM post_likes WHERE post_id = ? AND user_id = ?').get(post.id, viewerId)
+  )
+  const favorited = Boolean(
+    db
+      .prepare('SELECT 1 FROM post_favorites WHERE post_id = ? AND user_id = ?')
+      .get(post.id, viewerId)
+  )
+
+  return {
+    id: post.id,
+    title: post.title,
+    description: post.description,
+    tags: parseStringArray(post.tags),
+    status: post.status,
+    author: postAuthor(post),
+    createdAt: Number(post.created_at),
+    updatedAt: Number(post.updated_at),
+    likeCount: Number(post.like_count),
+    favoriteCount: Number(post.favorite_count),
+    commentCount: Number(post.comment_count),
+    itemCount: items.length,
+    coverItemId: items[0]?.id ?? null,
+    liked,
+    favorited
   }
 }
 
@@ -360,6 +485,7 @@ function registerSyncRoutes(app: FastifyInstance): void {
     let deleted = 0
     let collections = 0
     const missingHashes: string[] = []
+    const conflicts: ConflictMeta[] = []
 
     for (const tombstone of patch.tombstones) {
       const asset = getAssetByHash(userId, tombstone.hash)
@@ -397,13 +523,24 @@ function registerSyncRoutes(app: FastifyInstance): void {
 
       if (current) {
         if (current.deleted_at !== null && remoteStamp <= Number(current.deleted_at)) continue
-        if (current.deleted_at === null && remoteStamp <= Number(current.updated_at)) continue
+        if (current.deleted_at === null && remoteStamp <= Number(current.updated_at)) {
+          if (metadataChanged(current, meta)) {
+            conflicts.push({
+              hash: meta.hash,
+              serverUpdatedAt: Number(current.updated_at),
+              clientUpdatedAt: remoteStamp,
+              serverAsset: rowToAsset(current),
+              clientAsset: meta
+            })
+          }
+          continue
+        }
 
         const wasDeleted = current.deleted_at !== null
         db.prepare(
           `UPDATE assets SET
              name = ?, type = ?, format = ?, width = ?, height = ?, bytes = ?,
-             favorite = ?, tags = ?, note = ?, collection_ids = ?,
+             favorite = ?, tags = ?, note = ?, ocr_text = COALESCE(?, ocr_text), collection_ids = ?,
              created_at = ?, updated_at = ?, deleted_at = NULL, rev = ?
            WHERE user_id = ? AND hash = ?`
         ).run(
@@ -416,6 +553,7 @@ function registerSyncRoutes(app: FastifyInstance): void {
           meta.favorite ? 1 : 0,
           JSON.stringify(meta.tags ?? []),
           meta.note ?? '',
+          typeof meta.ocrText === 'string' ? meta.ocrText : null,
           JSON.stringify(meta.collectionIds ?? []),
           meta.createdAt,
           remoteStamp,
@@ -439,8 +577,8 @@ function registerSyncRoutes(app: FastifyInstance): void {
       db.prepare(
         `INSERT INTO assets (
            id, user_id, hash, name, type, format, width, height, bytes,
-           favorite, tags, note, collection_ids, created_at, updated_at, deleted_at, rev
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`
+           favorite, tags, note, ocr_text, collection_ids, created_at, updated_at, deleted_at, rev
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`
       ).run(
         randomUUID(),
         userId,
@@ -454,6 +592,7 @@ function registerSyncRoutes(app: FastifyInstance): void {
         meta.favorite ? 1 : 0,
         JSON.stringify(meta.tags ?? []),
         meta.note ?? '',
+        meta.ocrText ?? '',
         JSON.stringify(meta.collectionIds ?? []),
         meta.createdAt,
         remoteStamp,
@@ -494,6 +633,7 @@ function registerSyncRoutes(app: FastifyInstance): void {
       deleted,
       collections,
       missingHashes,
+      conflicts,
       revision: getRevision(userId)
     }
   })
@@ -517,6 +657,457 @@ function registerSyncRoutes(app: FastifyInstance): void {
   })
 }
 
+function registerCommunityRoutes(app: FastifyInstance): void {
+  app.post('/api/posts', async (request, reply) => {
+    const payload = requireUser(request, reply)
+    if (!payload) return
+    const body = parseZod(postCreateSchema, request.body, reply)
+    if (!body) return
+    const user = getUser(payload.uid)
+    if (!user) return reply.code(401).send({ ok: false, error: '账号不存在' })
+
+    if (!body.collectionId && (!body.assetHashes || body.assetHashes.length === 0)) {
+      return reply.code(400).send({ ok: false, error: '选择合集或至少一张图片' })
+    }
+
+    const rows = db
+      .prepare(
+        'SELECT * FROM assets WHERE user_id = ? AND deleted_at IS NULL ORDER BY created_at ASC'
+      )
+      .all(user.id) as AssetRow[]
+    let selected: AssetRow[]
+    if (body.assetHashes && body.assetHashes.length > 0) {
+      const wanted = new Set(body.assetHashes)
+      selected = rows.filter((row) => wanted.has(row.hash))
+    } else {
+      selected = rows.filter((row) =>
+        parseStringArray(row.collection_ids).includes(body.collectionId ?? '')
+      )
+    }
+    if (selected.length === 0) {
+      return reply.code(400).send({
+        ok: false,
+        error: body.assetHashes?.length
+          ? '选中的图片不在云端库里'
+          : '这个合集里没有可发布的图片'
+      })
+    }
+
+    const postId = randomUUID()
+    const now = Date.now()
+    const postDir = path.join(config.postBlobDir, postId)
+    mkdirSync(postDir, { recursive: true })
+
+    const items: PostItemRow[] = []
+    for (const row of selected) {
+      const blob = getBlob(user.id, row.hash)
+      if (!blob || !existsSync(blob.path)) continue
+      const itemId = randomUUID()
+      const format = row.format.toLowerCase()
+      const blobPath = path.join(postDir, `${itemId}.${format}`)
+      copyFileSync(blob.path, blobPath)
+      items.push({
+        id: itemId,
+        post_id: postId,
+        position: items.length,
+        name: row.name,
+        type: row.type === 'animated' ? 'animated' : 'static',
+        format,
+        width: Number(row.width) || 0,
+        height: Number(row.height) || 0,
+        hash: row.hash,
+        blob_path: blobPath,
+        created_at: now
+      })
+    }
+
+    if (items.length === 0) {
+      rmSync(postDir, { recursive: true, force: true })
+      return reply.code(400).send({ ok: false, error: '没有可用的图片文件' })
+    }
+
+    db.prepare(
+      `INSERT INTO posts (
+        id, user_id, title, description, tags, status, created_at, updated_at,
+        like_count, favorite_count, comment_count
+      ) VALUES (?, ?, ?, ?, ?, 'published', ?, ?, 0, 0, 0)`
+    ).run(postId, user.id, body.title, body.description, JSON.stringify(body.tags), now, now)
+
+    const insertItem = db.prepare(
+      `INSERT INTO post_items (
+        id, post_id, position, name, type, format, width, height, hash, blob_path, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    for (const item of items) {
+      insertItem.run(
+        item.id,
+        postId,
+        item.position,
+        item.name,
+        item.type,
+        item.format,
+        item.width,
+        item.height,
+        item.hash,
+        item.blob_path,
+        item.created_at
+      )
+    }
+
+    const post = getPost(postId)
+    if (!post) return reply.code(500).send({ ok: false, error: '发布失败' })
+    return { ok: true, post: postSummary(post, user.id) }
+  })
+
+  app.get('/api/feed', async (request, reply) => {
+    const payload = requireUser(request, reply)
+    if (!payload) return
+    const query = request.query as {
+      q?: string
+      tag?: string
+      before?: string
+      limit?: string
+      sort?: string
+    }
+    const viewerId = payload.uid
+    const q = String(query.q ?? '').trim().slice(0, 80)
+    const tag = String(query.tag ?? '').trim().slice(0, 24)
+    const before = Number(query.before) || 0
+    const limit = Math.min(Math.max(Number(query.limit) || 12, 1), 30)
+    const sort = String(query.sort ?? '').toLowerCase()
+
+    let sql = "SELECT * FROM posts WHERE status = 'published'"
+    const params: (string | number)[] = []
+    if (q) {
+      sql += ' AND (title LIKE ? OR description LIKE ? OR tags LIKE ?)'
+      params.push(`%${q}%`, `%${q}%`, `%${q}%`)
+    }
+    if (tag) {
+      sql += ' AND tags LIKE ?'
+      params.push(`%"${tag}"%`)
+    }
+    if (before > 0) {
+      sql += ' AND created_at < ?'
+      params.push(before)
+    }
+    if (sort === 'popular') {
+      sql +=
+        ' ORDER BY (like_count + favorite_count * 2 + comment_count * 3) DESC, created_at DESC LIMIT ?'
+    } else {
+      sql += ' ORDER BY created_at DESC LIMIT ?'
+    }
+    params.push(limit)
+
+    const rows = db.prepare(sql).all(...params) as PostRow[]
+    const items = rows.map((row) => postSummary(row, viewerId))
+    const nextBefore =
+      sort !== 'popular' && rows.length === limit
+        ? Number(rows[rows.length - 1].created_at)
+        : null
+    return { ok: true, items, nextBefore }
+  })
+
+  app.get('/api/posts/:id', async (request, reply) => {
+    const payload = requireUser(request, reply)
+    if (!payload) return
+    const user = getUser(payload.uid)
+    if (!user) return reply.code(401).send({ ok: false, error: '账号不存在' })
+    const post = getPost(String((request.params as { id?: string }).id ?? ''))
+    if (!post || !postCanView(post, user)) {
+      return reply.code(404).send({ ok: false, error: '帖子不存在' })
+    }
+
+    const items = getPostItems(post.id).map((item) => ({
+      id: item.id,
+      name: item.name,
+      type: item.type,
+      format: item.format,
+      width: Number(item.width),
+      height: Number(item.height),
+      position: Number(item.position)
+    }))
+    return {
+      ok: true,
+      post: {
+        ...postSummary(post, user.id),
+        items
+      }
+    }
+  })
+
+  app.get('/api/posts/:id/cover', async (request, reply) => {
+    const payload = requireUser(request, reply)
+    if (!payload) return
+    const user = getUser(payload.uid)
+    if (!user) return reply.code(401).send({ ok: false, error: '账号不存在' })
+    const post = getPost(String((request.params as { id?: string }).id ?? ''))
+    if (!post || !postCanView(post, user)) {
+      return reply.code(404).send({ ok: false, error: '帖子不存在' })
+    }
+    const item = getPostItems(post.id)[0]
+    if (!item || !existsSync(item.blob_path)) {
+      return reply.code(404).send({ ok: false, error: '封面不存在' })
+    }
+    reply.header('Content-Type', mimeForFormat(item.format))
+    reply.header('Cache-Control', 'private, max-age=300')
+    return reply.send(createReadStream(item.blob_path))
+  })
+
+  app.get('/api/posts/:id/items/:itemId', async (request, reply) => {
+    const payload = requireUser(request, reply)
+    if (!payload) return
+    const user = getUser(payload.uid)
+    if (!user) return reply.code(401).send({ ok: false, error: '账号不存在' })
+    const postId = String((request.params as { id?: string }).id ?? '')
+    const itemId = String((request.params as { itemId?: string }).itemId ?? '')
+    const post = getPost(postId)
+    if (!post || !postCanView(post, user)) {
+      return reply.code(404).send({ ok: false, error: '帖子不存在' })
+    }
+    const item = db
+      .prepare('SELECT * FROM post_items WHERE id = ? AND post_id = ?')
+      .get(itemId, postId) as PostItemRow | undefined
+    if (!item || !existsSync(item.blob_path)) {
+      return reply.code(404).send({ ok: false, error: '图片不存在' })
+    }
+    reply.header('Content-Type', mimeForFormat(item.format))
+    reply.header('Cache-Control', 'private, max-age=300')
+    return reply.send(createReadStream(item.blob_path))
+  })
+
+  app.post('/api/posts/:id/like', async (request, reply) => {
+    const payload = requireUser(request, reply)
+    if (!payload) return
+    const user = getUser(payload.uid)
+    if (!user) return reply.code(401).send({ ok: false, error: '账号不存在' })
+    const post = getPost(String((request.params as { id?: string }).id ?? ''))
+    if (!post || !postCanView(post, user)) {
+      return reply.code(404).send({ ok: false, error: '帖子不存在' })
+    }
+
+    const existing = db
+      .prepare('SELECT 1 FROM post_likes WHERE post_id = ? AND user_id = ?')
+      .get(post.id, user.id)
+    if (existing) {
+      db.prepare('DELETE FROM post_likes WHERE post_id = ? AND user_id = ?').run(
+        post.id,
+        user.id
+      )
+    } else {
+      db.prepare('INSERT INTO post_likes (post_id, user_id, created_at) VALUES (?, ?, ?)').run(
+        post.id,
+        user.id,
+        Date.now()
+      )
+    }
+    db.prepare(
+      `UPDATE posts SET like_count =
+       CASE WHEN ? THEN like_count + 1 ELSE MAX(like_count - 1, 0) END
+       WHERE id = ?`
+    ).run(existing ? 0 : 1, post.id)
+    const updated = db
+      .prepare('SELECT like_count FROM posts WHERE id = ?')
+      .get(post.id) as { like_count: number }
+    return { ok: true, liked: !existing, likeCount: Number(updated.like_count) }
+  })
+
+  app.post('/api/posts/:id/favorite', async (request, reply) => {
+    const payload = requireUser(request, reply)
+    if (!payload) return
+    const user = getUser(payload.uid)
+    if (!user) return reply.code(401).send({ ok: false, error: '账号不存在' })
+    const post = getPost(String((request.params as { id?: string }).id ?? ''))
+    if (!post || !postCanView(post, user)) {
+      return reply.code(404).send({ ok: false, error: '帖子不存在' })
+    }
+
+    const existing = db
+      .prepare('SELECT 1 FROM post_favorites WHERE post_id = ? AND user_id = ?')
+      .get(post.id, user.id)
+    if (existing) {
+      db.prepare('DELETE FROM post_favorites WHERE post_id = ? AND user_id = ?').run(
+        post.id,
+        user.id
+      )
+    } else {
+      db.prepare(
+        'INSERT INTO post_favorites (post_id, user_id, created_at) VALUES (?, ?, ?)'
+      ).run(post.id, user.id, Date.now())
+    }
+    db.prepare(
+      `UPDATE posts SET favorite_count =
+       CASE WHEN ? THEN favorite_count + 1 ELSE MAX(favorite_count - 1, 0) END
+       WHERE id = ?`
+    ).run(existing ? 0 : 1, post.id)
+    const updated = db
+      .prepare('SELECT favorite_count FROM posts WHERE id = ?')
+      .get(post.id) as { favorite_count: number }
+    return {
+      ok: true,
+      favorited: !existing,
+      favoriteCount: Number(updated.favorite_count)
+    }
+  })
+
+  app.get('/api/posts/:id/comments', async (request, reply) => {
+    const payload = requireUser(request, reply)
+    if (!payload) return
+    const user = getUser(payload.uid)
+    if (!user) return reply.code(401).send({ ok: false, error: '账号不存在' })
+    const post = getPost(String((request.params as { id?: string }).id ?? ''))
+    if (!post || !postCanView(post, user)) {
+      return reply.code(404).send({ ok: false, error: '帖子不存在' })
+    }
+
+    const rows = db
+      .prepare(
+        `SELECT c.*, u.display_name
+         FROM comments c
+         JOIN users u ON u.id = c.user_id
+         WHERE c.post_id = ? AND c.status = 'visible'
+         ORDER BY c.created_at ASC`
+      )
+      .all(post.id) as (CommentRow & { display_name: string })[]
+
+    return {
+      ok: true,
+      items: rows.map((row) => ({
+        id: row.id,
+        content: row.content,
+        createdAt: Number(row.created_at),
+        author: { id: row.user_id, displayName: row.display_name }
+      }))
+    }
+  })
+
+  app.post('/api/posts/:id/comments', async (request, reply) => {
+    const payload = requireUser(request, reply)
+    if (!payload) return
+    const user = getUser(payload.uid)
+    if (!user) return reply.code(401).send({ ok: false, error: '账号不存在' })
+    const post = getPost(String((request.params as { id?: string }).id ?? ''))
+    if (!post || !postCanView(post, user)) {
+      return reply.code(404).send({ ok: false, error: '帖子不存在' })
+    }
+    const body = parseZod(commentCreateSchema, request.body, reply)
+    if (!body) return
+
+    const id = randomUUID()
+    const now = Date.now()
+    db.prepare(
+      `INSERT INTO comments (id, post_id, user_id, content, status, created_at)
+       VALUES (?, ?, ?, ?, 'visible', ?)`
+    ).run(id, post.id, user.id, body.content, now)
+    db.prepare('UPDATE posts SET comment_count = comment_count + 1 WHERE id = ?').run(post.id)
+
+    return {
+      ok: true,
+      comment: {
+        id,
+        content: body.content,
+        createdAt: now,
+        author: { id: user.id, displayName: user.display_name }
+      }
+    }
+  })
+
+  app.get('/api/my/posts', async (request, reply) => {
+    const payload = requireUser(request, reply)
+    if (!payload) return
+    const rows = db
+      .prepare('SELECT * FROM posts WHERE user_id = ? ORDER BY created_at DESC')
+      .all(payload.uid) as PostRow[]
+    return { ok: true, items: rows.map((row) => postSummary(row, payload.uid)) }
+  })
+
+  app.delete('/api/posts/:id', async (request, reply) => {
+    const payload = requireUser(request, reply)
+    if (!payload) return
+    const user = getUser(payload.uid)
+    if (!user) return reply.code(401).send({ ok: false, error: '账号不存在' })
+    const post = getPost(String((request.params as { id?: string }).id ?? ''))
+    if (!post) return reply.code(404).send({ ok: false, error: '帖子不存在' })
+    if (post.user_id !== user.id && user.role !== 'admin') {
+      return reply.code(403).send({ ok: false, error: '只能删除自己的帖子' })
+    }
+
+    db.prepare('DELETE FROM post_items WHERE post_id = ?').run(post.id)
+    db.prepare('DELETE FROM post_likes WHERE post_id = ?').run(post.id)
+    db.prepare('DELETE FROM post_favorites WHERE post_id = ?').run(post.id)
+    db.prepare('DELETE FROM comments WHERE post_id = ?').run(post.id)
+    db.prepare('DELETE FROM posts WHERE id = ?').run(post.id)
+    rmSync(path.join(config.postBlobDir, post.id), { recursive: true, force: true })
+    return { ok: true }
+  })
+
+  app.get('/api/posts/:id/package', async (request, reply) => {
+    const payload = requireUser(request, reply)
+    if (!payload) return
+    const user = getUser(payload.uid)
+    if (!user) return reply.code(401).send({ ok: false, error: '账号不存在' })
+    const post = getPost(String((request.params as { id?: string }).id ?? ''))
+    if (!post || !postCanView(post, user)) {
+      return reply.code(404).send({ ok: false, error: '帖子不存在' })
+    }
+
+    const items = getPostItems(post.id)
+    const files: Record<string, Uint8Array> = {}
+    const assets: Record<string, unknown>[] = []
+    const groupAsCollection = items.length > 1
+
+    for (const item of items) {
+      if (!existsSync(item.blob_path)) continue
+      const bytes = readFileSync(item.blob_path)
+      const key = `images/${item.id}.${item.format}`
+      files[key] = new Uint8Array(bytes)
+      assets.push({
+        id: item.id,
+        hash: item.hash,
+        name: item.name,
+        type: item.type === 'animated' ? 'animated' : 'static',
+        format: item.format,
+        width: Number(item.width),
+        height: Number(item.height),
+        bytes: statSync(item.blob_path).size,
+        createdAt: Number(post.created_at),
+        updatedAt: Number(post.created_at),
+        favorite: false,
+        tags: parseStringArray(post.tags),
+        note: '',
+        collectionIds: groupAsCollection ? [post.id] : []
+      })
+    }
+
+    if (assets.length === 0) {
+      return reply.code(404).send({ ok: false, error: '帖子没有可用图片' })
+    }
+
+    const manifest = {
+      version: 1,
+      exportedAt: Date.now(),
+      assets,
+      collections: groupAsCollection
+        ? [
+            {
+              id: post.id,
+              name: post.title.slice(0, 80) || '社区导入',
+              createdAt: Number(post.created_at)
+            }
+          ]
+        : []
+    }
+    files['manifest.json'] = strToU8(JSON.stringify(manifest))
+    const zip = zipSync(files, { level: 6 })
+
+    reply.header('Content-Type', 'application/zip')
+    reply.header(
+      'Content-Disposition',
+      `attachment; filename="happyemoji-post-${post.id}.zip"`
+    )
+    return reply.send(Buffer.from(zip))
+  })
+}
+
 export async function buildApp(): Promise<FastifyInstance> {
   const app = Fastify({
     logger: true,
@@ -525,7 +1116,7 @@ export async function buildApp(): Promise<FastifyInstance> {
 
   await app.register(cors, {
     origin: true,
-    methods: ['GET', 'HEAD', 'POST', 'PUT', 'OPTIONS'],
+    methods: ['GET', 'HEAD', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization']
   })
 
@@ -539,6 +1130,7 @@ export async function buildApp(): Promise<FastifyInstance> {
 
   registerAuthRoutes(app)
   registerSyncRoutes(app)
+  registerCommunityRoutes(app)
 
   app.setErrorHandler((error, request, reply) => {
     const rawStatus =

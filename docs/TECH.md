@@ -63,7 +63,7 @@ tags(string[]), collectionIds(string[]), note, createdAt, favorite, deletedAt?
 
 后续会加：`durationMs`、`frames`（动图）、`ocrText`、`source`、`lastUsedAt`、`useCount`、`derivedFrom`。
 
-索引：`createdAt`、`hash`（唯一）、`deletedAt`。DB 版本为 4：v1 建资产与 Blob，v2 新增 `collections`，v3 新增 `drafts`，v4 新增 `tombstones`（`hash` 主键 + `deletedAt`）。墓碑在删除时写入，永久删除后仍保留，用于阻止另一端把已删图片重新同步回来；恢复或重新导入时删除对应墓碑。读取墓碑时会与回收站资产的 `deletedAt` 合并，旧数据无需迁移也能参与同步。
+索引：`createdAt`、`hash`（唯一）、`deletedAt`。DB 版本为 5：v1 建资产与 Blob，v2 新增 `collections`，v3 新增 `drafts`，v4 新增 `tombstones`（`hash` 主键 + `deletedAt`），v5 新增 `conflicts`（`hash` 主键 + 本地/云端两版资料）。墓碑在删除时写入，永久删除后仍保留，用于阻止另一端把已删图片重新同步回来；恢复或重新导入时删除对应墓碑。读取墓碑时会与回收站资产的 `deletedAt` 合并，旧数据无需迁移也能参与同步。
 
 ### 去重
 
@@ -245,11 +245,23 @@ P0 在内存里对元数据做包含匹配，字段为名称、标签、备注�
 - 账号：用户名 + 密码；密码用 `scrypt` 加盐哈希，token 用 HMAC-SHA256 自签 JWT（7 天），`requireUser` 统一校验 `Authorization: Bearer`。
 - 同步：`GET /api/sync/manifest?since=` 拉修订号之后的资产、合集与墓碑；`PUT /api/sync/blobs/:hash` 收原始字节并重算 SHA-256 校验；`GET /api/sync/blobs/:hash` 按用户鉴权读取；`POST /api/sync/metadata` 合并资产、合集与墓碑。
 - 数据模型与客户端对齐：`assets` 带 `tags`、`collection_ids` JSON 文本、`updated_at`、`deleted_at`、`rev`；`tombstones` 记录未在资产表中的删除 hash；`user_state.revision` 是用户级单调修订号，每次写入 +1。墓碑在永久删除后仍保留，恢复时清掉。
-- `server/scripts/smoke.mjs` 做本地冒烟：注册 → 上传 blob → 提交资料 → 拉清单 → 下载 → 删除 → 恢复 → 错误 token → 跨账号隔离；输出 PASS 与 revision。
+- `server/scripts/smoke.mjs` 做本地冒烟：注册 → 上传 blob → 提交资料 → 拉清单 → 冲突检测 → 下载 → 删除 → 恢复 → 社区合集发布/Feed/点赞收藏评论/导入包/单张发布 → 错误 token → 跨账号隔离；输出 PASS 与 revision。
 - 客户端已接入：`lib/cloud.ts` 负责地址、token 会话、注册/登录、manifest/blob/metadata 请求与设备登记；`lib/cloudSync.ts` 负责拉清单、下载缺失图片、上传本地新增、合并资料与墓碑。独立「我的」个人页（`components/ProfilePage.tsx`）支持注册、登录、退出与立即同步；设置面板只保留应用偏好。
+- 自动同步：`maybeAutoSync()` 在 App 启动、窗口重新获得焦点、Android `resume`/页面可见时触发静默同步，间隔至少 5 分钟；「我的」页有开关（默认开启）。静默同步没有变化时不弹提示，失败信息会留在同步卡片里。
+- token：客户端解析 JWT 的 `exp`，剩余不足 48 小时时先调 `/api/auth/refresh` 换新 token；刷新失败继续用旧 token，真正 401 时清会话并提示重新登录。
+- 冲突副本：`POST /api/sync/metadata` 在收到比服务端更旧但内容不同的资料时返回 `conflicts`，并带上双方完整资料。客户端在拉取覆盖前，如果本地资料是上次同步后的新修改且被云端更新覆盖，也会把本地版本存入 IndexedDB `conflicts`；「我的」页展示“云端版本 / 我的版本”，可以保留云端或恢复我的版本（恢复后刷新 `updatedAt` 并立即同步）。
 - 同步策略：为保证“清空本地后重新登录”也能恢复整库，每次拉 `since=0` 的完整资料清单；图片仍按 hash 只传缺失的 blob。资料按 `updatedAt` 最近修改优先，删除按 `deletedAt` 墓碑；远端新增先下载再保存缩略图，重复 hash 不会重复入库。`applyMetadataPatch` 继续复用，合集按名称映射。
 - 已验证（桌面端 CDP 端到端）：本地写入一张图与合集 → 注册 → 自动上传 → 清空本地库 → 同步下载恢复 → 本地删除 → 云端出现墓碑 → 再清空本地 → 墓碑拉回。
-- 仍未做：自动同步开关、冲突副本、社区、管理后台、HTTPS/Docker 部署。部署到 ECS 时可直接跑同一套 SQLite，或按 `课设方案.md` 再迁 Postgres。
+- 冲突副本已验证：云端更新覆盖本地资料时生成“云端版本 / 我的版本”副本；点“用我的版本”后推回云端，点“保留云端”后清理副本；Android 启动后 IndexedDB 从 v4 升到 v5，原有图库不受影响。
+- 仍未做：社区管理后台、审核与隐藏、HTTPS/Docker 部署。部署到 ECS 时可直接跑同一套 SQLite，或按 `课设方案.md` 再迁 Postgres。
+
+### 社区（本地版）
+
+- 表：`posts`、`post_items`、`post_likes`、`post_favorites`、`comments`；发布时把用户 `blobs/` 里的原图复制到 `post-blobs/<postId>/`，帖子不依赖用户后续删除。
+- API：`POST /api/posts` 支持按 `collectionId` 发布合集，或按 `assetHashes` 发布单张/多选；`GET /api/feed` 支持搜索、标签、游标分页和 `sort=popular`；另有详情、封面/图片、点赞/收藏、评论、删除自己的帖子、`GET /api/my/posts`、`GET /api/posts/:id/package`。
+- 导入包：服务端用 `fflate` 生成兼容整库备份的 zip（`manifest.json` + `images/`）；客户端直接调用现有 `restoreBackup`，按 hash 去重。多图帖子按标题建成合集，单图帖子导入为未分类图片。
+- 客户端：`lib/community.ts` 封装社区 API；`components/CommunityPage.tsx` 提供 Feed、搜索、最新/热门/我的发布、发布合集或单张/多选、详情、点赞收藏评论、删除和导入。桌面侧边栏与手机底部导航都有「社区」入口。
+- 限制：所有社区接口要求登录；没有管理后台和审核；帖子是发布时的快照，后续修改不会自动更新。
 
 ### 平台适配层
 
@@ -280,7 +292,7 @@ P0 在内存里对元数据做包含匹配，字段为名称、标签、备注�
 - 微信「添加为表情」的规格会随客户端变化：240×240、不超过 500KB、动图不超过 3 秒。开发到导出功能时必须实测复核，不能只信文档。
 - 动图复制到剪贴板只保留首帧，界面引导改用「分享」或「另存为」。
 - GIF 编码浏览器不原生提供，需要 `gifenc` 一类库；逐帧差异化编辑已完成，帧结构暂不写入草稿。
-- Tesseract.js 中文识别可用但慢，模型也要占十几 MB。OCR 放到第二阶段，先用手动标签与文件名跑通链路。
+- OCR 已在桌面端落地：主进程 `src/main/ocr.ts` 用 tesseract.js worker_threads，模型 `resources/tessdata/chi_sim+eng.traineddata.gz` 来自 tessdata_fast（Apache-2.0），随安装包分发，渲染层把图片铺白、限到 1600px 后经 IPC 识别；首次加载模型需要几秒，之后复用 worker。Android 尚未接入。
 - IndexedDB 存几千个 Blob 没问题；列表已虚拟化，缩略图只随可见卡片挂载。
 - 编辑器撤销快照只在内存里，关闭或刷新后不保留；文字输入按 900ms 合并，一次撤销可能回退整段输入。
 - 马赛克预览每次重绘都会重建一张低分辨率画布；笔刷很多时可能变慢，P0 接受。
@@ -293,7 +305,7 @@ P0 在内存里对元数据做包含匹配，字段为名称、标签、备注�
 - `npm run package:win` 先生成 `out`，再调用 electron-builder 打 NSIS。
 - 配置在 `electron-builder.yml`：x64、按用户安装、允许改目录、创建桌面与开始菜单快捷方式。
 - 图标用 `build/icon.png`（256×256 圆角红底白 H）。未配置代码签名，SmartScreen 会提示。
-- 产物：`release/HappyEmoji-Setup-0.0.1.exe`（约 118MB），`release/win-unpacked/` 是免安装版。
+- 产物：`release/HappyEmoji-Setup-0.0.1.exe`（约 148MB，含 OCR 依赖与中英模型），`release/win-unpacked/` 是免安装版。
 - 不接自动更新与发布。
 
 ## 开发调试
@@ -311,7 +323,7 @@ $env:HAPPY_DEBUG_PORT='9222'; npm run preview
 ### 2026-10-31
 
 - 增量同步以图片 hash 为判据：两端先交换 manifest（复用备份格式里的资产元数据），只传缺失 hash 的图片，不再整库打包。
-- 资料同步用 `updatedAt`（缺省回退 `createdAt`）做最近修改优先：改名、标签、备注、收藏、合集加入都参与；合集按名称映射到本地 id。时钟依赖两端系统时间大致同步，后续接云端时再换服务端时间戳与冲突副本。
+- 资料同步用 `updatedAt`（缺省回退 `createdAt`）做最近修改优先：改名、标签、备注、收藏、合集加入都参与；合集按名称映射到本地 id。时钟依赖两端系统时间大致同步；云端已做冲突副本，LAN 仍未做。
 - 详情页的备注草稿在外部资料更新到达时，如果输入框没有焦点就同步显示新值，避免旧草稿把刚合并的备注又写回去。
 - 反向拉取从 GET 全库改为 `POST /api/library` + hash 列表：避免 URL 过长，也避免把不需要的图片打包；主进程仍通过 IPC 让渲染层打包，手机不监听端口。
 - 互传 UI 保留「发送 / 接收」两个按钮，各自内部做清单比对；不做自动双向轮询，避免两端同时写入的复杂度。

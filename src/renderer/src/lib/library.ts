@@ -1,13 +1,16 @@
 import { create } from 'zustand'
-import type { PickedImage } from '@shared/types'
+import type { OcrResult, PickedImage } from '@shared/types'
 import { platform } from '../platform'
 import { applyMetadataPatch, backupFileName, createBackup, restoreBackup } from './backup'
 import {
   CloudError,
   clearCloudSession,
+  cloudTokenNeedsRefresh,
   forgetCollectionDeletion,
   loginAccount,
+  readCloudAutoSync,
   readCloudSession,
+  refreshCloudToken,
   registerAccount,
   registerCloudDevice,
   rememberCollectionDeletion,
@@ -20,11 +23,14 @@ import { renderBatchImage, type BatchOptions } from './batch'
 import {
   deleteAssetsPermanently,
   deleteCollection as deleteCollectionRecord,
+  deleteConflict,
   deleteTombstone,
   findByHash,
   getAsset,
+  getConflict,
   listAssets,
   listCollections,
+  listConflicts,
   listDeletedAssets,
   listTombstones,
   putAsset,
@@ -35,11 +41,12 @@ import {
   updateAssets
 } from './db'
 import { detectImageMime, displayName, makeThumbnail, mimeOf, sha256Hex } from './image'
+import { recognizeAsset, tagCandidates } from './ocr'
 import { readTrashRetentionDays } from './prefs'
-import type { Asset, Collection } from './types'
+import type { Asset, AssetConflict, Collection } from './types'
 
 type ImportOutcome = 'added' | 'duplicate' | 'updated'
-type AssetPatch = Partial<Pick<Asset, 'name' | 'note' | 'tags'>>
+type AssetPatch = Partial<Pick<Asset, 'name' | 'note' | 'tags' | 'ocrText'>>
 
 function assetStamp(asset: { updatedAt?: number; createdAt: number }): number {
   return Number(asset.updatedAt) || Number(asset.createdAt) || 0
@@ -48,6 +55,9 @@ function assetStamp(asset: { updatedAt?: number; createdAt: number }): number {
 function tombstoneStamp(tombstone: { deletedAt: number }): number {
   return Number(tombstone.deletedAt) || 0
 }
+
+const AUTO_SYNC_INTERVAL_MS = 5 * 60 * 1000
+let lastAutoSyncAt = 0
 
 async function recordTombstonesFor(ids: string[], deletedAt: number): Promise<void> {
   for (const id of ids) {
@@ -115,16 +125,22 @@ type LibraryState = {
   assets: Asset[]
   trash: Asset[]
   collections: Collection[]
+  conflicts: AssetConflict[]
   loading: boolean
   importing: boolean
   message: string | null
   batchProgress: { done: number; total: number } | null
+  ocrProgress: { done: number; total: number } | null
   cloudSession: CloudSession | null
   cloudSyncing: boolean
+  cloudError: string | null
   cloudLogin: (server: string, username: string, password: string) => Promise<void>
   cloudRegister: (server: string, username: string, password: string) => Promise<void>
   cloudLogout: () => void
-  cloudSyncNow: () => Promise<void>
+  cloudSyncNow: (options?: { silent?: boolean }) => Promise<void>
+  maybeAutoSync: () => Promise<void>
+  dismissConflict: (hash: string) => Promise<void>
+  restoreConflict: (hash: string) => Promise<void>
   load: () => Promise<void>
   refreshLibrary: () => Promise<void>
   importImages: () => Promise<void>
@@ -152,6 +168,8 @@ type LibraryState = {
   batchSetFavorite: (ids: string[], favorite: boolean) => Promise<void>
   batchTrash: (ids: string[]) => Promise<void>
   batchConvert: (ids: string[], options: BatchOptions) => Promise<void>
+  ocrAsset: (id: string) => Promise<OcrResult | null>
+  ocrAssets: (ids: string[], options?: { autoTag?: boolean }) => Promise<void>
   batchRename: (ids: string[], prefix: string, suffix: string) => Promise<void>
   emptyTrash: () => Promise<void>
   exportLibrary: () => Promise<void>
@@ -164,12 +182,13 @@ type LibraryState = {
 
 export const useLibrary = create<LibraryState>((set, get) => {
   const refresh = async (): Promise<void> => {
-    const [assets, trash, collections] = await Promise.all([
+    const [assets, trash, collections, conflicts] = await Promise.all([
       listAssets(),
       listDeletedAssets(),
-      listCollections()
+      listCollections(),
+      listConflicts()
     ])
-    set({ assets, trash, collections })
+    set({ assets, trash, collections, conflicts })
   }
 
   const fail = (): void => {
@@ -214,12 +233,15 @@ export const useLibrary = create<LibraryState>((set, get) => {
     assets: [],
     trash: [],
     collections: [],
+    conflicts: [],
     loading: true,
     importing: false,
     message: null,
     batchProgress: null,
+    ocrProgress: null,
     cloudSession: readCloudSession(),
     cloudSyncing: false,
+    cloudError: null,
 
     load: async () => {
       try {
@@ -280,19 +302,36 @@ export const useLibrary = create<LibraryState>((set, get) => {
 
     cloudLogout: () => {
       clearCloudSession()
-      set({ cloudSession: null, message: '已退出云端账号' })
+      set({ cloudSession: null, cloudError: null, message: '已退出云端账号' })
     },
 
-    cloudSyncNow: async () => {
-      const session = get().cloudSession
+    cloudSyncNow: async (options) => {
+      let session = get().cloudSession
       if (!session) {
         set({ message: '先登录云端账号' })
         return
       }
       if (get().cloudSyncing) return
 
-      set({ cloudSyncing: true, message: '正在连接云端…' })
+      const silent = Boolean(options?.silent)
+      if (silent) {
+        set({ cloudSyncing: true, cloudError: null })
+      } else {
+        set({ cloudSyncing: true, cloudError: null, message: '正在连接云端…' })
+      }
+
       try {
+        if (cloudTokenNeedsRefresh(session.token)) {
+          try {
+            const refreshed = await refreshCloudToken(session)
+            saveCloudSession(refreshed)
+            session = refreshed
+            set({ cloudSession: refreshed })
+          } catch {
+            // 刷新失败时继续用旧 token；真正 401 时再提示重新登录
+          }
+        }
+
         try {
           const name =
             platform.runtime === 'android'
@@ -305,8 +344,12 @@ export const useLibrary = create<LibraryState>((set, get) => {
           // 设备登记失败不影响同步
         }
 
-        const result = await syncCloud(session, (message) => set({ message }))
+        const result = await syncCloud(
+          session,
+          silent ? () => {} : (message) => set({ message })
+        )
         saveLastCloudSync(session)
+        lastAutoSyncAt = Date.now()
         await refresh()
 
         const parts: string[] = []
@@ -316,27 +359,103 @@ export const useLibrary = create<LibraryState>((set, get) => {
         if (result.restored > 0) parts.push(`恢复 ${result.restored} 张`)
         if (result.deleted > 0) parts.push(`删除 ${result.deleted} 张`)
         if (result.collections > 0) parts.push(`合集 ${result.collections} 个`)
+        if (result.conflicts > 0) parts.push(`冲突 ${result.conflicts} 张（已保留副本）`)
         if (result.failed > 0) parts.push(`失败 ${result.failed} 张`)
 
-        set({
-          cloudSyncing: false,
-          message:
-            parts.length > 0 ? `云端同步完成：${parts.join('，')}` : '云端已是最新'
-        })
+        const summary =
+          parts.length > 0 ? `云端同步完成：${parts.join('，')}` : '云端已是最新'
+        if (silent && parts.length === 0) {
+          set({ cloudSyncing: false, cloudError: null })
+        } else {
+          set({
+            cloudSyncing: false,
+            cloudError: null,
+            message: summary
+          })
+        }
       } catch (error) {
+        const errorMessage =
+          error instanceof Error ? error.message : '云端同步失败，请重试'
+
         if (error instanceof CloudError && error.status === 401) {
           clearCloudSession()
           set({
             cloudSession: null,
             cloudSyncing: false,
+            cloudError: null,
             message: '登录已过期，请重新登录云端账号'
           })
           return
         }
-        set({
-          cloudSyncing: false,
-          message: error instanceof Error ? error.message : '云端同步失败，请重试'
-        })
+
+        if (silent) {
+          set({ cloudSyncing: false, cloudError: errorMessage })
+          return
+        }
+
+        set({ cloudSyncing: false, cloudError: errorMessage, message: errorMessage })
+      }
+    },
+
+    maybeAutoSync: async () => {
+      const session = get().cloudSession
+      if (!session || get().cloudSyncing || !readCloudAutoSync()) return
+
+      const now = Date.now()
+      if (now - lastAutoSyncAt < AUTO_SYNC_INTERVAL_MS) return
+      lastAutoSyncAt = now
+      await get().cloudSyncNow({ silent: true })
+    },
+
+    dismissConflict: async (hash) => {
+      try {
+        await deleteConflict(hash)
+        await refresh()
+        set({ message: '已保留云端版本' })
+      } catch {
+        fail()
+      }
+    },
+
+    restoreConflict: async (hash) => {
+      try {
+        const conflict = await getConflict(hash)
+        if (!conflict) return
+
+        const asset = await findByHash(hash)
+        if (!asset) {
+          await deleteConflict(hash)
+          await refresh()
+          set({ message: '对应表情已不存在，已丢弃冲突副本' })
+          return
+        }
+
+        const collections = await listCollections()
+        const validCollectionIds = new Set(collections.map((item) => item.id))
+        const restored: Asset = {
+          ...asset,
+          name: conflict.client.name || asset.name,
+          favorite: Boolean(conflict.client.favorite),
+          tags: conflict.client.tags ?? [],
+          note: conflict.client.note ?? '',
+          ocrText:
+            typeof conflict.client.ocrText === 'string'
+              ? conflict.client.ocrText
+              : asset.ocrText,
+          collectionIds: (conflict.client.collectionIds ?? []).filter((id) =>
+            validCollectionIds.has(id)
+          ),
+          updatedAt: Date.now()
+        }
+
+        await putAsset(restored)
+        await deleteConflict(hash)
+        await refresh()
+        set({ message: '已恢复你的版本，正在同步…' })
+
+        if (get().cloudSession) await get().cloudSyncNow()
+      } catch {
+        fail()
       }
     },
 
@@ -783,6 +902,86 @@ export const useLibrary = create<LibraryState>((set, get) => {
         set({ batchProgress: null })
         fail()
       }
+    },
+
+    ocrAsset: async (id) => {
+      if (!platform.capabilities.ocr) {
+        set({ message: '当前环境不支持文字识别' })
+        return null
+      }
+
+      try {
+        const result = await recognizeAsset(id)
+        const asset = await getAsset(id)
+        if (asset) {
+          await putAsset({ ...asset, ocrText: result.text, updatedAt: Date.now() })
+          await refresh()
+        }
+        return result
+      } catch (error) {
+        set({ message: error instanceof Error ? error.message : '文字识别失败，请重试' })
+        return null
+      }
+    },
+
+    ocrAssets: async (ids, options) => {
+      if (!platform.capabilities.ocr) {
+        set({ message: '当前环境不支持文字识别' })
+        return
+      }
+      if (ids.length === 0 || get().ocrProgress) return
+
+      const targets = get().assets.filter((asset) => ids.includes(asset.id))
+      if (targets.length === 0) return
+
+      set({ ocrProgress: { done: 0, total: targets.length } })
+
+      let withText = 0
+      let empty = 0
+      let failed = 0
+      let tagsAdded = 0
+
+      for (let index = 0; index < targets.length; index += 1) {
+        const asset = targets[index]
+        try {
+          const result = await recognizeAsset(asset.id)
+          const fresh = await getAsset(asset.id)
+
+          if (fresh) {
+            if (result.text) withText += 1
+            else empty += 1
+
+            const tags = [...(fresh.tags ?? [])]
+            if (options?.autoTag && result.text) {
+              for (const candidate of tagCandidates(result.text)) {
+                if (tags.includes(candidate)) continue
+                tags.push(candidate)
+                tagsAdded += 1
+              }
+            }
+
+            await putAsset({
+              ...fresh,
+              ocrText: result.text,
+              tags,
+              updatedAt: Date.now()
+            })
+          }
+        } catch {
+          failed += 1
+        }
+
+        set({ ocrProgress: { done: index + 1, total: targets.length } })
+      }
+
+      await refresh()
+
+      const parts = [`已识别 ${withText} 张`]
+      if (empty > 0) parts.push(`${empty} 张没有文字`)
+      if (tagsAdded > 0) parts.push(`新增 ${tagsAdded} 个标签`)
+      if (failed > 0) parts.push(`${failed} 张失败`)
+
+      set({ ocrProgress: null, message: parts.join('，') })
     },
 
     batchRename: async (ids, prefix, suffix) => {

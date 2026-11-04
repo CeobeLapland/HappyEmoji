@@ -27,6 +27,14 @@ export type CloudManifest = {
   tombstones: LanTombstone[]
 }
 
+export type CloudConflict = {
+  hash: string
+  serverUpdatedAt: number
+  clientUpdatedAt: number
+  serverAsset: LanAssetMeta
+  clientAsset: LanAssetMeta
+}
+
 export type CloudMetadataResult = {
   updated: number
   added: number
@@ -34,6 +42,7 @@ export type CloudMetadataResult = {
   deleted: number
   collections: number
   missingHashes: string[]
+  conflicts: CloudConflict[]
   revision: number
 }
 
@@ -51,6 +60,7 @@ const SERVER_KEY = 'happyemoji:cloud-server'
 const SESSION_KEY = 'happyemoji:cloud-session'
 const DEVICE_KEY = 'happyemoji:cloud-device-id'
 const COLLECTION_DELETIONS_KEY = 'happyemoji:cloud-collection-deletions'
+const AUTO_SYNC_KEY = 'happyemoji:cloud-auto-sync'
 
 const DEFAULT_SERVER = 'http://127.0.0.1:8787'
 
@@ -101,6 +111,14 @@ export function saveCloudSession(session: CloudSession): void {
 
 export function clearCloudSession(): void {
   window.localStorage.removeItem(SESSION_KEY)
+}
+
+export function readCloudAutoSync(): boolean {
+  return window.localStorage.getItem(AUTO_SYNC_KEY) !== '0'
+}
+
+export function saveCloudAutoSync(value: boolean): void {
+  window.localStorage.setItem(AUTO_SYNC_KEY, value ? '1' : '0')
 }
 
 function lastSyncKey(session: CloudSession): string {
@@ -163,13 +181,13 @@ export function cloudDeviceId(): string {
 }
 
 type RequestOptions = {
-  method?: 'GET' | 'POST' | 'PUT'
+  method?: 'GET' | 'POST' | 'PUT' | 'DELETE'
   token?: string
   body?: BodyInit
   contentType?: string
 }
 
-async function requestJson<T>(
+export async function requestJson<T>(
   server: string,
   path: string,
   options: RequestOptions = {}
@@ -253,6 +271,33 @@ export async function loginAccount(
     }
   )
   return authSession(server, payload)
+}
+
+function tokenExpiry(token: string): number {
+  const segment = token.split('.')[1]
+  if (!segment) return 0
+  const normalized = segment.replace(/-/g, '+').replace(/_/g, '/')
+  const padded = normalized + '='.repeat((4 - (normalized.length % 4)) % 4)
+  try {
+    const payload = JSON.parse(atob(padded)) as { exp?: number }
+    return Number(payload.exp) * 1000 || 0
+  } catch {
+    return 0
+  }
+}
+
+export function cloudTokenNeedsRefresh(token: string, windowMs = 48 * 60 * 60 * 1000): boolean {
+  const expiresAt = tokenExpiry(token)
+  return expiresAt > 0 && expiresAt - Date.now() < windowMs
+}
+
+export async function refreshCloudToken(session: CloudSession): Promise<CloudSession> {
+  const payload = await requestJson<{ ok: true; token: string }>(
+    session.server,
+    '/api/auth/refresh',
+    { method: 'POST', token: session.token }
+  )
+  return { ...session, token: payload.token }
 }
 
 type ManifestPayload = {
@@ -349,6 +394,7 @@ export async function postCloudMetadata(
     deleted: Number(payload.deleted) || 0,
     collections: Number(payload.collections) || 0,
     missingHashes: Array.isArray(payload.missingHashes) ? payload.missingHashes : [],
+    conflicts: Array.isArray(payload.conflicts) ? payload.conflicts : [],
     revision: Number(payload.revision) || 0
   }
 }

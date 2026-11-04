@@ -7,6 +7,7 @@ import type {
   LanManifest,
   LanMetadataPatch,
   LanMetadataResult,
+  OcrResult,
   PickedImage
 } from '@shared/types'
 
@@ -46,6 +47,8 @@ export type PlatformCapabilities = {
   lanServer: boolean
   /** 能向电脑发送整库 */
   lanSend: boolean
+  /** 本地文字识别 */
+  ocr: boolean
 }
 
 export interface Platform {
@@ -54,6 +57,7 @@ export interface Platform {
   capabilities: PlatformCapabilities
 
   pickImages: () => Promise<PickedImage[]>
+  ocrImage: (data: Uint8Array) => Promise<OcrResult>
   saveImage: (data: Uint8Array, fileName: string, mime: string) => Promise<string | null>
   copyImage: (data: Uint8Array, mime: string) => Promise<void>
   shareFile: (data: Uint8Array, fileName: string, mime: string) => Promise<void>

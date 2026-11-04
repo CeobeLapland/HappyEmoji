@@ -191,6 +191,7 @@ export async function applyMetadataPatch(
         favorite: Boolean(meta.favorite),
         tags: Array.isArray(meta.tags) ? meta.tags : [],
         note: typeof meta.note === 'string' ? meta.note : '',
+        ocrText: typeof meta.ocrText === 'string' ? meta.ocrText : local.ocrText,
         collectionIds,
         updatedAt: remoteStamp
       }
@@ -209,6 +210,7 @@ export async function applyMetadataPatch(
       favorite: Boolean(meta.favorite),
       tags: Array.isArray(meta.tags) ? meta.tags : [],
       note: typeof meta.note === 'string' ? meta.note : '',
+      ocrText: typeof meta.ocrText === 'string' ? meta.ocrText : local.ocrText,
       collectionIds,
       updatedAt: remoteStamp
     })
@@ -359,6 +361,7 @@ export async function restoreBackup(data: Uint8Array): Promise<RestoreResult> {
         favorite: Boolean(meta.favorite),
         tags: Array.isArray(meta.tags) ? meta.tags : [],
         note: typeof meta.note === 'string' ? meta.note : '',
+        ocrText: typeof meta.ocrText === 'string' ? meta.ocrText : undefined,
         collectionIds
       }
       delete asset.deletedAt

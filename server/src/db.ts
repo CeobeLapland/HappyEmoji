@@ -23,6 +23,7 @@ export type AssetRow = {
   favorite: number
   tags: string
   note: string
+  ocr_text: string
   collection_ids: string
   created_at: number
   updated_at: number
@@ -43,6 +44,43 @@ export type TombstoneRow = {
   hash: string
   deleted_at: number
   rev: number
+}
+
+export type PostRow = {
+  id: string
+  user_id: string
+  title: string
+  description: string
+  tags: string
+  status: string
+  created_at: number
+  updated_at: number
+  like_count: number
+  favorite_count: number
+  comment_count: number
+}
+
+export type PostItemRow = {
+  id: string
+  post_id: string
+  position: number
+  name: string
+  type: string
+  format: string
+  width: number
+  height: number
+  hash: string
+  blob_path: string
+  created_at: number
+}
+
+export type CommentRow = {
+  id: string
+  post_id: string
+  user_id: string
+  content: string
+  status: string
+  created_at: number
 }
 
 export const db = new DatabaseSync(config.dbPath)
@@ -96,6 +134,7 @@ db.exec(`
     favorite INTEGER NOT NULL DEFAULT 0,
     tags TEXT NOT NULL DEFAULT '[]',
     note TEXT NOT NULL DEFAULT '',
+    ocr_text TEXT NOT NULL DEFAULT '',
     collection_ids TEXT NOT NULL DEFAULT '[]',
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
@@ -126,7 +165,70 @@ db.exec(`
   );
 
   CREATE INDEX IF NOT EXISTS tombstones_by_rev ON tombstones (user_id, rev);
+
+  CREATE TABLE IF NOT EXISTS posts (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    tags TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'published',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    like_count INTEGER NOT NULL DEFAULT 0,
+    favorite_count INTEGER NOT NULL DEFAULT 0,
+    comment_count INTEGER NOT NULL DEFAULT 0
+  );
+
+  CREATE INDEX IF NOT EXISTS posts_by_feed ON posts (status, created_at);
+  CREATE INDEX IF NOT EXISTS posts_by_user ON posts (user_id, created_at);
+
+  CREATE TABLE IF NOT EXISTS post_items (
+    id TEXT PRIMARY KEY,
+    post_id TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    type TEXT NOT NULL,
+    format TEXT NOT NULL,
+    width INTEGER NOT NULL DEFAULT 0,
+    height INTEGER NOT NULL DEFAULT 0,
+    hash TEXT NOT NULL,
+    blob_path TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS post_items_by_post ON post_items (post_id, position);
+
+  CREATE TABLE IF NOT EXISTS post_likes (
+    post_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (post_id, user_id)
+  );
+
+  CREATE TABLE IF NOT EXISTS post_favorites (
+    post_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (post_id, user_id)
+  );
+
+  CREATE TABLE IF NOT EXISTS comments (
+    id TEXT PRIMARY KEY,
+    post_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    content TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'visible',
+    created_at INTEGER NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS comments_by_post ON comments (post_id, created_at);
 `)
+
+const assetColumns = db.prepare('PRAGMA table_info(assets)').all() as { name: string }[]
+if (!assetColumns.some((column) => column.name === 'ocr_text')) {
+  db.exec("ALTER TABLE assets ADD COLUMN ocr_text TEXT NOT NULL DEFAULT ''")
+}
 
 export function getRevision(userId: string): number {
   const row = db

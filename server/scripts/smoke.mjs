@@ -65,6 +65,7 @@ async function main() {
     favorite: false,
     tags: ['smoke'],
     note: 'smoke',
+    ocrText: '图中文字',
     collectionIds: [collectionId]
   }
 
@@ -89,8 +90,31 @@ async function main() {
   assert(manifest.body.assets.length === 1, '清单资产数量不正确')
   assert(manifest.body.assets[0].hash === hash, '清单 hash 不正确')
   assert(manifest.body.assets[0].tags[0] === 'smoke', '标签丢失')
+  assert(manifest.body.assets[0].ocrText === '图中文字', '识别文字丢失')
   assert(manifest.body.tombstones.length === 0, '不应有墓碑')
   assert(manifest.body.revision > 0, '修订号未推进')
+
+  const conflict = await request(
+    '/api/sync/metadata',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        assets: [{ ...asset, name: 'stale.png', tags: ['stale'], updatedAt: createdAt - 1 }],
+        collections: [],
+        tombstones: []
+      })
+    },
+    token
+  )
+  assert(conflict.status === 200 && conflict.body?.ok, '冲突写入失败')
+  assert(conflict.body.conflicts.length === 1, '未返回冲突')
+  assert(conflict.body.conflicts[0].hash === hash, '冲突 hash 不正确')
+  assert(conflict.body.conflicts[0].serverAsset?.name === 'smoke.png', '冲突缺少云端资料')
+  assert(conflict.body.conflicts[0].clientAsset?.name === 'stale.png', '冲突缺少本地资料')
+
+  const afterConflict = await request('/api/sync/manifest?since=0', {}, token)
+  assert(afterConflict.body.assets[0].name === 'smoke.png', '冲突后不应覆盖云端版本')
+  assert(afterConflict.body.assets[0].tags[0] === 'smoke', '冲突后标签被覆盖')
 
   const downloaded = await fetch(`${base}/api/sync/blobs/${hash}`, {
     headers: { Authorization: `Bearer ${token}` }
@@ -132,6 +156,60 @@ async function main() {
   assert(afterRestore.body.assets.length === 1, '恢复后资产缺失')
   assert(afterRestore.body.tombstones.length === 0, '恢复后墓碑未清理')
 
+  const published = await request(
+    '/api/posts',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        title: '冒烟社区合集',
+        description: '社区冒烟测试',
+        tags: ['smoke', '社区'],
+        collectionId
+      })
+    },
+    token
+  )
+  assert(published.status === 200 && published.body?.ok, '社区发布失败')
+  const postId = published.body.post.id
+
+  const feed = await request('/api/feed?limit=10', {}, token)
+  assert(feed.status === 200 && feed.body?.ok, '社区 Feed 失败')
+  assert(feed.body.items.some((item) => item.id === postId), 'Feed 缺少刚发布的帖子')
+
+  const liked = await request(`/api/posts/${postId}/like`, { method: 'POST' }, token)
+  assert(liked.status === 200 && liked.body.liked === true, '社区点赞失败')
+  const favorited = await request(`/api/posts/${postId}/favorite`, { method: 'POST' }, token)
+  assert(favorited.status === 200 && favorited.body.favorited === true, '社区收藏失败')
+  const commented = await request(
+    `/api/posts/${postId}/comments`,
+    { method: 'POST', body: JSON.stringify({ content: '冒烟评论' }) },
+    token
+  )
+  assert(commented.status === 200 && commented.body?.ok, '社区评论失败')
+
+  const packageResponse = await fetch(`${base}/api/posts/${postId}/package`, {
+    headers: { Authorization: `Bearer ${token}` }
+  })
+  assert(packageResponse.status === 200, '社区导入包下载失败')
+  const packageBytes = new Uint8Array(await packageResponse.arrayBuffer())
+  assert(packageBytes.length > 0, '社区导入包为空')
+
+  const singlePost = await request(
+    '/api/posts',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        title: '冒烟单张',
+        description: '单张发布',
+        tags: ['单张'],
+        assetHashes: [hash]
+      })
+    },
+    token
+  )
+  assert(singlePost.status === 200 && singlePost.body?.ok, '单张发布失败')
+  assert(singlePost.body.post.itemCount === 1, '单张发布图片数不正确')
+
   const badToken = await request('/api/sync/manifest?since=0', {}, 'bad-token')
   assert(badToken.status === 401, '错误 token 未拒绝')
 
@@ -150,7 +228,22 @@ async function main() {
         username,
         hash,
         revision: afterRestore.body.revision,
-        checks: ['register', 'upload', 'metadata', 'manifest', 'download', 'delete', 'restore', 'auth']
+        checks: [
+          'register',
+          'upload',
+          'metadata',
+          'manifest',
+          'conflict',
+          'download',
+          'delete',
+          'restore',
+          'community-publish',
+          'community-feed',
+          'community-interactions',
+          'community-package',
+          'community-single',
+          'auth'
+        ]
       },
       null,
       2

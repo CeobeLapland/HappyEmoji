@@ -17,9 +17,13 @@ const webPlatform: Platform = {
     receiveShare: false,
     galleryScan: false,
     lanServer: false,
-    lanSend: false
+    lanSend: false,
+    ocr: false
   },
   pickImages: async () => [],
+  ocrImage: async () => {
+    throw new Error('当前环境不支持文字识别')
+  },
   saveImage: async () => null,
   copyImage: async () => {
     throw new Error('当前环境不支持系统剪贴板')

@@ -7,11 +7,12 @@ import {
   type MouseEvent,
   type PointerEvent
 } from 'react'
-import { CircleUserRound, ClipboardPaste, ChevronLeft, ChevronRight, Copy, FolderOpen, Image as ImageIcon, LayoutGrid, Layers, Pencil, RotateCcw, Save, Search, Settings, Share2, Sparkles, Star, Tag, Trash2, X } from 'lucide-react'
+import { CircleUserRound, ClipboardPaste, ChevronLeft, ChevronRight, Compass, Copy, FolderOpen, Image as ImageIcon, LayoutGrid, Layers, Pencil, RotateCcw, Save, ScanText, Search, Settings, Share2, Sparkles, Star, Tag, Trash2, X } from 'lucide-react'
 import { App as CapacitorApp } from '@capacitor/app'
 import AssetGrid from './components/AssetGrid'
 import AssetMenu from './components/AssetMenu'
 import BatchBar from './components/BatchBar'
+import CommunityPage from './components/CommunityPage'
 import Editor from './components/Editor'
 import ProfilePage from './components/ProfilePage'
 import SettingsPanel from './components/SettingsPanel'
@@ -46,6 +47,7 @@ import {
   saveShowCardName
 } from './lib/prefs'
 import { matchesSearchTokens, tokenizeQuery } from './lib/search'
+import { tagCandidates } from './lib/ocr'
 import {
   copyImageToClipboard,
   dragIconFromAsset,
@@ -143,6 +145,7 @@ function DetailPanel({
   const deleteAssets = useLibrary((state) => state.deleteAssets)
   const addTag = useLibrary((state) => state.addTag)
   const removeTag = useLibrary((state) => state.removeTag)
+  const ocrAsset = useLibrary((state) => state.ocrAsset)
   const collections = useLibrary((state) => state.collections)
   const addAssetsToCollection = useLibrary((state) => state.addAssetsToCollection)
   const removeAssetFromCollection = useLibrary((state) => state.removeAssetFromCollection)
@@ -159,8 +162,14 @@ function DetailPanel({
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [confirmPurge, setConfirmPurge] = useState(false)
   const [sendBusy, setSendBusy] = useState<'copy' | 'save' | 'share' | null>(null)
+  const [ocrBusy, setOcrBusy] = useState(false)
   const previewUrl = useOriginalUrl(asset.id)
   const tags = asset.tags ?? []
+  const ocrText = asset.ocrText
+  const candidates = useMemo(
+    () => (ocrText ? tagCandidates(ocrText).filter((tag) => !tags.includes(tag)) : []),
+    [ocrText, tags]
+  )
   const assetCollections = collections.filter((collection) =>
     (asset.collectionIds ?? []).includes(collection.id)
   )
@@ -175,6 +184,7 @@ function DetailPanel({
     setConfirmDelete(false)
     setConfirmPurge(false)
     setSendBusy(null)
+    setOcrBusy(false)
     dragPathRef.current = null
     dragPayloadRef.current = null
     dragIconRef.current = null
@@ -299,6 +309,44 @@ function DetailPanel({
     } finally {
       setSendBusy(null)
     }
+  }
+
+  async function handleOcr() {
+    if (ocrBusy) return
+    setOcrBusy(true)
+    try {
+      const result = await ocrAsset(asset.id)
+      if (!result) return
+      notify(
+        result.text
+          ? `已识别 ${result.text.length} 个字（置信度 ${result.confidence}%）`
+          : '没有识别到文字'
+      )
+    } finally {
+      setOcrBusy(false)
+    }
+  }
+
+  async function handleCopyOcrText() {
+    if (!ocrText) return
+    try {
+      await navigator.clipboard.writeText(ocrText)
+      notify('已复制识别文字')
+    } catch {
+      notify('复制失败，请手动选择文字复制')
+    }
+  }
+
+  function handleUseCandidates() {
+    if (candidates.length === 0) return
+    const next = Array.from(new Set([...tags, ...candidates]))
+    void updateAsset(asset.id, { tags: next })
+    notify(`已加入 ${next.length - tags.length} 个标签`)
+  }
+
+  function handleClearOcr() {
+    void updateAsset(asset.id, { ocrText: '' })
+    notify('已清除识别文字')
   }
 
   return (
@@ -556,6 +604,76 @@ function DetailPanel({
         />
       </section>
 
+      {platform.capabilities.ocr && !inTrash && (
+        <section className="detail-section">
+          <h5>文字识别</h5>
+          <div className="ocr-head">
+            <button
+              className="action"
+              type="button"
+              onClick={() => void handleOcr()}
+              disabled={ocrBusy}
+            >
+              <ScanText size={14} />
+              {ocrBusy ? '识别中…' : ocrText !== undefined ? '重新识别' : '识别文字'}
+            </button>
+            {ocrText !== undefined && !ocrBusy && (
+              <button className="ocr-link" type="button" onClick={handleClearOcr}>
+                清除
+              </button>
+            )}
+          </div>
+          {ocrBusy && (
+            <p className="detail-hint">首次识别要加载本地模型，可能要等几秒；图片只在本机处理。</p>
+          )}
+          {!ocrBusy && ocrText !== undefined && (
+            <>
+              {ocrText ? (
+                <>
+                  <div className="ocr-text">{ocrText}</div>
+                  <div className="ocr-actions">
+                    <button
+                      className="action"
+                      type="button"
+                      onClick={() => void handleCopyOcrText()}
+                    >
+                      <Copy size={13} />
+                      复制文字
+                    </button>
+                    {candidates.length > 0 && (
+                      <button className="action" type="button" onClick={handleUseCandidates}>
+                        <Tag size={13} />
+                        全部加入标签
+                      </button>
+                    )}
+                  </div>
+                  {candidates.length > 0 && (
+                    <>
+                      <p className="detail-hint">候选标签，点击加入</p>
+                      <div className="tag-list">
+                        {candidates.map((candidate) => (
+                          <button
+                            className="tag-chip tag-chip-add"
+                            type="button"
+                            key={candidate}
+                            onClick={() => void addTag(asset.id, candidate)}
+                          >
+                            {candidate}
+                            <span>＋</span>
+                          </button>
+                        ))}
+                      </div>
+                    </>
+                  )}
+                </>
+              ) : (
+                <p className="detail-hint">没有识别到文字。</p>
+              )}
+            </>
+          )}
+        </section>
+      )}
+
       {!inTrash && (
         <div className="detail-actions">
           <button className="action" type="button" onClick={() => onEdit(asset.id)}>
@@ -633,8 +751,9 @@ export default function App() {
   const deleteTag = useLibrary((state) => state.deleteTag)
   const notify = useLibrary((state) => state.notify)
   const clearMessage = useLibrary((state) => state.clearMessage)
+  const maybeAutoSync = useLibrary((state) => state.maybeAutoSync)
 
-  const [view, setView] = useState<'library' | 'trash' | 'profile'>('library')
+  const [view, setView] = useState<'library' | 'trash' | 'profile' | 'community'>('library')
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [query, setQuery] = useState('')
   const [favoriteOnly, setFavoriteOnly] = useState(false)
@@ -682,8 +801,8 @@ export default function App() {
   const scanGalleryRef = useRef<() => Promise<void>>(async () => {})
 
   useEffect(() => {
-    void load()
-  }, [load])
+    void load().then(() => maybeAutoSync())
+  }, [load, maybeAutoSync])
 
   useEffect(() => {
     if (isMobile) void navigator.storage?.persist?.()
@@ -704,6 +823,7 @@ export default function App() {
 
     void CapacitorApp.addListener('resume', () => {
       if (autoCollectGallery) void scanGalleryRef.current()
+      void maybeAutoSync()
     }).then((listener) => {
       if (disposed) void listener.remove()
       else handle = listener
@@ -713,7 +833,7 @@ export default function App() {
       disposed = true
       if (handle) void handle.remove()
     }
-  }, [autoCollectGallery])
+  }, [autoCollectGallery, maybeAutoSync])
 
   useEffect(() => {
     void platform.getSettings().then((settings) => {
@@ -725,6 +845,21 @@ export default function App() {
     const enabled = window.localStorage.getItem('happyemoji:clipboard-watch') === '1'
     void platform.setClipboardWatch(enabled)
   }, [])
+
+  useEffect(() => {
+    const handleFocus = () => {
+      void maybeAutoSync()
+    }
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') void maybeAutoSync()
+    }
+    window.addEventListener('focus', handleFocus)
+    document.addEventListener('visibilitychange', handleVisibility)
+    return () => {
+      window.removeEventListener('focus', handleFocus)
+      document.removeEventListener('visibilitychange', handleVisibility)
+    }
+  }, [maybeAutoSync])
 
   useEffect(() => {
     if (!isMobile) return
@@ -754,7 +889,7 @@ export default function App() {
         setSelectedIds([])
         return
       }
-      if (view === 'profile') {
+      if (view === 'profile' || view === 'community') {
         switchView('library')
         return
       }
@@ -1115,7 +1250,7 @@ export default function App() {
     setConfirmTagDelete(null)
   }
 
-  function switchView(next: 'library' | 'trash' | 'profile') {
+  function switchView(next: 'library' | 'trash' | 'profile' | 'community') {
     setView(next)
     setSelectedId(null)
     setCollectionFilter(null)
@@ -1499,7 +1634,7 @@ export default function App() {
       className="app"
       data-runtime={platform.runtime}
       data-mobile={isMobile ? 'true' : 'false'}
-      data-profile={view === 'profile' ? 'true' : 'false'}
+      data-profile={view === 'profile' || view === 'community' ? 'true' : 'false'}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
@@ -1559,6 +1694,14 @@ export default function App() {
             <span className="nav-count">{trash.length}</span>
           </button>
           <button
+            className={`nav-item ${view === 'community' ? 'active' : ''}`}
+            type="button"
+            onClick={() => switchView('community')}
+          >
+            <Compass size={16} />
+            社区
+          </button>
+          <button
             className={`nav-item ${view === 'profile' ? 'active' : ''}`}
             type="button"
             onClick={() => switchView('profile')}
@@ -1616,6 +1759,17 @@ export default function App() {
             <span>回收站</span>
           </button>
           <button
+            className={view === 'community' && !collectionsOpen ? 'active' : ''}
+            type="button"
+            onClick={() => {
+              setCollectionsOpen(false)
+              switchView('community')
+            }}
+          >
+            <Compass size={18} />
+            <span>社区</span>
+          </button>
+          <button
             className={view === 'profile' && !collectionsOpen ? 'active' : ''}
             type="button"
             onClick={() => {
@@ -1626,19 +1780,11 @@ export default function App() {
             <CircleUserRound size={18} />
             <span>我的</span>
           </button>
-          <button
-            className={settingsOpen ? 'active' : ''}
-            type="button"
-            onClick={() => setSettingsOpen(true)}
-          >
-            <Settings size={18} />
-            <span>设置</span>
-          </button>
         </nav>
       )}
 
       <main className="main">
-        <header className={`topbar ${view === 'profile' ? 'profile-topbar' : ''}`}>
+        <header className={`topbar ${view === 'profile' || view === 'community' ? 'profile-topbar' : ''}`}>
           {view === 'profile' ? (
             <>
               <div className="profile-topbar-copy">
@@ -1654,6 +1800,11 @@ export default function App() {
                 应用设置
               </button>
             </>
+          ) : view === 'community' ? (
+            <div className="profile-topbar-copy">
+              <strong>社区</strong>
+              <small>公开合集与一键导入</small>
+            </div>
           ) : (
             <>
           <div className="search-wrap">
@@ -1674,7 +1825,7 @@ export default function App() {
                     setSearchHistory(rememberSearch(query))
                   }
                 }}
-                placeholder="搜名称、标签、备注；支持空格分词与拼音"
+                placeholder="搜名称、标签、备注、图中文字；支持空格分词与拼音"
                 title="支持多个关键词（空格分隔）、拼音全拼与首字母，例如 wuyu 或 wy"
               />
             </div>
@@ -1735,9 +1886,19 @@ export default function App() {
           )}
         </header>
 
-        <section className={`content ${view === 'profile' ? 'profile-content' : ''}`}>
+        <section
+          className={`content ${
+            view === 'profile'
+              ? 'profile-content'
+              : view === 'community'
+                ? 'community-content'
+                : ''
+          }`}
+        >
           {view === 'profile' ? (
             <ProfilePage onOpenSettings={() => setSettingsOpen(true)} />
+          ) : view === 'community' ? (
+            <CommunityPage onOpenProfile={() => switchView('profile')} />
           ) : loading ? (
             <div className="hint">正在读取图库…</div>
           ) : (
@@ -2074,7 +2235,7 @@ export default function App() {
         </section>
       </main>
 
-      {view !== 'profile' && (selected ? (
+      {view !== 'profile' && view !== 'community' && (selected ? (
         <DetailPanel
           asset={selected}
           inTrash={view === 'trash'}

@@ -1,6 +1,6 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb'
 import type { EditorDraftState } from './editor'
-import type { Asset, Collection } from './types'
+import type { Asset, AssetConflict, Collection } from './types'
 
 type AssetBlobs = {
   id: string
@@ -48,13 +48,17 @@ interface HappyDB extends DBSchema {
     key: string
     value: Tombstone
   }
+  conflicts: {
+    key: string
+    value: AssetConflict
+  }
 }
 
 let dbPromise: Promise<IDBPDatabase<HappyDB>> | undefined
 
 export function getDb(): Promise<IDBPDatabase<HappyDB>> {
   if (!dbPromise) {
-    dbPromise = openDB<HappyDB>('happyemoji', 4, {
+    dbPromise = openDB<HappyDB>('happyemoji', 5, {
       upgrade(db, oldVersion) {
         if (oldVersion < 1) {
           const assets = db.createObjectStore('assets', { keyPath: 'id' })
@@ -72,6 +76,9 @@ export function getDb(): Promise<IDBPDatabase<HappyDB>> {
         }
         if (oldVersion < 4) {
           db.createObjectStore('tombstones', { keyPath: 'hash' })
+        }
+        if (oldVersion < 5) {
+          db.createObjectStore('conflicts')
         }
       }
     })
@@ -243,6 +250,36 @@ export async function recordTombstone(hash: string, deletedAt: number): Promise<
 export async function deleteTombstone(hash: string): Promise<void> {
   const db = await getDb()
   await db.delete('tombstones', hash)
+}
+
+export async function listConflicts(): Promise<AssetConflict[]> {
+  const db = await getDb()
+  const all = await db.getAll('conflicts')
+  return all.sort((a, b) => b.detectedAt - a.detectedAt)
+}
+
+export async function getConflict(hash: string): Promise<AssetConflict | undefined> {
+  const db = await getDb()
+  return db.get('conflicts', hash)
+}
+
+export async function saveConflict(conflict: AssetConflict): Promise<boolean> {
+  const db = await getDb()
+  const existing = await db.get('conflicts', conflict.hash)
+  if (
+    existing &&
+    existing.client.updatedAt === conflict.client.updatedAt &&
+    existing.server.updatedAt === conflict.server.updatedAt
+  ) {
+    return false
+  }
+  await db.put('conflicts', conflict, conflict.hash)
+  return true
+}
+
+export async function deleteConflict(hash: string): Promise<void> {
+  const db = await getDb()
+  await db.delete('conflicts', hash)
 }
 
 export async function deleteAssetsPermanently(ids: string[]): Promise<void> {

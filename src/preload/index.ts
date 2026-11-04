@@ -5,11 +5,14 @@ import type {
   LanBackup,
   LanExportRequest,
   LanInfo,
+  OcrResult,
   PickedImage
 } from '../shared/types'
 
 const api = {
   pickImages: (): Promise<PickedImage[]> => ipcRenderer.invoke('dialog:pick-images'),
+  ocrImage: (data: Uint8Array): Promise<OcrResult> =>
+    ipcRenderer.invoke('ocr:recognize', data),
   saveLibrary: (data: Uint8Array, fileName: string): Promise<boolean> =>
     ipcRenderer.invoke('dialog:save-library', data, fileName),
   openLibrary: (): Promise<Uint8Array | null> =>

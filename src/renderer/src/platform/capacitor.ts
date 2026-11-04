@@ -82,7 +82,8 @@ export const capacitorPlatform: Platform = {
     receiveShare: true,
     galleryScan: true,
     lanServer: false,
-    lanSend: true
+    lanSend: true,
+    ocr: false
   },
 
   async pickImages() {
@@ -94,6 +95,10 @@ export const capacitorPlatform: Platform = {
     } catch {
       return []
     }
+  },
+
+  async ocrImage() {
+    throw new Error('Android 端暂未接入文字识别')
   },
 
   async saveImage(data, fileName, mime) {

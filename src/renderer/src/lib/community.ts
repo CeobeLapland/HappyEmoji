@@ -1,0 +1,241 @@
+import { CloudError, requestJson, type CloudSession } from './cloud'
+
+export type CommunityAuthor = {
+  id: string
+  displayName: string
+}
+
+export type CommunityPost = {
+  id: string
+  title: string
+  description: string
+  tags: string[]
+  status?: string
+  author: CommunityAuthor
+  createdAt: number
+  updatedAt: number
+  likeCount: number
+  favoriteCount: number
+  commentCount: number
+  itemCount: number
+  coverItemId: string | null
+  liked: boolean
+  favorited: boolean
+}
+
+export type CommunityPostItem = {
+  id: string
+  name: string
+  type: 'static' | 'animated'
+  format: string
+  width: number
+  height: number
+  position: number
+}
+
+export type CommunityPostDetail = CommunityPost & {
+  items: CommunityPostItem[]
+}
+
+export type CommunityComment = {
+  id: string
+  content: string
+  createdAt: number
+  author: CommunityAuthor
+}
+
+export type CommunityFeedResult = {
+  items: CommunityPost[]
+  nextBefore: number | null
+}
+
+type FeedResponse = {
+  ok: true
+  items: CommunityPost[]
+  nextBefore: number | null
+}
+
+type PostResponse = {
+  ok: true
+  post: CommunityPostDetail
+}
+
+type CommentsResponse = {
+  ok: true
+  items: CommunityComment[]
+}
+
+export async function fetchCommunityFeed(
+  session: CloudSession,
+  params: {
+    q?: string
+    tag?: string
+    before?: number
+    limit?: number
+    sort?: 'latest' | 'popular'
+  } = {}
+): Promise<CommunityFeedResult> {
+  const search = new URLSearchParams()
+  if (params.q?.trim()) search.set('q', params.q.trim())
+  if (params.tag?.trim()) search.set('tag', params.tag.trim())
+  if (params.before && params.before > 0) search.set('before', String(params.before))
+  if (params.limit) search.set('limit', String(params.limit))
+  if (params.sort === 'popular') search.set('sort', 'popular')
+  const query = search.toString()
+  const payload = await requestJson<FeedResponse>(
+    session.server,
+    `/api/feed${query ? `?${query}` : ''}`,
+    { token: session.token }
+  )
+  return {
+    items: Array.isArray(payload.items) ? payload.items : [],
+    nextBefore: Number(payload.nextBefore) || null
+  }
+}
+
+export async function fetchCommunityPost(
+  session: CloudSession,
+  postId: string
+): Promise<CommunityPostDetail> {
+  const payload = await requestJson<PostResponse>(
+    session.server,
+    `/api/posts/${postId}`,
+    { token: session.token }
+  )
+  return payload.post
+}
+
+export async function createCommunityPost(
+  session: CloudSession,
+  input: {
+    title: string
+    description: string
+    tags: string[]
+    collectionId?: string
+    assetHashes?: string[]
+  }
+): Promise<CommunityPost> {
+  const payload = await requestJson<PostResponse>(session.server, '/api/posts', {
+    method: 'POST',
+    token: session.token,
+    contentType: 'application/json',
+    body: JSON.stringify(input)
+  })
+  return payload.post
+}
+
+export async function fetchMyCommunityPosts(
+  session: CloudSession
+): Promise<CommunityPost[]> {
+  const payload = await requestJson<{ ok: true; items: CommunityPost[] }>(
+    session.server,
+    '/api/my/posts',
+    { token: session.token }
+  )
+  return Array.isArray(payload.items) ? payload.items : []
+}
+
+export async function toggleCommunityLike(
+  session: CloudSession,
+  postId: string
+): Promise<{ liked: boolean; likeCount: number }> {
+  return requestJson(session.server, `/api/posts/${postId}/like`, {
+    method: 'POST',
+    token: session.token
+  })
+}
+
+export async function toggleCommunityFavorite(
+  session: CloudSession,
+  postId: string
+): Promise<{ favorited: boolean; favoriteCount: number }> {
+  return requestJson(session.server, `/api/posts/${postId}/favorite`, {
+    method: 'POST',
+    token: session.token
+  })
+}
+
+export async function fetchCommunityComments(
+  session: CloudSession,
+  postId: string
+): Promise<CommunityComment[]> {
+  const payload = await requestJson<CommentsResponse>(
+    session.server,
+    `/api/posts/${postId}/comments`,
+    { token: session.token }
+  )
+  return Array.isArray(payload.items) ? payload.items : []
+}
+
+export async function addCommunityComment(
+  session: CloudSession,
+  postId: string,
+  content: string
+): Promise<CommunityComment> {
+  const payload = await requestJson<{ ok: true; comment: CommunityComment }>(
+    session.server,
+    `/api/posts/${postId}/comments`,
+    {
+      method: 'POST',
+      token: session.token,
+      contentType: 'application/json',
+      body: JSON.stringify({ content })
+    }
+  )
+  return payload.comment
+}
+
+export async function deleteCommunityPost(
+  session: CloudSession,
+  postId: string
+): Promise<void> {
+  await requestJson<{ ok: true }>(session.server, `/api/posts/${postId}`, {
+    method: 'DELETE',
+    token: session.token
+  })
+}
+
+async function fetchBlob(session: CloudSession, path: string): Promise<Blob> {
+  let response: Response
+  try {
+    response = await fetch(`${session.server}${path}`, {
+      headers: { Authorization: `Bearer ${session.token}` }
+    })
+  } catch {
+    throw new CloudError('连不上服务器，请检查网络')
+  }
+  if (!response.ok) {
+    let message = `请求失败（HTTP ${response.status}）`
+    try {
+      const payload = (await response.json()) as { error?: string }
+      if (payload?.error) message = payload.error
+    } catch {
+      // 保持默认错误
+    }
+    throw new CloudError(message, response.status)
+  }
+  return response.blob()
+}
+
+export async function fetchCommunityCover(
+  session: CloudSession,
+  postId: string
+): Promise<Blob> {
+  return fetchBlob(session, `/api/posts/${postId}/cover`)
+}
+
+export async function fetchCommunityItem(
+  session: CloudSession,
+  postId: string,
+  itemId: string
+): Promise<Blob> {
+  return fetchBlob(session, `/api/posts/${postId}/items/${itemId}`)
+}
+
+export async function downloadCommunityPackage(
+  session: CloudSession,
+  postId: string
+): Promise<Uint8Array> {
+  const blob = await fetchBlob(session, `/api/posts/${postId}/package`)
+  return new Uint8Array(await blob.arrayBuffer())
+}

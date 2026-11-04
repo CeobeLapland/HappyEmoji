@@ -7,12 +7,15 @@ import type {
 import { applyMetadataPatch } from './backup'
 import {
   deleteTombstone,
+  findByHash,
   getOriginal,
   listAssets,
   listCollections,
   listDeletedAssets,
   listTombstones,
-  saveAsset
+  putAsset,
+  saveAsset,
+  saveConflict
 } from './db'
 import { makeThumbnail, sha256Hex } from './image'
 import {
@@ -20,10 +23,11 @@ import {
   fetchCloudManifest,
   postCloudMetadata,
   readCollectionDeletions,
+  readLastCloudSync,
   uploadCloudBlob,
   type CloudSession
 } from './cloud'
-import type { Asset } from './types'
+import type { Asset, ConflictAssetMeta } from './types'
 
 export type CloudSyncResult = {
   revision: number
@@ -34,6 +38,7 @@ export type CloudSyncResult = {
   restored: number
   deleted: number
   collections: number
+  conflicts: number
   failed: number
 }
 
@@ -72,6 +77,7 @@ function toLanMeta(asset: Asset): LanAssetMeta {
     favorite: asset.favorite,
     tags: asset.tags,
     note: asset.note,
+    ocrText: asset.ocrText,
     collectionIds: asset.collectionIds
   }
 }
@@ -82,6 +88,42 @@ function toLanCollection(collection: { id: string; name: string; createdAt: numb
     name: collection.name,
     createdAt: collection.createdAt
   }
+}
+
+function conflictMetaFromAsset(asset: Asset): ConflictAssetMeta {
+  return {
+    name: asset.name,
+    favorite: Boolean(asset.favorite),
+    tags: asset.tags ?? [],
+    note: asset.note ?? '',
+    ocrText: asset.ocrText,
+    collectionIds: asset.collectionIds ?? [],
+    updatedAt: assetStamp(asset)
+  }
+}
+
+function conflictMetaFromRemote(remote: LanAssetMeta): ConflictAssetMeta {
+  return {
+    name: remote.name,
+    favorite: Boolean(remote.favorite),
+    tags: remote.tags ?? [],
+    note: remote.note ?? '',
+    ocrText: remote.ocrText,
+    collectionIds: remote.collectionIds ?? [],
+    updatedAt: assetStamp(remote)
+  }
+}
+
+function metadataDiffers(local: Asset, remote: LanAssetMeta): boolean {
+  return (
+    local.name !== remote.name ||
+    Boolean(local.favorite) !== Boolean(remote.favorite) ||
+    (local.tags ?? []).join('\u0000') !== (remote.tags ?? []).join('\u0000') ||
+    (local.note ?? '') !== (remote.note ?? '') ||
+    (local.ocrText ?? '') !== (remote.ocrText ?? '') ||
+    (local.collectionIds ?? []).join('\u0000') !==
+      (remote.collectionIds ?? []).join('\u0000')
+  )
 }
 
 export async function syncCloud(
@@ -99,6 +141,32 @@ export async function syncCloud(
     const deletion = deletions.find((item) => item.name === collection.name)
     return !deletion || Number(collection.createdAt) > deletion.deletedAt
   })
+
+  const localBefore = [...(await listAssets()), ...(await listDeletedAssets())]
+  const localBeforeByHash = new Map(localBefore.map((asset) => [asset.hash, asset]))
+  const lastSyncAt = readLastCloudSync(session)
+  let pulledConflicts = 0
+
+  if (lastSyncAt > 0) {
+    for (const remote of manifest.assets) {
+      if (!remote || !remote.hash) continue
+      const local = localBeforeByHash.get(remote.hash)
+      if (!local || local.deletedAt !== undefined) continue
+
+      const localStamp = assetStamp(local)
+      const remoteStamp = assetStamp(remote)
+      if (localStamp <= lastSyncAt || remoteStamp <= localStamp) continue
+      if (!metadataDiffers(local, remote)) continue
+
+      const saved = await saveConflict({
+        hash: remote.hash,
+        client: conflictMetaFromAsset(local),
+        server: conflictMetaFromRemote(remote),
+        detectedAt: Date.now()
+      })
+      if (saved) pulledConflicts += 1
+    }
+  }
 
   const meta = await applyMetadataPatch({
     assets: manifest.assets,
@@ -170,6 +238,7 @@ export async function syncCloud(
         favorite: Boolean(remote.favorite),
         tags: Array.isArray(remote.tags) ? remote.tags : [],
         note: typeof remote.note === 'string' ? remote.note : '',
+        ocrText: typeof remote.ocrText === 'string' ? remote.ocrText : undefined,
         collectionIds
       }
 
@@ -249,6 +318,7 @@ export async function syncCloud(
     restored: 0,
     deleted: 0,
     collections: 0,
+    conflicts: 0,
     revision: manifest.revision
   }
 
@@ -265,8 +335,43 @@ export async function syncCloud(
       restored: result.restored,
       deleted: result.deleted,
       collections: result.collections,
+      conflicts: result.conflicts.length,
       revision: result.revision || manifest.revision
     }
+
+    if (result.conflicts.length > 0) {
+      const validCollectionIdsForConflicts = new Set(
+        (await listCollections()).map((item) => item.id)
+      )
+      for (const conflict of result.conflicts) {
+        await saveConflict({
+          hash: conflict.hash,
+          client: conflictMetaFromRemote(conflict.clientAsset),
+          server: conflictMetaFromRemote(conflict.serverAsset),
+          detectedAt: Date.now()
+        })
+
+        const local = await findByHash(conflict.hash)
+        if (local && local.deletedAt === undefined) {
+          await putAsset({
+            ...local,
+            name: conflict.serverAsset.name,
+            favorite: Boolean(conflict.serverAsset.favorite),
+            tags: conflict.serverAsset.tags ?? [],
+            note: conflict.serverAsset.note ?? '',
+            ocrText:
+              typeof conflict.serverAsset.ocrText === 'string'
+                ? conflict.serverAsset.ocrText
+                : local.ocrText,
+            collectionIds: (conflict.serverAsset.collectionIds ?? []).filter((id) =>
+              validCollectionIdsForConflicts.has(id)
+            ),
+            updatedAt: conflict.serverUpdatedAt
+          })
+        }
+      }
+    }
+
     failed += result.missingHashes.length
   }
 
@@ -279,6 +384,7 @@ export async function syncCloud(
     restored: meta.restored + pushed.restored,
     deleted: meta.deleted + pushed.deleted,
     collections: meta.collections + pushed.collections,
+    conflicts: pushed.conflicts + pulledConflicts,
     failed
   }
 }

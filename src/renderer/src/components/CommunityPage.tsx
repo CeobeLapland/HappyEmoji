@@ -1,0 +1,968 @@
+import { useEffect, useRef, useState } from 'react'
+import {
+  ArrowLeft,
+  Compass,
+  Download,
+  Heart,
+  MessageCircle,
+  Plus,
+  Search,
+  Star,
+  Trash2,
+  X
+} from 'lucide-react'
+import { restoreBackup } from '../lib/backup'
+import {
+  addCommunityComment,
+  createCommunityPost,
+  deleteCommunityPost,
+  downloadCommunityPackage,
+  fetchCommunityComments,
+  fetchCommunityCover,
+  fetchCommunityFeed,
+  fetchCommunityItem,
+  fetchCommunityPost,
+  fetchMyCommunityPosts,
+  toggleCommunityFavorite,
+  toggleCommunityLike,
+  type CommunityComment,
+  type CommunityPost,
+  type CommunityPostDetail
+} from '../lib/community'
+import { getThumb } from '../lib/db'
+import { useLibrary } from '../lib/library'
+
+type Props = {
+  onOpenProfile: () => void
+}
+
+function formatWhen(value: number): string {
+  return new Date(value).toLocaleString('zh-CN', {
+    month: 'numeric',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit'
+  })
+}
+
+function AssetPickThumb({ assetId }: { assetId: string }) {
+  const [url, setUrl] = useState('')
+
+  useEffect(() => {
+    let alive = true
+    let objectUrl = ''
+    void getThumb(assetId).then((blob) => {
+      if (!blob || !alive) return
+      objectUrl = URL.createObjectURL(blob)
+      setUrl(objectUrl)
+    })
+    return () => {
+      alive = false
+      if (objectUrl) URL.revokeObjectURL(objectUrl)
+    }
+  }, [assetId])
+
+  return (
+    <span className="community-asset-thumb">
+      {url ? <img src={url} alt="" /> : <Compass size={14} />}
+    </span>
+  )
+}
+
+export default function CommunityPage({ onOpenProfile }: Props) {
+  const cloudSession = useLibrary((state) => state.cloudSession)
+  const assets = useLibrary((state) => state.assets)
+  const collections = useLibrary((state) => state.collections)
+  const refreshLibrary = useLibrary((state) => state.refreshLibrary)
+  const notify = useLibrary((state) => state.notify)
+
+  const [feed, setFeed] = useState<CommunityPost[]>([])
+  const [nextBefore, setNextBefore] = useState<number | null>(null)
+  const [loadingFeed, setLoadingFeed] = useState(false)
+  const [loadingMore, setLoadingMore] = useState(false)
+  const [error, setError] = useState('')
+  const [query, setQuery] = useState('')
+  const [activeQuery, setActiveQuery] = useState('')
+  const [feedTab, setFeedTab] = useState<'latest' | 'popular' | 'mine'>('latest')
+  const [coverUrls, setCoverUrls] = useState<Record<string, string>>({})
+
+  const [selectedPostId, setSelectedPostId] = useState<string | null>(null)
+  const [post, setPost] = useState<CommunityPostDetail | null>(null)
+  const [postImageUrls, setPostImageUrls] = useState<Record<string, string>>({})
+  const [loadingPost, setLoadingPost] = useState(false)
+  const [comments, setComments] = useState<CommunityComment[]>([])
+  const [commentText, setCommentText] = useState('')
+  const [commentBusy, setCommentBusy] = useState(false)
+  const [referencing, setReferencing] = useState(false)
+  const [importing, setImporting] = useState(false)
+  const [confirmDelete, setConfirmDelete] = useState(false)
+
+  const [publishOpen, setPublishOpen] = useState(false)
+  const [publishMode, setPublishMode] = useState<'collection' | 'assets'>('collection')
+  const [publishCollectionId, setPublishCollectionId] = useState('')
+  const [publishAssetHashes, setPublishAssetHashes] = useState<string[]>([])
+  const [assetQuery, setAssetQuery] = useState('')
+  const [publishTitle, setPublishTitle] = useState('')
+  const [publishDescription, setPublishDescription] = useState('')
+  const [publishTags, setPublishTags] = useState('')
+  const [publishing, setPublishing] = useState(false)
+
+  const coverUrlsRef = useRef(new Map<string, string>())
+  const postImageUrlsRef = useRef(new Map<string, string>())
+
+  const publishableCollections = collections.filter((collection) =>
+    assets.some((asset) => asset.collectionIds.includes(collection.id))
+  )
+  const assetKeyword = assetQuery.trim().toLowerCase()
+  const filteredPublishAssets = assets
+    .filter(
+      (asset) =>
+        !assetKeyword ||
+        asset.name.toLowerCase().includes(assetKeyword) ||
+        asset.tags.some((tag) => tag.toLowerCase().includes(assetKeyword))
+    )
+    .slice(0, 40)
+  const selectedAssetCount = publishAssetHashes.length
+
+  useEffect(() => {
+    if (!cloudSession) {
+      setFeed([])
+      setNextBefore(null)
+      return
+    }
+    void loadFeed(true)
+    return () => {
+      for (const url of coverUrlsRef.current.values()) URL.revokeObjectURL(url)
+      coverUrlsRef.current.clear()
+      for (const url of postImageUrlsRef.current.values()) URL.revokeObjectURL(url)
+      postImageUrlsRef.current.clear()
+    }
+    // 只在进入社区或账号切换时加载首屏
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cloudSession?.server, cloudSession?.user.id])
+
+  async function loadFeed(
+    reset: boolean,
+    keyword = activeQuery,
+    tab = feedTab
+  ): Promise<void> {
+    const session = cloudSession
+    if (!session) return
+    if (reset) {
+      setLoadingFeed(true)
+      setError('')
+    } else {
+      setLoadingMore(true)
+    }
+
+    try {
+      let items: CommunityPost[]
+      let next: number | null
+      if (tab === 'mine') {
+        items = await fetchMyCommunityPosts(session)
+        if (keyword) {
+          const value = keyword.toLowerCase()
+          items = items.filter(
+            (item) =>
+              item.title.toLowerCase().includes(value) ||
+              item.description.toLowerCase().includes(value) ||
+              item.tags.some((tag) => tag.toLowerCase().includes(value))
+          )
+        }
+        next = null
+      } else {
+        const result = await fetchCommunityFeed(session, {
+          q: keyword,
+          before: reset ? undefined : nextBefore ?? undefined,
+          limit: 12,
+          sort: tab === 'popular' ? 'popular' : 'latest'
+        })
+        items = result.items
+        next = result.nextBefore
+      }
+
+      if (reset) {
+        setFeed(items)
+        for (const url of coverUrlsRef.current.values()) URL.revokeObjectURL(url)
+        coverUrlsRef.current.clear()
+        setCoverUrls({})
+      } else {
+        setFeed((current) => [...current, ...items])
+      }
+      setNextBefore(next)
+      void loadCovers(items)
+    } catch (loadError) {
+      const message = loadError instanceof Error ? loadError.message : '社区加载失败'
+      setError(message)
+    } finally {
+      setLoadingFeed(false)
+      setLoadingMore(false)
+    }
+  }
+
+  function chooseFeedTab(tab: 'latest' | 'popular' | 'mine'): void {
+    setFeedTab(tab)
+    void loadFeed(true, activeQuery, tab)
+  }
+
+  async function loadCovers(posts: CommunityPost[]): Promise<void> {
+    const session = cloudSession
+    if (!session) return
+    for (const item of posts) {
+      if (!item.coverItemId || coverUrlsRef.current.has(item.id)) continue
+      try {
+        const blob = await fetchCommunityCover(session, item.id)
+        const url = URL.createObjectURL(blob)
+        coverUrlsRef.current.set(item.id, url)
+        setCoverUrls((current) => ({ ...current, [item.id]: url }))
+      } catch {
+        // 封面失败不影响 Feed
+      }
+    }
+  }
+
+  function submitSearch(): void {
+    const keyword = query.trim()
+    setActiveQuery(keyword)
+    void loadFeed(true, keyword)
+  }
+
+  async function openPost(postId: string): Promise<void> {
+    const session = cloudSession
+    if (!session) return
+    setSelectedPostId(postId)
+    setPost(null)
+    setComments([])
+    setCommentText('')
+    setConfirmDelete(false)
+    setError('')
+    setLoadingPost(true)
+    clearPostImages()
+
+    try {
+      const detail = await fetchCommunityPost(session, postId)
+      setPost(detail)
+      const urls: Record<string, string> = {}
+      for (const item of detail.items) {
+        try {
+          const blob = await fetchCommunityItem(session, detail.id, item.id)
+          const url = URL.createObjectURL(blob)
+          postImageUrlsRef.current.set(item.id, url)
+          urls[item.id] = url
+        } catch {
+          // 单张图片失败不影响详情
+        }
+      }
+      setPostImageUrls(urls)
+      setComments(await fetchCommunityComments(session, postId))
+    } catch (detailError) {
+      setError(detailError instanceof Error ? detailError.message : '帖子加载失败')
+    } finally {
+      setLoadingPost(false)
+    }
+  }
+
+  function clearPostImages(): void {
+    for (const url of postImageUrlsRef.current.values()) URL.revokeObjectURL(url)
+    postImageUrlsRef.current.clear()
+    setPostImageUrls({})
+    setPost(null)
+  }
+
+  function closePost(): void {
+    setSelectedPostId(null)
+    clearPostImages()
+    setComments([])
+    setCommentText('')
+    setConfirmDelete(false)
+    setError('')
+  }
+
+  async function toggleLike(): Promise<void> {
+    const session = cloudSession
+    if (!session || !post || referencing) return
+    setReferencing(true)
+    try {
+      const result = await toggleCommunityLike(session, post.id)
+      const next = { ...post, liked: result.liked, likeCount: result.likeCount }
+      setPost(next)
+      setFeed((current) =>
+        current.map((item) =>
+          item.id === post.id
+            ? { ...item, liked: result.liked, likeCount: result.likeCount }
+            : item
+        )
+      )
+    } catch (likeError) {
+      notify(likeError instanceof Error ? likeError.message : '点赞失败')
+    } finally {
+      setReferencing(false)
+    }
+  }
+
+  async function toggleFavorite(): Promise<void> {
+    const session = cloudSession
+    if (!session || !post || referencing) return
+    setReferencing(true)
+    try {
+      const result = await toggleCommunityFavorite(session, post.id)
+      const next = {
+        ...post,
+        favorited: result.favorited,
+        favoriteCount: result.favoriteCount
+      }
+      setPost(next)
+      setFeed((current) =>
+        current.map((item) =>
+          item.id === post.id
+            ? {
+                ...item,
+                favorited: result.favorited,
+                favoriteCount: result.favoriteCount
+              }
+            : item
+        )
+      )
+    } catch (favoriteError) {
+      notify(favoriteError instanceof Error ? favoriteError.message : '收藏失败')
+    } finally {
+      setReferencing(false)
+    }
+  }
+
+  async function submitComment(): Promise<void> {
+    const session = cloudSession
+    const content = commentText.trim()
+    if (!session || !post || !content || commentBusy) return
+    setCommentBusy(true)
+    try {
+      const comment = await addCommunityComment(session, post.id, content)
+      setComments((current) => [...current, comment])
+      setCommentText('')
+      setPost((current) =>
+        current ? { ...current, commentCount: current.commentCount + 1 } : current
+      )
+      setFeed((current) =>
+        current.map((item) =>
+          item.id === post.id
+            ? { ...item, commentCount: item.commentCount + 1 }
+            : item
+        )
+      )
+    } catch (commentError) {
+      notify(commentError instanceof Error ? commentError.message : '评论失败')
+    } finally {
+      setCommentBusy(false)
+    }
+  }
+
+  async function importPost(): Promise<void> {
+    const session = cloudSession
+    if (!session || !post || importing) return
+    setImporting(true)
+    try {
+      const data = await downloadCommunityPackage(session, post.id)
+      const result = await restoreBackup(data)
+      await refreshLibrary()
+      const parts = [`新增 ${result.added} 张`]
+      if (result.restored > 0) parts.push(`恢复 ${result.restored} 张`)
+      if (result.skipped > 0) parts.push(`跳过 ${result.skipped} 张重复`)
+      if (result.failed > 0) parts.push(`失败 ${result.failed} 张`)
+      notify(`已导入社区合集：${parts.join('，')}`)
+    } catch (importError) {
+      notify(importError instanceof Error ? importError.message : '导入失败')
+    } finally {
+      setImporting(false)
+    }
+  }
+
+  async function removePost(): Promise<void> {
+    const session = cloudSession
+    if (!session || !post) return
+    if (!confirmDelete) {
+      setConfirmDelete(true)
+      return
+    }
+    try {
+      await deleteCommunityPost(session, post.id)
+      setFeed((current) => current.filter((item) => item.id !== post.id))
+      closePost()
+      notify('帖子已删除')
+    } catch (deleteError) {
+      notify(deleteError instanceof Error ? deleteError.message : '删除失败')
+      setConfirmDelete(false)
+    }
+  }
+
+  function openPublish(): void {
+    const first = publishableCollections[0]
+    setPublishMode('collection')
+    setPublishCollectionId(first?.id ?? '')
+    setPublishAssetHashes([])
+    setAssetQuery('')
+    setPublishTitle(first?.name ?? '')
+    setPublishDescription('')
+    setPublishTags('')
+    setPublishOpen(true)
+  }
+
+  function choosePublishMode(mode: 'collection' | 'assets'): void {
+    setPublishMode(mode)
+    setPublishAssetHashes([])
+    setAssetQuery('')
+    if (mode === 'collection') {
+      const first = publishableCollections[0]
+      setPublishCollectionId(first?.id ?? '')
+      setPublishTitle(first?.name ?? '')
+    } else {
+      setPublishCollectionId('')
+      setPublishTitle('')
+    }
+  }
+
+  function choosePublishCollection(id: string): void {
+    setPublishCollectionId(id)
+    const collection = publishableCollections.find((item) => item.id === id)
+    if (collection) setPublishTitle(collection.name)
+  }
+
+  function togglePublishAsset(asset: { hash: string; name: string }): void {
+    const selected = publishAssetHashes.includes(asset.hash)
+    const next = selected
+      ? publishAssetHashes.filter((hash) => hash !== asset.hash)
+      : [...publishAssetHashes, asset.hash]
+    setPublishAssetHashes(next)
+    if (!selected && publishAssetHashes.length === 0 && !publishTitle.trim()) {
+      setPublishTitle(asset.name)
+    }
+  }
+
+  async function submitPublish(): Promise<void> {
+    const session = cloudSession
+    if (!session || publishing) return
+    const title = publishTitle.trim()
+
+    if (publishMode === 'collection' && !publishCollectionId) {
+      notify('先在图库里建一个带图片的合集')
+      return
+    }
+    if (publishMode === 'assets' && selectedAssetCount === 0) {
+      notify('至少选一张图片')
+      return
+    }
+    if (!title) {
+      notify(publishMode === 'collection' ? '给合集起个标题' : '给图片起个标题')
+      return
+    }
+
+    const tags = Array.from(
+      new Set(
+        publishTags
+          .split(/[,，\s]+/)
+          .map((tag) => tag.trim())
+          .filter(Boolean)
+      )
+    ).slice(0, 10)
+    setPublishing(true)
+    try {
+      const created = await createCommunityPost(session, {
+        title: title.slice(0, 80),
+        description: publishDescription.trim().slice(0, 2000),
+        tags,
+        ...(publishMode === 'collection'
+          ? { collectionId: publishCollectionId }
+          : { assetHashes: publishAssetHashes })
+      })
+      setPublishOpen(false)
+      notify(publishMode === 'collection' ? '合集已发布到社区' : '图片已发布到社区')
+      await loadFeed(true, activeQuery, feedTab)
+      void openPost(created.id)
+    } catch (publishError) {
+      notify(publishError instanceof Error ? publishError.message : '发布失败')
+    } finally {
+      setPublishing(false)
+    }
+  }
+
+  if (!cloudSession) {
+    return (
+      <div className="community-page">
+        <div className="community-login">
+          <div className="community-login-mark">
+            <Compass size={28} />
+          </div>
+          <h2>登录后逛社区</h2>
+          <p>社区帖子属于云端账号。先在「我的」登录，再来浏览、点赞和导入别人的合集。</p>
+          <button className="profile-btn primary" type="button" onClick={onOpenProfile}>
+            去「我的」登录
+          </button>
+        </div>
+      </div>
+    )
+  }
+
+  if (selectedPostId) {
+    return (
+      <div className="community-page">
+        <div className="community-detail-head">
+          <button className="community-back" type="button" onClick={closePost}>
+            <ArrowLeft size={15} />
+            返回社区
+          </button>
+          {post && (
+            <div className="community-detail-actions">
+              <button
+                className={`community-action ${post.liked ? 'active' : ''}`}
+                type="button"
+                disabled={referencing}
+                onClick={() => void toggleLike()}
+              >
+                <Heart size={15} fill={post.liked ? 'currentColor' : 'none'} />
+                {post.likeCount}
+              </button>
+              <button
+                className={`community-action ${post.favorited ? 'active' : ''}`}
+                type="button"
+                disabled={referencing}
+                onClick={() => void toggleFavorite()}
+              >
+                <Star size={15} fill={post.favorited ? 'currentColor' : 'none'} />
+                {post.favoriteCount}
+              </button>
+              <button
+                className="community-action primary"
+                type="button"
+                disabled={importing}
+                onClick={() => void importPost()}
+              >
+                <Download size={15} />
+                {importing ? '导入中…' : '导入到我的图库'}
+              </button>
+              {post.author.id === cloudSession.user.id && (
+                <button
+                  className={`community-action danger ${confirmDelete ? 'confirm' : ''}`}
+                  type="button"
+                  onClick={() => void removePost()}
+                >
+                  <Trash2 size={15} />
+                  {confirmDelete ? '确认删除' : '删除'}
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+
+        {loadingPost ? (
+          <div className="hint">正在读取帖子…</div>
+        ) : post ? (
+          <>
+            <section className="community-detail-card">
+              <div className="community-detail-title">
+                <h1>{post.title}</h1>
+                <span>
+                  {post.author.displayName} · {formatWhen(post.createdAt)} · {post.itemCount} 张
+                </span>
+              </div>
+              {post.description && <p className="community-detail-desc">{post.description}</p>}
+              {post.tags.length > 0 && (
+                <div className="community-tags">
+                  {post.tags.map((tag) => (
+                    <span key={tag}>{tag}</span>
+                  ))}
+                </div>
+              )}
+
+              <div className="community-detail-grid">
+                {post.items.map((item) => (
+                  <div className="community-detail-image" key={item.id}>
+                    {postImageUrls[item.id] ? (
+                      <img src={postImageUrls[item.id]} alt={item.name} />
+                    ) : (
+                      <div className="community-image-placeholder">
+                        <Compass size={18} />
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </section>
+
+            <section className="community-comments">
+              <div className="community-section-head">
+                <MessageCircle size={15} />
+                <strong>评论 · {post.commentCount}</strong>
+              </div>
+              {comments.length === 0 ? (
+                <p className="community-empty-line">还没有评论，来说两句吧。</p>
+              ) : (
+                <div className="community-comment-list">
+                  {comments.map((comment) => (
+                    <div className="community-comment" key={comment.id}>
+                      <div className="community-comment-meta">
+                        <strong>{comment.author.displayName}</strong>
+                        <span>{formatWhen(comment.createdAt)}</span>
+                      </div>
+                      <p>{comment.content}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
+              <div className="community-comment-form">
+                <input
+                  value={commentText}
+                  onChange={(event) => setCommentText(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') {
+                      event.preventDefault()
+                      void submitComment()
+                    }
+                  }}
+                  maxLength={500}
+                  placeholder="写一条评论…"
+                  aria-label="社区评论"
+                />
+                <button
+                  className="profile-btn primary"
+                  type="button"
+                  disabled={commentBusy || !commentText.trim()}
+                  onClick={() => void submitComment()}
+                >
+                  {commentBusy ? '发送中…' : '发送'}
+                </button>
+              </div>
+            </section>
+          </>
+        ) : (
+          <div className="hint">帖子不存在或已删除</div>
+        )}
+
+        {error && <div className="community-error">{error}</div>}
+      </div>
+    )
+  }
+
+  return (
+    <div className="community-page">
+      <div className="community-toolbar">
+        <div className="community-search">
+          <Search size={15} />
+          <input
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') {
+                event.preventDefault()
+                submitSearch()
+              }
+            }}
+            placeholder="搜帖子标题、描述或标签"
+            aria-label="搜索社区"
+          />
+          {activeQuery && (
+            <button
+              className="community-search-clear"
+              type="button"
+              title="清除搜索"
+              onClick={() => {
+                setQuery('')
+                setActiveQuery('')
+                void loadFeed(true, '')
+              }}
+            >
+              <X size={13} />
+            </button>
+          )}
+        </div>
+        <button
+          className="profile-btn primary community-publish"
+          type="button"
+          onClick={openPublish}
+        >
+          <Plus size={15} />
+          发布内容
+        </button>
+      </div>
+
+      <div className="community-tabs">
+        <button
+          className={feedTab === 'latest' ? 'active' : ''}
+          type="button"
+          onClick={() => chooseFeedTab('latest')}
+        >
+          最新
+        </button>
+        <button
+          className={feedTab === 'popular' ? 'active' : ''}
+          type="button"
+          onClick={() => chooseFeedTab('popular')}
+        >
+          热门
+        </button>
+        <button
+          className={feedTab === 'mine' ? 'active' : ''}
+          type="button"
+          onClick={() => chooseFeedTab('mine')}
+        >
+          我的发布
+        </button>
+      </div>
+
+      {error && <div className="community-error">{error}</div>}
+
+      {loadingFeed ? (
+        <div className="hint">正在加载社区…</div>
+      ) : feed.length === 0 ? (
+        <div className="community-empty">
+          <div className="empty-mark">
+            <Compass size={24} />
+          </div>
+          <h2>
+            {activeQuery
+              ? '没有找到相关帖子'
+              : feedTab === 'mine'
+                ? '你还没有发布过帖子'
+                : feedTab === 'popular'
+                  ? '还没有热门帖子'
+                  : '社区还没有内容'}
+          </h2>
+          <p>
+            {activeQuery
+              ? '换个关键词，或者清除搜索再试。'
+              : feedTab === 'mine'
+                ? '点右上角「发布内容」，可以发布一个合集、一张或多张表情。'
+                : '在「图库」里整理一个合集或选中一张表情，然后点右上角「发布内容」分享出来。'}
+          </p>
+        </div>
+      ) : (
+        <>
+          <div className="community-feed">
+            {feed.map((item) => (
+              <button
+                className="community-card"
+                type="button"
+                key={item.id}
+                onClick={() => void openPost(item.id)}
+              >
+                <div className="community-cover">
+                  {coverUrls[item.id] ? (
+                    <img src={coverUrls[item.id]} alt="" />
+                  ) : (
+                    <div className="community-image-placeholder">
+                      <Compass size={22} />
+                    </div>
+                  )}
+                  <span className="community-count">{item.itemCount} 张</span>
+                </div>
+                <div className="community-card-body">
+                  <strong>{item.title}</strong>
+                  <span className="community-card-author">
+                    {item.author.displayName} · {formatWhen(item.createdAt)}
+                  </span>
+                  {item.tags.length > 0 && (
+                    <div className="community-tags">
+                      {item.tags.slice(0, 4).map((tag) => (
+                        <span key={tag}>{tag}</span>
+                      ))}
+                    </div>
+                  )}
+                  <div className="community-card-stats">
+                    <span>
+                      <Heart size={12} fill={item.liked ? 'currentColor' : 'none'} />
+                      {item.likeCount}
+                    </span>
+                    <span>
+                      <MessageCircle size={12} />
+                      {item.commentCount}
+                    </span>
+                    <span>
+                      <Star size={12} fill={item.favorited ? 'currentColor' : 'none'} />
+                      {item.favoriteCount}
+                    </span>
+                  </div>
+                </div>
+              </button>
+            ))}
+          </div>
+          {nextBefore && (
+            <button
+              className="community-more"
+              type="button"
+              disabled={loadingMore}
+              onClick={() => void loadFeed(false)}
+            >
+              {loadingMore ? '加载中…' : '加载更多'}
+            </button>
+          )}
+        </>
+      )}
+
+      {publishOpen && (
+        <div
+          className="community-modal-overlay"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setPublishOpen(false)
+          }}
+        >
+          <div className="community-modal">
+            <div className="community-modal-head">
+              <div>
+                <h2>发布内容到社区</h2>
+                <p>发布的是当前快照，之后的修改不会自动更新到帖子。</p>
+              </div>
+              <button
+                className="icon-button"
+                type="button"
+                title="关闭发布"
+                onClick={() => setPublishOpen(false)}
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="community-mode-tabs">
+              <button
+                className={publishMode === 'collection' ? 'active' : ''}
+                type="button"
+                onClick={() => choosePublishMode('collection')}
+              >
+                合集
+              </button>
+              <button
+                className={publishMode === 'assets' ? 'active' : ''}
+                type="button"
+                onClick={() => choosePublishMode('assets')}
+              >
+                单张或自选
+              </button>
+            </div>
+
+            {publishMode === 'collection' && publishableCollections.length === 0 && (
+              <div className="community-modal-empty">
+                还没有带图片的合集。可以切到「单张或自选」直接发布一张表情，或先去「图库」整理合集。
+              </div>
+            )}
+
+            {publishMode === 'collection' && publishableCollections.length > 0 && (
+              <label className="profile-field">
+                <span>选择合集</span>
+                <select
+                  className="community-select"
+                  value={publishCollectionId}
+                  onChange={(event) => choosePublishCollection(event.target.value)}
+                >
+                  {publishableCollections.map((collection) => {
+                    const count = assets.filter((asset) =>
+                      asset.collectionIds.includes(collection.id)
+                    ).length
+                    return (
+                      <option value={collection.id} key={collection.id}>
+                        {collection.name} · {count} 张
+                      </option>
+                    )
+                  })}
+                </select>
+              </label>
+            )}
+
+            {publishMode === 'assets' && assets.length === 0 && (
+              <div className="community-modal-empty">图库还是空的，先导入一张表情。</div>
+            )}
+
+            {publishMode === 'assets' && assets.length > 0 && (
+              <div className="community-asset-picker">
+                <div className="community-search community-asset-search">
+                  <Search size={14} />
+                  <input
+                    value={assetQuery}
+                    onChange={(event) => setAssetQuery(event.target.value)}
+                    placeholder="搜索图片名称或标签"
+                    aria-label="搜索要发布的图片"
+                  />
+                </div>
+                <div className="community-asset-list">
+                  {filteredPublishAssets.map((asset) => {
+                    const checked = publishAssetHashes.includes(asset.hash)
+                    return (
+                      <label
+                        className={`community-asset-row ${checked ? 'selected' : ''}`}
+                        key={asset.id}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => togglePublishAsset(asset)}
+                        />
+                        <AssetPickThumb assetId={asset.id} />
+                        <span className="community-asset-name">{asset.name}</span>
+                      </label>
+                    )
+                  })}
+                  {filteredPublishAssets.length === 0 && (
+                    <p className="community-asset-empty">没有匹配的图片</p>
+                  )}
+                </div>
+                <p className="community-asset-note">
+                  已选 {selectedAssetCount} 张。单张发布会导入为未分类图片；多张会按标题建成合集。
+                </p>
+              </div>
+            )}
+
+            {((publishMode === 'collection' && publishableCollections.length > 0) ||
+              (publishMode === 'assets' && assets.length > 0)) && (
+              <>
+                <label className="profile-field">
+                  <span>标题</span>
+                  <input
+                    className="profile-input"
+                    value={publishTitle}
+                    onChange={(event) => setPublishTitle(event.target.value)}
+                    maxLength={80}
+                    placeholder="例如：猫猫日常"
+                  />
+                </label>
+                <label className="profile-field">
+                  <span>描述</span>
+                  <textarea
+                    className="profile-input community-textarea"
+                    value={publishDescription}
+                    onChange={(event) => setPublishDescription(event.target.value)}
+                    maxLength={2000}
+                    rows={3}
+                    placeholder="简单介绍一下内容…"
+                  />
+                </label>
+                <label className="profile-field">
+                  <span>标签</span>
+                  <input
+                    className="profile-input"
+                    value={publishTags}
+                    onChange={(event) => setPublishTags(event.target.value)}
+                    placeholder="用逗号或空格分隔，例如 猫猫 日常"
+                  />
+                </label>
+
+                <div className="community-modal-actions">
+                  <button
+                    className="profile-btn ghost"
+                    type="button"
+                    onClick={() => setPublishOpen(false)}
+                  >
+                    取消
+                  </button>
+                  <button
+                    className="profile-btn primary"
+                    type="button"
+                    disabled={publishing}
+                    onClick={() => void submitPublish()}
+                  >
+                    {publishing ? '发布中…' : '发布'}
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
-import { ImageDown, X } from 'lucide-react'
+import { ImageDown, ScanText, X } from 'lucide-react'
 import { useLibrary } from '../lib/library'
+import { platform } from '../platform'
 import type { BatchMode } from '../lib/batch'
 
 type Props = {
@@ -13,26 +14,29 @@ export default function BatchPanel({ ids, onClose, onDone }: Props) {
   const assets = useLibrary((state) => state.assets)
   const batchConvert = useLibrary((state) => state.batchConvert)
   const batchRename = useLibrary((state) => state.batchRename)
+  const ocrAssets = useLibrary((state) => state.ocrAssets)
   const progress = useLibrary((state) => state.batchProgress)
+  const ocrProgress = useLibrary((state) => state.ocrProgress)
 
   const [mode, setMode] = useState<BatchMode>('wechat')
   const [maxSide, setMaxSide] = useState('512')
   const [trashOriginal, setTrashOriginal] = useState(false)
+  const [autoTag, setAutoTag] = useState(true)
   const [prefix, setPrefix] = useState('')
   const [suffix, setSuffix] = useState('')
 
   const selected = assets.filter((asset) => ids.includes(asset.id))
   const staticCount = selected.filter((asset) => asset.type === 'static').length
   const animatedCount = selected.length - staticCount
-  const busy = progress !== null
+  const busy = progress !== null || ocrProgress !== null
 
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === 'Escape' && !progress) onClose()
+      if (event.key === 'Escape' && !progress && !ocrProgress) onClose()
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [onClose, progress])
+  }, [onClose, progress, ocrProgress])
 
   async function runConvert() {
     if (busy || staticCount === 0) return
@@ -40,6 +44,11 @@ export default function BatchPanel({ ids, onClose, onDone }: Props) {
     setMaxSide(String(side))
     await batchConvert(ids, { mode, maxSide: side, trashOriginal })
     onDone()
+  }
+
+  async function runOcr() {
+    if (busy || selected.length === 0) return
+    await ocrAssets(ids, { autoTag })
   }
 
   async function runRename() {
@@ -63,7 +72,7 @@ export default function BatchPanel({ ids, onClose, onDone }: Props) {
             <h2>批量处理</h2>
             <p>
               已选 {ids.length} 张 · 静图 {staticCount} 张
-              {animatedCount > 0 ? ` · 动图 ${animatedCount} 张会跳过` : ''}
+              {animatedCount > 0 ? ` · 动图 ${animatedCount} 张转换时跳过` : ''}
             </p>
           </div>
           <button
@@ -140,6 +149,35 @@ export default function BatchPanel({ ids, onClose, onDone }: Props) {
             每次处理生成新表情包，原图默认保留；动图不参与转换；微信规格超 500KB 时自动转 JPEG，透明背景会丢失。
           </p>
         </section>
+
+        {platform.capabilities.ocr && (
+          <section className="settings-section">
+            <h5>识别文字</h5>
+            <label className="batch-check">
+              <input
+                type="checkbox"
+                checked={autoTag}
+                onChange={(event) => setAutoTag(event.target.checked)}
+                disabled={busy}
+              />
+              把识别到的短词自动加入标签
+            </label>
+            <button
+              className="batch-convert"
+              type="button"
+              onClick={() => void runOcr()}
+              disabled={busy || selected.length === 0}
+            >
+              <ScanText size={14} />
+              {ocrProgress
+                ? `识别中… ${ocrProgress.done}/${ocrProgress.total}`
+                : `识别选中 ${selected.length} 张`}
+            </button>
+            <p className="settings-note">
+              在电脑本地识别，不联网；动图只识别第一帧。结果写进可搜索的「识别文字」，不会改动原图。
+            </p>
+          </section>
+        )}
 
         <section className="settings-section">
           <h5>批量重命名</h5>

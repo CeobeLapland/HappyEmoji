@@ -16,7 +16,7 @@ function normalize(value: string): string {
 }
 
 function signatureOf(asset: Asset): string {
-  return `${asset.name}\u0000${(asset.tags ?? []).join('\u0000')}\u0000${asset.note ?? ''}`
+  return `${asset.name}\u0000${(asset.tags ?? []).join('\u0000')}\u0000${asset.note ?? ''}\u0000${asset.ocrText ?? ''}`
 }
 
 function remember(id: string, entry: SearchEntry): void {
@@ -39,7 +39,9 @@ function getEntry(asset: Asset): SearchEntry {
 
   const entry: SearchEntry = {
     signature,
-    text: normalize([asset.name, ...(asset.tags ?? []), asset.note ?? ''].join(' '))
+    text: normalize(
+      [asset.name, ...(asset.tags ?? []), asset.note ?? '', asset.ocrText ?? ''].join(' ')
+    )
   }
   remember(asset.id, entry)
   return entry
