@@ -97,6 +97,7 @@ tags(string[]), collectionIds(string[]), note, createdAt, favorite, deletedAt?
 
 ### 编辑器与导出
 
+- 新建空白表情：`components/NewCanvasDialog.tsx` 用 Canvas 按所选尺寸与背景画出 PNG，交给 `saveExport` 走与导入一致的 SHA-256 去重、缩略图与 IndexedDB 入库流程，然后 `setEditingId` 打开编辑器。尺寸夹在 16–2048 px；透明背景不填色，白色/自定义颜色先铺满画布。
 - 旋转与翻转先生成一张工作画布；裁剪是一个显式矩形，支持拖动四边、四角、框内移动、比例约束和像素尺寸输入。
 - 图层是一个联合类型数组：`text`、`sticker` 与 `brush`。数组顺序即绘制顺序，从下到上；图层列表反向展示，上移/下移直接交换数组位置。
 - 图层公共字段包括归一化位置、旋转、显示、锁定。文字、贴纸共用一套命中测试、拖动、选中框与导出绘制。
@@ -174,6 +175,8 @@ tags(string[]), collectionIds(string[]), note, createdAt, favorite, deletedAt?
 - 微信规格取中心正方形裁切，输出 240×240；静图 PNG 超过 500KB 时铺白底逐个质量档转 JPEG；动图 GIF 超过 500KB 时复用 `encodeGif` 的降色/隔帧采样，保留总时长。
 - 缩放模式按最长边等比缩小（32–2048），不做放大，静图输出 PNG、动图输出 GIF，名称追加实际最长边。
 - 处理结果作为新资产入库，沿用 SHA-256 内容去重；可选把成功转换的原图移入回收站。超出桌面 400 帧/1.2 亿像素或手机 80 帧/2000 万像素的动图计入「超出上限」，不生成资产。
+- 制作动图：`components/GifMakerDialog.tsx` 从选中的资产按顺序读原图，`createImageBitmap` 取每张的首帧（动图也只取第一帧），按「跟随第一张 / 240 / 512」确定统一画布，等比居中绘制，再交给 `lib/gif.ts` 的 `encodeGif` 编码，最后 `saveExport` 入库并选中。帧顺序、时长与移除都在本地列表完成；跟随第一张时长边最多 1024px，桌面最多 60 帧、手机 30 帧。
+- 制作套图：`components/EmojiSetDialog.tsx` 把每条文案构造成一个文字图层（位置、字号、颜色、描边来自内置样式或 `lib/templates.ts` 里编辑器保存的文字模板），用 `buildWorkingCanvasFromSource` + `lib/editor.ts` 的 `renderExport` 在每张底图上渲染，再 `saveExport` 入库。按「底图 × 文案」组合，最多 20 条文案、40 张结果；动图底图只取第一帧。
 - 串行处理避免同时解码多张大图；`batchProgress` 放在 Zustand，面板显示 `已完成/总数`，处理完统一刷新图库。
 - 批量重命名只追加前缀/后缀（各最多 20 字），不碰 Blob 与其他元数据。
 

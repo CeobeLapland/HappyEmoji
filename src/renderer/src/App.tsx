@@ -7,13 +7,14 @@ import {
   type MouseEvent,
   type PointerEvent
 } from 'react'
-import { CircleUserRound, ClipboardPaste, ChevronLeft, ChevronRight, Compass, Copy, FolderOpen, Grid3X3, Image as ImageIcon, LayoutGrid, Layers, Pencil, RotateCcw, Save, ScanText, Search, Settings, Share2, Sparkles, Star, Tag, Trash2, X } from 'lucide-react'
+import { CircleUserRound, ClipboardPaste, ChevronLeft, ChevronRight, Compass, Copy, FilePlus2, FolderOpen, Grid3X3, Image as ImageIcon, LayoutGrid, Layers, Pencil, RotateCcw, Save, ScanText, Search, Settings, Share2, Sparkles, Star, Tag, Trash2, X } from 'lucide-react'
 import { App as CapacitorApp } from '@capacitor/app'
 import AssetGrid from './components/AssetGrid'
 import AssetMenu from './components/AssetMenu'
 import BatchBar from './components/BatchBar'
 import CommunityPage from './components/CommunityPage'
 import Editor from './components/Editor'
+import NewCanvasDialog from './components/NewCanvasDialog'
 import PixelStudio from './components/PixelStudio'
 import ProfilePage from './components/ProfilePage'
 import SettingsPanel from './components/SettingsPanel'
@@ -820,6 +821,7 @@ export default function App() {
   const [pixelQuick, setPixelQuick] = useState(false)
   const [pixelAnimated, setPixelAnimated] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [newCanvasOpen, setNewCanvasOpen] = useState(false)
   const [collectionsOpen, setCollectionsOpen] = useState(false)
   const [autoCollectGallery, setAutoCollectGallery] = useState(readAutoCollectGallery)
   const [autoCollectScreenshots, setAutoCollectScreenshots] = useState(
@@ -953,6 +955,10 @@ export default function App() {
         setSettingsOpen(false)
         return
       }
+      if (newCanvasOpen) {
+        setNewCanvasOpen(false)
+        return
+      }
       if (collectionsOpen) {
         setCollectionsOpen(false)
         return
@@ -980,7 +986,7 @@ export default function App() {
       disposed = true
       if (handle) void handle.remove()
     }
-  }, [editingId, menu, settingsOpen, collectionsOpen, selectedId, selectMode, view])
+  }, [editingId, menu, settingsOpen, newCanvasOpen, collectionsOpen, selectedId, selectMode, view])
 
   useEffect(() => {
     const clear = () => endNativeAssetDrag()
@@ -1950,6 +1956,15 @@ export default function App() {
               </div>
             )}
           </div>
+          <button
+            className="filter-btn"
+            type="button"
+            onClick={() => setNewCanvasOpen(true)}
+            title="新建一张空白表情"
+          >
+            <FilePlus2 size={14} />
+            新建
+          </button>
           {platform.capabilities.clipboardImage && (
             <button
               className="icon-button"
@@ -2007,6 +2022,13 @@ export default function App() {
                   onDone={() => {
                     setSelectMode(false)
                     setSelectedIds([])
+                  }}
+                  onCreatedAsset={(id) => {
+                    setSelectMode(false)
+                    setSelectedIds([])
+                    setTagFilter(null)
+                    setCollectionFilter(null)
+                    handleSaved(id)
                   }}
                 />
               ) : (
@@ -2432,6 +2454,24 @@ export default function App() {
           asset={editingAsset}
           onClose={() => setEditingId(null)}
           onSaved={handleSaved}
+        />
+      )}
+
+      {newCanvasOpen && (
+        <NewCanvasDialog
+          onClose={() => setNewCanvasOpen(false)}
+          onCreated={(id) => {
+            setNewCanvasOpen(false)
+            setView('library')
+            setSelectMode(false)
+            setSelectedIds([])
+            setQuery('')
+            setFavoriteOnly(false)
+            setTagFilter(null)
+            setCollectionFilter(null)
+            setSelectedId(id)
+            setEditingId(id)
+          }}
         />
       )}
 

@@ -703,6 +703,9 @@ button {
 }
 
 .batch-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   padding: 4px 10px;
   border: 1px solid var(--line);
   border-radius: 7px;
@@ -2449,6 +2452,208 @@ button {
   margin: 4px 0 0;
   color: var(--muted);
   font-size: 11px;
+}
+
+.new-canvas-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.new-canvas-chip {
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.new-canvas-chip:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.new-canvas-chip.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.new-canvas-chip:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.new-canvas-size {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.new-canvas-size .batch-field {
+  margin-top: 0;
+}
+
+.new-canvas-size em {
+  color: var(--muted);
+  font-style: normal;
+  font-size: 11px;
+}
+
+.new-canvas-color {
+  margin-top: 10px;
+}
+
+.new-canvas-color input {
+  width: 52px;
+  height: 26px;
+  padding: 2px;
+}
+
+.new-canvas-name {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.new-canvas-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 16px;
+}
+
+.new-canvas-actions .primary {
+  height: 32px;
+  padding: 0 16px;
+}
+
+.settings-panel.gif-maker-panel {
+  width: 560px;
+}
+
+.gif-maker-list {
+  max-height: 240px;
+  overflow-y: auto;
+  margin-top: 10px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.gif-maker-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 4px;
+  border-radius: 7px;
+}
+
+.gif-maker-row:hover {
+  background: var(--paper-2);
+}
+
+.gif-maker-index {
+  flex: none;
+  width: 20px;
+  color: var(--muted);
+  font-size: 10.5px;
+  text-align: right;
+}
+
+.gif-maker-thumb {
+  display: block;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background-color: var(--checker-base);
+  background-image: repeating-conic-gradient(
+    var(--checker-a) 0% 25%,
+    var(--checker-b) 0% 50%
+  );
+  background-size: 12px 12px;
+}
+
+.gif-maker-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
+  font-size: 11.5px;
+}
+
+.gif-maker-name small {
+  display: block;
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.gif-maker-row-actions {
+  display: flex;
+  flex: none;
+}
+
+.gif-maker-inline {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.gif-maker-inline .batch-field {
+  margin-top: 0;
+}
+
+.gif-maker-background {
+  margin-top: 10px;
+}
+
+.settings-panel.set-maker-panel {
+  width: 520px;
+}
+
+.set-maker-phrases {
+  width: 100%;
+  min-height: 110px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  outline: none;
+  resize: vertical;
+  background: var(--surface);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.set-maker-phrases:focus {
+  border-color: var(--accent);
+}
+
+.set-maker-phrases:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.set-maker-style {
+  max-width: 260px;
+}
+
+.set-maker-progress {
+  margin-top: 10px;
 }
 
 .settings-section {

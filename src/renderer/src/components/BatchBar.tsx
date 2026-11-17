@@ -1,6 +1,9 @@
 import { useEffect, useState } from 'react'
+import { Film, Type } from 'lucide-react'
 import { useLibrary } from '../lib/library'
 import BatchPanel from './BatchPanel'
+import EmojiSetDialog from './EmojiSetDialog'
+import GifMakerDialog from './GifMakerDialog'
 
 type Props = {
   selectedIds: string[]
@@ -9,6 +12,7 @@ type Props = {
   inTrash?: boolean
   onSelectAll: () => void
   onDone: () => void
+  onCreatedAsset: (id: string) => void
 }
 
 export default function BatchBar({
@@ -17,7 +21,8 @@ export default function BatchBar({
   allFavorite,
   inTrash = false,
   onSelectAll,
-  onDone
+  onDone,
+  onCreatedAsset
 }: Props) {
   const collections = useLibrary((state) => state.collections)
   const batchAddTag = useLibrary((state) => state.batchAddTag)
@@ -32,6 +37,8 @@ export default function BatchBar({
   const [collectionId, setCollectionId] = useState('')
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [batchOpen, setBatchOpen] = useState(false)
+  const [gifOpen, setGifOpen] = useState(false)
+  const [setOpen, setSetOpen] = useState(false)
 
   useEffect(() => {
     if (!confirmDelete) return
@@ -109,14 +116,36 @@ export default function BatchBar({
             {allSelected ? '取消全选' : '全选当前'}
           </button>
           {!inTrash && (
-            <button
-              className="batch-btn"
-              type="button"
-              onClick={() => setBatchOpen(true)}
-              disabled={none}
-            >
-              批量处理
-            </button>
+            <>
+              <button
+                className="batch-btn"
+                type="button"
+                onClick={() => setBatchOpen(true)}
+                disabled={none}
+              >
+                批量处理
+              </button>
+              <button
+                className="batch-btn"
+                type="button"
+                onClick={() => setGifOpen(true)}
+                disabled={selectedIds.length < 2}
+                title="选择 2 张以上图片后制作 GIF"
+              >
+                <Film size={12} />
+                制作动图
+              </button>
+              <button
+                className="batch-btn"
+                type="button"
+                onClick={() => setSetOpen(true)}
+                disabled={none}
+                title="给选中的底图批量加文案，生成一组套图"
+              >
+                <Type size={12} />
+                制作套图
+              </button>
+            </>
           )}
           <button className="batch-btn ghost" type="button" onClick={onDone}>
             完成
@@ -226,6 +255,28 @@ export default function BatchBar({
           onDone={() => {
             setBatchOpen(false)
             onDone()
+          }}
+        />
+      )}
+
+      {gifOpen && !inTrash && (
+        <GifMakerDialog
+          ids={selectedIds}
+          onClose={() => setGifOpen(false)}
+          onCreated={(id) => {
+            setGifOpen(false)
+            onCreatedAsset(id)
+          }}
+        />
+      )}
+
+      {setOpen && !inTrash && (
+        <EmojiSetDialog
+          ids={selectedIds}
+          onClose={() => setSetOpen(false)}
+          onCreated={(id) => {
+            setSetOpen(false)
+            onCreatedAsset(id)
           }}
         />
       )}

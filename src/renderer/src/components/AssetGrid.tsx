@@ -36,7 +36,7 @@ function rememberThumb(id: string, url: string): void {
   }
 }
 
-function Thumb({ id }: { id: string }) {
+export function Thumb({ id }: { id: string }) {
   const [url, setUrl] = useState<string | null>(() => touchThumb(id) ?? null)
 
   useEffect(() => {
