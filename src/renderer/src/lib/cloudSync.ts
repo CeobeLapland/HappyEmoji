@@ -19,15 +19,25 @@ import {
 } from './db'
 import { makeThumbnail, sha256Hex } from './image'
 import {
+  deleteCloudTombstones,
   downloadCloudBlob,
   fetchCloudManifest,
   postCloudMetadata,
   readCollectionDeletions,
+  readLastCloudRev,
   readLastCloudSync,
   uploadCloudBlob,
   type CloudSession
 } from './cloud'
-import type { Asset, ConflictAssetMeta } from './types'
+import {
+  assetStamp,
+  computeCloudDiff,
+  conflictMetaFromAsset,
+  conflictMetaFromRemote,
+  metadataDiffers,
+  tombstoneStamp
+} from './sync'
+import type { Asset } from './types'
 
 export type CloudSyncResult = {
   revision: number
@@ -52,14 +62,6 @@ const MIME_BY_FORMAT: Record<string, string> = {
 
 function mimeFor(format: string): string {
   return MIME_BY_FORMAT[format.toLowerCase()] ?? 'application/octet-stream'
-}
-
-function assetStamp(meta: { updatedAt?: number; createdAt?: number }): number {
-  return Number(meta.updatedAt) || Number(meta.createdAt) || 0
-}
-
-function tombstoneStamp(tombstone: { deletedAt: number }): number {
-  return Number(tombstone.deletedAt) || 0
 }
 
 function toLanMeta(asset: Asset): LanAssetMeta {
@@ -90,50 +92,25 @@ function toLanCollection(collection: { id: string; name: string; createdAt: numb
   }
 }
 
-function conflictMetaFromAsset(asset: Asset): ConflictAssetMeta {
-  return {
-    name: asset.name,
-    favorite: Boolean(asset.favorite),
-    tags: asset.tags ?? [],
-    note: asset.note ?? '',
-    ocrText: asset.ocrText,
-    collectionIds: asset.collectionIds ?? [],
-    updatedAt: assetStamp(asset)
-  }
-}
-
-function conflictMetaFromRemote(remote: LanAssetMeta): ConflictAssetMeta {
-  return {
-    name: remote.name,
-    favorite: Boolean(remote.favorite),
-    tags: remote.tags ?? [],
-    note: remote.note ?? '',
-    ocrText: remote.ocrText,
-    collectionIds: remote.collectionIds ?? [],
-    updatedAt: assetStamp(remote)
-  }
-}
-
-function metadataDiffers(local: Asset, remote: LanAssetMeta): boolean {
-  return (
-    local.name !== remote.name ||
-    Boolean(local.favorite) !== Boolean(remote.favorite) ||
-    (local.tags ?? []).join('\u0000') !== (remote.tags ?? []).join('\u0000') ||
-    (local.note ?? '') !== (remote.note ?? '') ||
-    (local.ocrText ?? '') !== (remote.ocrText ?? '') ||
-    (local.collectionIds ?? []).join('\u0000') !==
-      (remote.collectionIds ?? []).join('\u0000')
-  )
-}
-
 export async function syncCloud(
   session: CloudSession,
   onProgress: (message: string) => void = () => {}
 ): Promise<CloudSyncResult> {
   const { server, token } = session
+  const activeBefore = await listAssets()
+  const deletedBefore = await listDeletedAssets()
+  const tombstonesBefore = await listTombstones()
+  const blankLocal =
+    activeBefore.length === 0 && deletedBefore.length === 0 && tombstonesBefore.length === 0
+  const previousRev = readLastCloudRev(session)
+  let since = previousRev > 0 && !blankLocal ? previousRev : 0
 
-  onProgress('正在读取云端清单…')
-  const manifest = await fetchCloudManifest(server, token)
+  onProgress(since > 0 ? '正在读取云端增量…' : '正在读取云端清单…')
+  let manifest = await fetchCloudManifest(server, token, since)
+  if (since > 0 && manifest.revision < previousRev) {
+    since = 0
+    manifest = await fetchCloudManifest(server, token, 0)
+  }
 
   const deletions = readCollectionDeletions()
   const remoteCollections = manifest.collections.filter((collection) => {
@@ -142,9 +119,10 @@ export async function syncCloud(
     return !deletion || Number(collection.createdAt) > deletion.deletedAt
   })
 
-  const localBefore = [...(await listAssets()), ...(await listDeletedAssets())]
+  const localBefore = [...activeBefore, ...deletedBefore]
   const localBeforeByHash = new Map(localBefore.map((asset) => [asset.hash, asset]))
   const lastSyncAt = readLastCloudSync(session)
+  const serverHashSet = new Set(manifest.hashes)
   let pulledConflicts = 0
 
   if (lastSyncAt > 0) {
@@ -162,7 +140,8 @@ export async function syncCloud(
         hash: remote.hash,
         client: conflictMetaFromAsset(local),
         server: conflictMetaFromRemote(remote),
-        detectedAt: Date.now()
+        detectedAt: Date.now(),
+        source: 'cloud'
       })
       if (saved) pulledConflicts += 1
     }
@@ -263,25 +242,13 @@ export async function syncCloud(
     manifest.tombstones.map((item) => [item.hash, item])
   )
 
-  const missing = localActive.filter((asset) => {
-    if (remoteByHash.has(asset.hash)) return false
-    const tombstone = remoteTombstoneByHash.get(asset.hash)
-    return !tombstone || assetStamp(asset) > tombstoneStamp(tombstone)
-  })
-
-  const metaUpdates = localActive.filter((asset) => {
-    const remote = remoteByHash.get(asset.hash)
-    return remote ? assetStamp(asset) > assetStamp(remote) : false
-  })
-
-  const tombstonesToPush = localTombstonesNow.filter((tombstone) => {
-    const remoteTombstone = remoteTombstoneByHash.get(tombstone.hash)
-    if (remoteTombstone && tombstoneStamp(remoteTombstone) >= tombstoneStamp(tombstone)) {
-      return false
-    }
-    const remoteAsset = remoteByHash.get(tombstone.hash)
-    if (remoteAsset && assetStamp(remoteAsset) > tombstoneStamp(tombstone)) return false
-    return true
+  const { missing, metaUpdates, tombstonesToPush } = computeCloudDiff({
+    localActive,
+    localTombstones: localTombstonesNow,
+    remoteByHash,
+    remoteTombstoneByHash,
+    serverHashes: serverHashSet,
+    lastSyncAt
   })
 
   let uploaded = 0
@@ -303,40 +270,48 @@ export async function syncCloud(
     }
   }
 
+  let pushedDeleted = 0
+  let pushedRevision = manifest.revision
+  if (tombstonesToPush.length > 0) {
+    onProgress('正在同步删除状态…')
+    const removed = await deleteCloudTombstones(
+      server,
+      token,
+      tombstonesToPush.map<LanTombstone>((item) => ({
+        hash: item.hash,
+        deletedAt: item.deletedAt
+      }))
+    )
+    pushedDeleted = removed.deleted
+    if (removed.revision > pushedRevision) pushedRevision = removed.revision
+  }
+
   const patch: LanMetadataPatch = {
     assets: [...missing, ...metaUpdates].map(toLanMeta),
-    collections: localCollectionsNow.map(toLanCollection),
-    tombstones: tombstonesToPush.map<LanTombstone>((item) => ({
-      hash: item.hash,
-      deletedAt: item.deletedAt
-    }))
+    collections: localCollectionsNow.map(toLanCollection)
   }
 
   let pushed = {
     updated: 0,
     added: 0,
     restored: 0,
-    deleted: 0,
+    deleted: pushedDeleted,
     collections: 0,
     conflicts: 0,
-    revision: manifest.revision
+    revision: pushedRevision
   }
 
-  if (
-    patch.assets.length > 0 ||
-    (patch.tombstones?.length ?? 0) > 0 ||
-    patch.collections.length > 0
-  ) {
+  if (patch.assets.length > 0 || patch.collections.length > 0) {
     onProgress('正在合并云端资料…')
     const result = await postCloudMetadata(server, token, patch)
     pushed = {
       updated: result.updated,
       added: result.added,
       restored: result.restored,
-      deleted: result.deleted,
+      deleted: result.deleted + pushedDeleted,
       collections: result.collections,
       conflicts: result.conflicts.length,
-      revision: result.revision || manifest.revision
+      revision: result.revision || pushedRevision
     }
 
     if (result.conflicts.length > 0) {
@@ -376,7 +351,7 @@ export async function syncCloud(
   }
 
   return {
-    revision: pushed.revision,
+    revision: failed > 0 ? previousRev : pushed.revision,
     downloaded,
     uploaded,
     added: pushed.added,

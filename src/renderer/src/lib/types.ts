@@ -40,4 +40,5 @@ export type AssetConflict = {
   client: ConflictAssetMeta
   server: ConflictAssetMeta
   detectedAt: number
+  source?: 'cloud' | 'lan'
 }

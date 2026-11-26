@@ -50,7 +50,10 @@ main（Electron）
 | `blobs` | 原图 Blob 与缩略图 Blob，按 assetId 取 |
 | `collections` | 合集：id、名称、创建时间 |
 | `drafts` | 编辑器草稿：assetId、更新时间、完整编辑快照 |
-| `settings` | 默认导出预设、识别开关、主题（尚未实现） |
+| `pixelDrafts` | 像素工坊草稿：assetId、`.pixproj` 文本 |
+| `tombstones` | 删除墓碑：hash、deletedAt |
+| `conflicts` | 资料冲突副本：hash、client/server 两版资料、source（cloud/lan）、detectedAt |
+| `settings` | 不存 IndexedDB：外观/编辑器偏好/收图开关存 localStorage，主进程设置存 `userData/settings.json` |
 
 标签直接存在 `assets.tags` 的字符串数组里，合集也直接存在 `assets.collectionIds` 里，P0 不建标签表和关联表。自动标签由类型、格式派生，不入库。删除合集时遍历资产剔除对应 id。
 
@@ -58,7 +61,8 @@ main（Electron）
 
 ```
 id, name, type(static|animated), format, width, height, bytes, hash,
-tags(string[]), collectionIds(string[]), note, createdAt, favorite, deletedAt?
+tags(string[]), collectionIds(string[]), note, ocrText?, createdAt, updatedAt?,
+favorite, deletedAt?
 ```
 
 后续会加：`durationMs`、`frames`（动图）、`ocrText`、`source`、`lastUsedAt`、`useCount`、`derivedFrom`。
@@ -260,35 +264,35 @@ P0 在内存里对元数据做包含匹配，字段为名称、标签、备注�
 - 手机端发送和接收都先 `GET /api/manifest` 取电脑清单：图片按 hash 求差，发送时只把电脑没有且本地墓碑不比它新的图片打包 `POST /api/backup`，接收时把手机没有的 hash 列表 `POST /api/library` 拿回子集 zip（60 秒超时）再 `restoreBackup`；资料与删除按 `updatedAt` / `deletedAt` 比较，手机较新的改名、标签、备注、收藏、合集加入和墓碑会 `POST /api/metadata` 推给电脑，电脑较新的则由手机在接收时 `applyMetadataPatch` 落地。`restoreBackup` 遇到回收站里的同 hash 资产时，如果远端 `updatedAt` 更新就恢复它而不是报重复。没有差异就不再传数据，直接提示已是最新。Android 为本地 HTTP 开启了 `usesCleartextTraffic` 与 WebView `allowMixedContent`，页面本身只加载本地资源。
 - USB 模式：电脑启动服务时自动查找 adb（`ADB_PATH`、`ANDROID_HOME`、`ANDROID_SDK_ROOT`、常见 SDK 路径），取第一台已授权设备执行 `adb reverse tcp:<port> tcp:<port>`；手机地址填 `127.0.0.1:<port>`。停止服务时移除映射。
 - 校园网/公司网常开客户端隔离，手机无法直连电脑的局域网 IP；USB 模式不受 AP 隔离和 Windows 防火墙影响，作为首选。普通家庭/办公 Wi-Fi 可直接用局域网地址。
-- 现在支持双向增量同步：图片按 hash 只传新增，资料按 `updatedAt` 最近修改优先双向合并；合集按名称映射，加入关系随资产走。删除与恢复按 `deletedAt` / `updatedAt` 比较，墓碑即使在清空回收站后也会保留，因此不会在另一端复活；恢复会重新上传或恢复同 hash 资产并清掉墓碑。仍未做冲突副本、断点续传与 TLS。
+- 现在支持双向增量同步：图片按 hash 只传新增，资料按 `updatedAt` 最近修改优先双向合并；合集按名称映射，加入关系随资产走。删除与恢复按 `deletedAt` / `updatedAt` 比较，墓碑即使在清空回收站后也会保留，因此不会在另一端复活；恢复会重新上传或恢复同 hash 资产并清掉墓碑。两端同时修改同一张图且内容不同时，较旧的一版写入 `conflicts`，与云端共用「我的」页冲突副本 UI；仍未做断点续传与 TLS。
 
 ### 后端（本地 SQLite 版）
 
 - `server/` 是独立 npm 包，Fastify 5 + Node 24 内置 `node:sqlite`，不依赖 Docker/Postgres；数据与 blob 落在 `server/data/`，通过 `.env` 配置端口、JWT 密钥、数据目录与上传上限。
 - 账号：用户名 + 密码；密码用 `scrypt` 加盐哈希，token 用 HMAC-SHA256 自签 JWT（7 天），`requireUser` 统一校验 `Authorization: Bearer`。
-- 同步：`GET /api/sync/manifest?since=` 拉修订号之后的资产、合集与墓碑；`PUT /api/sync/blobs/:hash` 收原始字节并重算 SHA-256 校验；`GET /api/sync/blobs/:hash` 按用户鉴权读取；`POST /api/sync/metadata` 合并资产、合集与墓碑。
+- 同步：`GET /api/sync/manifest?since=` 拉修订号之后的资产与墓碑，并始终返回完整合集小表与全量 active hash 索引；`PUT /api/sync/blobs/:hash` 收原始字节并重算 SHA-256 校验；`GET /api/sync/blobs/:hash` 按用户鉴权读取；`POST /api/sync/metadata` 合并资产、合集与墓碑；`POST /api/sync/delete` 单独提交墓碑。
 - 数据模型与客户端对齐：`assets` 带 `tags`、`collection_ids` JSON 文本、`updated_at`、`deleted_at`、`rev`；`tombstones` 记录未在资产表中的删除 hash；`user_state.revision` 是用户级单调修订号，每次写入 +1。墓碑在永久删除后仍保留，恢复时清掉。
-- `server/scripts/smoke.mjs` 做本地冒烟：注册 → 上传 blob → 提交资料 → 拉清单 → 冲突检测 → 下载 → 删除 → 恢复 → 社区合集发布/Feed/点赞收藏评论/导入包/单张发布 → 帖子编辑 → 公开分享页 → 错误 token → 跨账号隔离 → 管理员隐藏/恢复/评论删除（非管理员校验 403）；输出 PASS 与 revision。
+- `server/scripts/smoke.mjs` 做本地冒烟：注册 → 上传 blob → 提交资料 → 拉清单 → 冲突检测 → 下载 → 删除 → 恢复 → 增量清单（since + hash 索引）→ `sync/delete` → 社区合集发布/Feed/点赞收藏评论/导入包/单张发布 → 帖子编辑 → 公开分享页/分享页评论 → 浏览导入统计/热门分页 → 封面上传与缓存头 → 错误 token → 跨账号隔离 → 管理员隐藏/恢复/评论删除 → 举报处理/待审/审核通过 → 管理统计（非管理员校验 403）；`SMOKE_USERNAME` 可指定账号配合 `ADMIN_USERNAMES` 跑管理员链路。输出 PASS 与 revision。
 - 客户端已接入：`lib/cloud.ts` 负责地址、token 会话、注册/登录、manifest/blob/metadata 请求与设备登记；`lib/cloudSync.ts` 负责拉清单、下载缺失图片、上传本地新增、合并资料与墓碑。独立「我的」个人页（`components/ProfilePage.tsx`）支持注册、登录、退出与立即同步；设置面板只保留应用偏好。
 - 自动同步：`maybeAutoSync()` 在 App 启动、窗口重新获得焦点、Android `resume`/页面可见时触发静默同步，间隔至少 5 分钟；「我的」页有开关（默认开启）。静默同步没有变化时不弹提示，失败信息会留在同步卡片里。
 - token：客户端解析 JWT 的 `exp`，剩余不足 48 小时时先调 `/api/auth/refresh` 换新 token；刷新失败继续用旧 token，真正 401 时清会话并提示重新登录。
-- 冲突副本：`POST /api/sync/metadata` 在收到比服务端更旧但内容不同的资料时返回 `conflicts`，并带上双方完整资料。客户端在拉取覆盖前，如果本地资料是上次同步后的新修改且被云端更新覆盖，也会把本地版本存入 IndexedDB `conflicts`；「我的」页展示“云端版本 / 我的版本”，可以保留云端或恢复我的版本（恢复后刷新 `updatedAt` 并立即同步）。
-- 同步策略：为保证“清空本地后重新登录”也能恢复整库，每次拉 `since=0` 的完整资料清单；图片仍按 hash 只传缺失的 blob。资料按 `updatedAt` 最近修改优先，删除按 `deletedAt` 墓碑；远端新增先下载再保存缩略图，重复 hash 不会重复入库。`applyMetadataPatch` 继续复用，合集按名称映射。
+- 冲突副本：`POST /api/sync/metadata` 在收到比服务端更旧但内容不同的资料时返回 `conflicts`，并带上双方完整资料。客户端在拉取覆盖前，如果本地资料是上次同步后的新修改且被云端更新覆盖，也会把本地版本存入 IndexedDB `conflicts`；「我的」页展示“云端版本 / 我的版本”，可以保留云端或恢复我的版本（恢复后刷新 `updatedAt` 并立即同步）。`applyMetadataPatch(patch, { saveConflicts: true })` 供 LAN 使用：被跳过的较旧资料会以 `source: 'lan'` 写入同一张 `conflicts`，UI 显示“对方版本 / 我的版本”，“改用对方版本”会把对方资料写回本地并刷新 `updatedAt`。
+- 同步策略：客户端按服务器 + 账号保存 `lastSyncRev`，正常只拉 `rev > lastSyncRev` 的资产与墓碑；合集列表始终全量返回，因为合集会按名称重映射 id，增量只带变更合集会让资产的 `collectionIds` 丢失。清单额外返回全量 active hash 索引，客户端用它判断“本地有、云端没有”的资产才上传，避免把未变化资产重复上传。本地库完全为空或服务端 revision 小于本地记录时自动 `since=0` 全量；同步有下载失败时不推进 `lastSyncRev`。资料按 `updatedAt` 最近修改优先，删除按 `deletedAt` 墓碑；远端新增先下载再保存缩略图，重复 hash 不会重复入库。`applyMetadataPatch` 继续复用。
 - 已验证（桌面端 CDP 端到端）：本地写入一张图与合集 → 注册 → 自动上传 → 清空本地库 → 同步下载恢复 → 本地删除 → 云端出现墓碑 → 再清空本地 → 墓碑拉回。
-- 冲突副本已验证：云端更新覆盖本地资料时生成“云端版本 / 我的版本”副本；点“用我的版本”后推回云端，点“保留云端”后清理副本；Android 启动后 IndexedDB 从 v4 升到 v5，原有图库不受影响。
-- 仍未做：社区审核（举报/待审）、HTTPS/Docker 部署。部署到 ECS 时可直接跑同一套 SQLite，或按 `课设方案.md` 再迁 Postgres。
+- 冲突副本已验证（云端）：云端更新覆盖本地资料时生成“云端版本 / 我的版本”副本；点“用我的版本”后推回云端，点“保留云端”后清理副本；Android 启动后 IndexedDB 从 v4 升到 v5，原有图库不受影响。LAN 冲突副本已实现并通过类型检查，尚未在双真机上完整走查。
+- 仍未做：HTTPS/Docker 部署。部署到 ECS 时可直接跑同一套 SQLite，或按 `docs/COURSE_PLAN.md` 再迁 Postgres。
 
 ### 社区（本地版）
 
-- 表：`posts`、`post_items`、`post_likes`、`post_favorites`、`comments`；发布时把用户 `blobs/` 里的原图复制到 `post-blobs/<postId>/`，帖子不依赖用户后续删除。
-- API：`POST /api/posts` 支持按 `collectionId` 发布合集，或按 `assetHashes` 发布单张/多选；`GET /api/feed` 支持搜索、标签、游标分页和 `sort=popular`；另有详情、封面/图片、点赞/收藏、评论、删除自己的帖子、`GET /api/my/posts`、`GET /api/posts/:id/package`。
+- 表：`posts`、`post_items`、`post_likes`、`post_favorites`、`comments`、`post_views`、`reports`、`app_settings`；发布时把用户 `blobs/` 里的原图复制到 `post-blobs/<postId>/`，帖子不依赖用户后续删除。封面缩略图存为 `post-blobs/<postId>/cover.webp`。`posts` 带 `view_count`、`import_count`，`comments` 带 `author_name` 以支持分享页匿名评论。
+- API：`POST /api/posts` 支持按 `collectionId` 发布合集，或按 `assetHashes` 发布单张/多选；`GET /api/feed` 支持搜索、标签、`before` 游标分页和 `sort=popular`（`点赞 + 收藏×2 + 评论×3 + 导入×4`，用 `offset` 分页）；另有详情、封面/图片、点赞/收藏、评论、删除自己的帖子、`GET /api/my/posts`、`GET /api/posts/:id/package`、`PUT /api/posts/:id/cover`、帖子/评论举报。
 - 导入包：服务端用 `fflate` 生成兼容整库备份的 zip（`manifest.json` + `images/`）；客户端直接调用现有 `restoreBackup`，按 hash 去重。多图帖子按标题建成合集，单图帖子导入为未分类图片。
-- 客户端：`lib/community.ts` 封装社区 API；`components/CommunityPage.tsx` 提供 Feed、搜索、最新/热门/我的发布、发布合集或单张/多选、详情、点赞收藏评论、删除和导入。桌面侧边栏与手机底部导航都有「社区」入口。
+- 客户端：`lib/community.ts` 封装社区 API；`components/CommunityPage.tsx` 提供 Feed、搜索、最新/热门/我的发布、发布合集或单张/多选、详情、点赞收藏评论举报、删除和导入。桌面侧边栏与手机底部导航都有「社区」入口。发布成功后客户端取封面 item 对应的本地缩略图并上传为帖子封面。
 - 角色：`users.role` 为 `user/admin`。空库第一个注册用户自动成为 `admin`；`ADMIN_USERNAMES`（逗号分隔、不区分大小写）中的用户名在注册、登录与 `/api/me` 读取时自动提升。`requireAdmin()` 在服务端校验，客户端只按 `cloudSession.user.role` 显示入口，不能作为权限依据。
-- 管理 API：`PATCH /api/posts/:id`（作者或管理员改标题/描述/标签）、`GET /api/admin/posts?q=&status=&before=&limit=`（含隐藏帖）、`POST /api/admin/posts/:id/status`（`published`/`hidden`）、`DELETE /api/admin/comments/:id`（删除评论并递减 `comment_count`）；已有 `DELETE /api/posts/:id` 同时允许作者与管理员。隐藏只影响公开可见性，管理员与作者仍可读取详情与导入包。
-- 公开分享：`GET /share/:id` 生成自包含 HTML（内联样式、标题/作者/日期/标签/图片网格、OG meta），`GET /share/:id/image/:itemId` 直接输出图片流；两者只允许 `status='published'`，隐藏或删除后返回 404。所有用户文本经 `escapeHtml()` 转义，防止标题/描述/标签注入 HTML；分享页不需要 token，是社区唯一的公开读取入口。CORS 的 `methods` 必须包含 `PATCH`，否则客户端预检会拒绝编辑请求。
-- 客户端管理入口：社区页签为「最新 / 热门 / 我的发布 / 管理」，仅 `role === 'admin'` 显示「管理」；管理员列表保留隐藏帖并显示「已隐藏」徽标；详情栏按身份显示分享链接、编辑、隐藏/恢复、删除；评论的删除按钮仅管理员可见。分享链接由客户端拼接 `${session.server}/share/${post.id}` 后写入剪贴板。
-- 限制：所有 `/api/*` 社区接口要求登录；帖子是发布时的快照，编辑只改标题/描述/标签，图库后续修改不会同步；未做审核流程与分享页评论。
+- 管理 API：`PATCH /api/posts/:id`（作者或管理员改标题/描述/标签）、`GET /api/admin/posts?q=&status=&before=&limit=`（含待审与隐藏帖）、`POST /api/admin/posts/:id/status`（`published`/`pending`/`hidden`）、`GET /api/admin/stats`（用户/资产/帖子/评论/举报/存储）、`GET /api/admin/reports?status=`、`POST /api/admin/reports/:id/resolve`（忽略或隐藏）、`GET/POST /api/admin/settings`（`post_review`）、`DELETE /api/admin/comments/:id`（删除评论并递减 `comment_count`）；已有 `DELETE /api/posts/:id` 同时允许作者与管理员。隐藏只影响公开可见性，管理员与作者仍可读取详情与导入包。
+- 公开分享：`GET /share/:id` 生成自包含 HTML（内联样式、标题/作者/日期/标签/图片网格、OG meta、评论区），`GET /share/:id/image/:itemId` 直接输出图片流，`GET/POST /share/:id/comments` 提供匿名评论（10 分钟 20 条/IP）。所有这些只允许 `status='published'`，隐藏或删除后返回 404。用户文本经 `escapeHtml()` 转义；分享页不需要 token。设置 `CDN_BASE_URL` 后分享页图片与 OG 图使用该前缀；图片缓存头为公开 1 小时，登录态帖子图 1 天。
+- 客户端管理入口：社区页签为「最新 / 热门 / 我的发布 / 管理 / 举报」，仅 `role === 'admin'` 显示后两个；管理员列表可按公开/待审/已隐藏筛选，并可切换“新帖先审后发”；详情栏按身份显示分享链接、编辑、通过审核/拒绝、隐藏/恢复、删除；评论的删除按钮仅管理员可见。详情与 Feed 卡片显示浏览/导入数。
+- 限制：除公开分享页、分享页评论与分享图片外，社区接口都要求登录；帖子是发布时的快照，编辑只改标题/描述/标签，图库后续修改不会同步；不做举报申诉、通知与审核日志。
 
 ### 平台适配层
 
@@ -348,10 +352,25 @@ $env:HAPPY_DEBUG_PORT='9222'; npm run preview
 
 ## 决策记录
 
+### 2026-11-26
+
+- 社区浏览数按登录用户去重、作者本人不计；导入数按导入包下载计数、作者本人不计。两者都是帖子上的一次性计数，不做明细表（浏览去重用 `post_views`，导入只累加）。热门权重定为点赞 1、收藏 2、评论 3、导入 4，热门页改用 `offset` 分页，避免评分变化时游标错位。
+- 举报表 `reports` 用 `(target_type, target_id, reporter_id)` 唯一约束；重复举报走 `ON CONFLICT DO UPDATE` 刷新原因和时间，不堆重复记录。管理员“隐藏内容”会同时解决该目标下所有未处理举报。
+- 待审没有做成默认流程，而是 `app_settings.post_review` 开关，默认关闭；开启后新帖 `status='pending'`，作者与管理员可见，Feed/分享页只认 `published`。
+- 分享页评论允许匿名昵称，不引入账号体系；`comments` 新增 `author_name`，读评论改为 `LEFT JOIN users`，登录用户优先显示当前昵称。按 IP 做 10 分钟 20 条内存限流，单进程够用。
+- 封面缩略图由客户端生成并上传（`PUT /api/posts/:id/cover`），服务端不引入 sharp 等原生图像依赖；没有封面的旧帖子回退到第一张原图。图片缓存头按可见性区分：公开分享图 1 小时、登录态帖子图 1 天、封面 1 小时。
+- CDN 不做成内置组件，只提供 `CDN_BASE_URL` 前缀；配合公开缓存头，分享页图片可以直接指向外部 CDN。
+- LAN 冲突副本复用云端 `conflicts` 存储，新增 `source: 'cloud' | 'lan'`；`applyMetadataPatch` 增加 `saveConflicts` 选项，只有 LAN 调用会保存被跳过的较旧版本。LAN 冲突的“改用对方版本”会把 `server` 资料写回本地并刷新 `updatedAt`，云端冲突的“保留云端”仍只是删除副本。
+- 冒烟脚本新增统计、热门分页、举报/待审、分享页评论、封面上传与缓存头覆盖，并支持 `SMOKE_USERNAME` + `ADMIN_USERNAMES` 跑管理员链路。
+- 云端增量拉取：客户端按服务器 + 账号保存 `lastSyncRev`；manifest 用 `since` 只返回变更资产与墓碑，同时始终返回全量 active hash 索引与完整合集小表。hash 索引解决“增量清单里没有的本地资产到底该不该上传”，合集全量解决跨设备 id 映射。本地库完全为空或服务端 revision 变小（换库/重置）时自动 `since=0`；有下载失败时不推进 rev，下次继续补。
+- 墓碑改走独立 `POST /api/sync/delete`：服务端同样把资产标 `deleted_at` 并递增修订号，避免出现“资产仍 active、又同时有墓碑”的歧义。metadata 仍兼容 tombstones 以支持 LAN 和旧客户端。
+- 新增 `GET /api/admin/stats`，管理页展示用户/资产/帖子/评论/举报/存储；统计用简单 `COUNT/SUM`，不做缓存。
+- 新建 `lib/sync.ts`，把时间戳、资料比较、冲突元数据和云端上传差异（`computeCloudDiff`）抽成纯函数；`backup.ts`、`cloudSync.ts`、`library.ts` 共用。`computeCloudDiff` 已用 Node 类型剥离直接跑的临时用例验证增量/跳过/墓碑分支。
+
 ### 2026-10-31
 
 - 增量同步以图片 hash 为判据：两端先交换 manifest（复用备份格式里的资产元数据），只传缺失 hash 的图片，不再整库打包。
-- 资料同步用 `updatedAt`（缺省回退 `createdAt`）做最近修改优先：改名、标签、备注、收藏、合集加入都参与；合集按名称映射到本地 id。时钟依赖两端系统时间大致同步；云端已做冲突副本，LAN 仍未做。
+- 资料同步用 `updatedAt`（缺省回退 `createdAt`）做最近修改优先：改名、标签、备注、收藏、合集加入都参与；合集按名称映射到本地 id。时钟依赖两端系统时间大致同步；云端与 LAN 均已做资料冲突副本。
 - 详情页的备注草稿在外部资料更新到达时，如果输入框没有焦点就同步显示新值，避免旧草稿把刚合并的备注又写回去。
 - 反向拉取从 GET 全库改为 `POST /api/library` + hash 列表：避免 URL 过长，也避免把不需要的图片打包；主进程仍通过 IPC 让渲染层打包，手机不监听端口。
 - 互传 UI 保留「发送 / 接收」两个按钮，各自内部做清单比对；不做自动双向轮询，避免两端同时写入的复杂度。

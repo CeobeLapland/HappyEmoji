@@ -15,6 +15,7 @@ import {
   registerCloudDevice,
   rememberCollectionDeletion,
   saveCloudSession,
+  saveLastCloudRev,
   saveLastCloudSync,
   type CloudSession
 } from './cloud'
@@ -53,19 +54,12 @@ import {
 } from './image'
 import { recognizeAsset, tagCandidates } from './ocr'
 import { readTrashRetentionDays } from './prefs'
+import { assetStamp, tombstoneStamp } from './sync'
 import type { Asset, AssetConflict, Collection } from './types'
 import { decodeAnimatedWebp } from './webp'
 
 type ImportOutcome = 'added' | 'duplicate' | 'updated'
 type AssetPatch = Partial<Pick<Asset, 'name' | 'note' | 'tags' | 'ocrText'>>
-
-function assetStamp(asset: { updatedAt?: number; createdAt: number }): number {
-  return Number(asset.updatedAt) || Number(asset.createdAt) || 0
-}
-
-function tombstoneStamp(tombstone: { deletedAt: number }): number {
-  return Number(tombstone.deletedAt) || 0
-}
 
 const AUTO_SYNC_INTERVAL_MS = 5 * 60 * 1000
 let lastAutoSyncAt = 0
@@ -385,6 +379,7 @@ export const useLibrary = create<LibraryState>((set, get) => {
           silent ? () => {} : (message) => set({ message })
         )
         saveLastCloudSync(session)
+        saveLastCloudRev(session, result.revision)
         lastAutoSyncAt = Date.now()
         await refresh()
 
@@ -445,9 +440,41 @@ export const useLibrary = create<LibraryState>((set, get) => {
 
     dismissConflict: async (hash) => {
       try {
+        const conflict = await getConflict(hash)
+        if (conflict?.source === 'lan') {
+          const asset = await findByHash(hash)
+          if (!asset) {
+            await deleteConflict(hash)
+            await refresh()
+            set({ message: '对应表情已不存在，已丢弃冲突副本' })
+            return
+          }
+          const collections = await listCollections()
+          const validCollectionIds = new Set(collections.map((item) => item.id))
+          await putAsset({
+            ...asset,
+            name: conflict.server.name || asset.name,
+            favorite: Boolean(conflict.server.favorite),
+            tags: conflict.server.tags ?? [],
+            note: conflict.server.note ?? '',
+            ocrText:
+              typeof conflict.server.ocrText === 'string'
+                ? conflict.server.ocrText
+                : asset.ocrText,
+            collectionIds: (conflict.server.collectionIds ?? []).filter((id) =>
+              validCollectionIds.has(id)
+            ),
+            updatedAt: Date.now()
+          })
+        }
         await deleteConflict(hash)
         await refresh()
-        set({ message: '已保留云端版本' })
+        set({
+          message: conflict?.source === 'lan' ? '已改用对方版本' : '已保留云端版本'
+        })
+        if (conflict?.source === 'lan' && get().cloudSession) {
+          await get().cloudSyncNow()
+        }
       } catch {
         fail()
       }
@@ -487,7 +514,9 @@ export const useLibrary = create<LibraryState>((set, get) => {
         await putAsset(restored)
         await deleteConflict(hash)
         await refresh()
-        set({ message: '已恢复你的版本，正在同步…' })
+        set({
+          message: get().cloudSession ? '已恢复你的版本，正在同步…' : '已恢复你的版本'
+        })
 
         if (get().cloudSession) await get().cloudSyncNow()
       } catch {
@@ -1150,6 +1179,7 @@ export const useLibrary = create<LibraryState>((set, get) => {
         let collections = 0
         let deleted = 0
         let restored = 0
+        let conflicts = 0
         if (
           missing.length > 0 ||
           metaUpdates.length > 0 ||
@@ -1165,6 +1195,7 @@ export const useLibrary = create<LibraryState>((set, get) => {
           collections = result.collections
           deleted = result.deleted
           restored = result.restored
+          conflicts = result.conflicts
         }
 
         const parts: string[] = []
@@ -1174,6 +1205,7 @@ export const useLibrary = create<LibraryState>((set, get) => {
         if (deleted > 0) parts.push(`电脑删除 ${deleted} 张`)
         if (restored > 0) parts.push(`电脑恢复 ${restored} 张`)
         if (collections > 0) parts.push(`新建 ${collections} 个合集`)
+        if (conflicts > 0) parts.push(`电脑发现 ${conflicts} 张资料冲突并保留副本`)
         set({
           message: parts.length > 0 ? `已同步到电脑：${parts.join('，')}` : '电脑已是最新'
         })
@@ -1221,11 +1253,14 @@ export const useLibrary = create<LibraryState>((set, get) => {
         }
 
         set({ message: '正在合并电脑图片资料与删除状态…' })
-        const meta = await applyMetadataPatch({
-          assets: manifest.assets,
-          collections: manifest.collections ?? [],
-          tombstones: manifest.tombstones ?? []
-        })
+        const meta = await applyMetadataPatch(
+          {
+            assets: manifest.assets,
+            collections: manifest.collections ?? [],
+            tombstones: manifest.tombstones ?? []
+          },
+          { saveConflicts: true }
+        )
         await refresh()
 
         if (
@@ -1233,7 +1268,8 @@ export const useLibrary = create<LibraryState>((set, get) => {
           meta.updated === 0 &&
           meta.collections === 0 &&
           meta.deleted === 0 &&
-          meta.restored === 0
+          meta.restored === 0 &&
+          meta.conflicts === 0
         ) {
           set({ message: '手机已是最新，没有需要同步的内容' })
           return
@@ -1248,6 +1284,7 @@ export const useLibrary = create<LibraryState>((set, get) => {
         if (failed > 0) parts.push(`失败 ${failed} 张`)
         if (meta.updated > 0) parts.push(`更新 ${meta.updated} 张资料`)
         if (meta.collections > 0) parts.push(`新建 ${meta.collections} 个合集`)
+        if (meta.conflicts > 0) parts.push(`冲突 ${meta.conflicts} 张已保留副本`)
         set({
           message: parts.length > 0 ? `已从电脑同步：${parts.join('，')}` : '手机已是最新'
         })

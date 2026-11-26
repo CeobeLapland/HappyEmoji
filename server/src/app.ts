@@ -28,6 +28,7 @@ import {
   type CommentRow,
   type PostItemRow,
   type PostRow,
+  type ReportRow,
   type TombstoneRow,
   type UserRow
 } from './db.js'
@@ -117,6 +118,10 @@ const patchSchema = z.object({
   tombstones: z.array(tombstoneSchema).max(20000).default([])
 })
 
+const syncDeleteSchema = z.object({
+  tombstones: z.array(tombstoneSchema).min(1).max(20000)
+})
+
 const postUpdateSchema = z.object({
   title: z.string().trim().min(1).max(80),
   description: z.string().max(2000).default(''),
@@ -124,7 +129,20 @@ const postUpdateSchema = z.object({
 })
 
 const postStatusSchema = z.object({
-  status: z.enum(['published', 'hidden'])
+  status: z.enum(['published', 'pending', 'hidden'])
+})
+
+const reportCreateSchema = z.object({
+  reason: z.enum(['illegal', 'adult', 'ads', 'copyright', 'other']),
+  detail: z.string().trim().max(500).default('')
+})
+
+const reportResolveSchema = z.object({
+  action: z.enum(['dismiss', 'hide'])
+})
+
+const adminSettingsSchema = z.object({
+  postReview: z.boolean()
 })
 
 const registerSchema = z.object({
@@ -166,6 +184,11 @@ const postCreateSchema = z.object({
 
 const commentCreateSchema = z.object({
   content: z.string().trim().min(1).max(500)
+})
+
+const guestCommentSchema = z.object({
+  name: z.string().trim().min(1, '昵称不能为空').max(20, '昵称最多 20 个字'),
+  content: z.string().trim().min(1, '评论不能为空').max(500, '评论最多 500 个字')
 })
 
 function stamp(meta: { updatedAt?: number; createdAt?: number }): number {
@@ -256,6 +279,68 @@ function isConfiguredAdmin(username: string): boolean {
   return config.adminUsernames.includes(username.toLowerCase())
 }
 
+function getSetting(key: string): string | undefined {
+  const row = db.prepare('SELECT value FROM app_settings WHERE key = ?').get(key) as
+    | { value: string }
+    | undefined
+  return row?.value
+}
+
+function setSetting(key: string, value: string): void {
+  db.prepare(
+    `INSERT INTO app_settings (key, value) VALUES (?, ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+  ).run(key, value)
+}
+
+function isPostReviewEnabled(): boolean {
+  return getSetting('post_review') === '1'
+}
+
+const guestCommentLog = new Map<string, number[]>()
+
+function allowGuestComment(ip: string): boolean {
+  const now = Date.now()
+  const windowMs = 10 * 60 * 1000
+  const recent = (guestCommentLog.get(ip) ?? []).filter((time) => now - time < windowMs)
+  if (recent.length >= 20) {
+    guestCommentLog.set(ip, recent)
+    return false
+  }
+  recent.push(now)
+  guestCommentLog.set(ip, recent)
+  if (guestCommentLog.size > 2000) {
+    for (const [key, value] of guestCommentLog) {
+      if (value.every((time) => now - time >= windowMs)) guestCommentLog.delete(key)
+    }
+  }
+  return true
+}
+
+function publicComments(postId: string): {
+  id: string
+  content: string
+  createdAt: number
+  authorName: string
+}[] {
+  const rows = db
+    .prepare(
+      `SELECT c.*, u.display_name
+       FROM comments c
+       LEFT JOIN users u ON u.id = c.user_id
+       WHERE c.post_id = ? AND c.status = 'visible'
+       ORDER BY c.created_at ASC`
+    )
+    .all(postId) as (CommentRow & { display_name: string | null })[]
+
+  return rows.map((row) => ({
+    id: row.id,
+    content: row.content,
+    createdAt: Number(row.created_at),
+    authorName: row.display_name || row.author_name || '匿名用户'
+  }))
+}
+
 function requireAdmin(request: FastifyRequest, reply: FastifyReply): UserRow | null {
   const payload = requireUser(request, reply)
   if (!payload) return null
@@ -292,6 +377,42 @@ function escapeHtml(value: string): string {
   })
 }
 
+type ReportTargetInfo = {
+  postId: string | null
+  postTitle: string
+  postStatus: string | null
+  commentContent: string | null
+  authorName: string
+}
+
+function reportTargetInfo(report: ReportRow): ReportTargetInfo | null {
+  if (report.target_type === 'post') {
+    const post = getPost(report.target_id)
+    if (!post) return null
+    return {
+      postId: post.id,
+      postTitle: post.title,
+      postStatus: post.status,
+      commentContent: null,
+      authorName: postAuthor(post).displayName
+    }
+  }
+
+  const comment = db
+    .prepare('SELECT * FROM comments WHERE id = ?')
+    .get(report.target_id) as CommentRow | undefined
+  if (!comment) return null
+  const post = getPost(comment.post_id)
+  const author = getUser(comment.user_id)
+  return {
+    postId: post?.id ?? null,
+    postTitle: post?.title ?? '',
+    postStatus: post?.status ?? null,
+    commentContent: comment.content,
+    authorName: author?.display_name || comment.author_name || '匿名用户'
+  }
+}
+
 function postSummary(post: PostRow, viewerId: string): Record<string, unknown> {
   const items = getPostItems(post.id)
   const liked = Boolean(
@@ -315,6 +436,8 @@ function postSummary(post: PostRow, viewerId: string): Record<string, unknown> {
     likeCount: Number(post.like_count),
     favoriteCount: Number(post.favorite_count),
     commentCount: Number(post.comment_count),
+    viewCount: Number(post.view_count ?? 0),
+    importCount: Number(post.import_count ?? 0),
     itemCount: items.length,
     coverItemId: items[0]?.id ?? null,
     liked,
@@ -337,6 +460,31 @@ function upsertTombstone(userId: string, hash: string, deletedAt: number): boole
        rev = excluded.rev`
   ).run(userId, hash, deletedAt, rev)
   return true
+}
+
+function applyTombstone(userId: string, tombstone: TombstoneMeta): boolean {
+  const asset = getAssetByHash(userId, tombstone.hash)
+  if (!asset) {
+    return upsertTombstone(userId, tombstone.hash, tombstone.deletedAt)
+  }
+
+  if (asset.deleted_at !== null) {
+    if (Number(asset.deleted_at) < tombstone.deletedAt) {
+      db.prepare(
+        'UPDATE assets SET deleted_at = ?, rev = ? WHERE user_id = ? AND hash = ?'
+      ).run(tombstone.deletedAt, bumpRevision(userId), userId, tombstone.hash)
+      return true
+    }
+    return false
+  }
+
+  if (tombstone.deletedAt > Number(asset.updated_at)) {
+    db.prepare(
+      'UPDATE assets SET deleted_at = ?, rev = ? WHERE user_id = ? AND hash = ?'
+    ).run(tombstone.deletedAt, bumpRevision(userId), userId, tombstone.hash)
+    return true
+  }
+  return false
 }
 
 function parseZod<T>(schema: z.ZodType<T>, value: unknown, reply: FastifyReply): T | null {
@@ -446,11 +594,14 @@ function registerSyncRoutes(app: FastifyInstance): void {
       .prepare('SELECT * FROM assets WHERE user_id = ? AND rev > ? ORDER BY rev ASC')
       .all(userId, since) as AssetRow[]
     const collectionRows = db
-      .prepare('SELECT * FROM collections WHERE user_id = ? AND rev > ? ORDER BY rev ASC')
-      .all(userId, since) as CollectionRow[]
+      .prepare('SELECT * FROM collections WHERE user_id = ? ORDER BY created_at ASC')
+      .all(userId) as CollectionRow[]
     const tombstoneRows = db
       .prepare('SELECT * FROM tombstones WHERE user_id = ? AND rev > ? ORDER BY rev ASC')
       .all(userId, since) as TombstoneRow[]
+    const hashRows = db
+      .prepare('SELECT hash FROM assets WHERE user_id = ? AND deleted_at IS NULL')
+      .all(userId) as { hash: string }[]
 
     const tombstones = new Map<string, TombstoneMeta>()
     for (const row of assetRows) {
@@ -472,7 +623,8 @@ function registerSyncRoutes(app: FastifyInstance): void {
       revision: getRevision(userId),
       assets: assetRows.filter((row) => row.deleted_at === null).map(rowToAsset),
       collections: collectionRows.map(rowToCollection),
-      tombstones: Array.from(tombstones.values())
+      tombstones: Array.from(tombstones.values()),
+      hashes: hashRows.map((row) => row.hash)
     }
   })
 
@@ -545,33 +697,7 @@ function registerSyncRoutes(app: FastifyInstance): void {
     const conflicts: ConflictMeta[] = []
 
     for (const tombstone of patch.tombstones) {
-      const asset = getAssetByHash(userId, tombstone.hash)
-      if (!asset) {
-        if (upsertTombstone(userId, tombstone.hash, tombstone.deletedAt)) deleted += 1
-        continue
-      }
-
-      if (asset.deleted_at !== null) {
-        if (Number(asset.deleted_at) < tombstone.deletedAt) {
-          db.prepare('UPDATE assets SET deleted_at = ?, rev = ? WHERE user_id = ? AND hash = ?').run(
-            tombstone.deletedAt,
-            bumpRevision(userId),
-            userId,
-            tombstone.hash
-          )
-        }
-        continue
-      }
-
-      if (tombstone.deletedAt > Number(asset.updated_at)) {
-        db.prepare('UPDATE assets SET deleted_at = ?, rev = ? WHERE user_id = ? AND hash = ?').run(
-          tombstone.deletedAt,
-          bumpRevision(userId),
-          userId,
-          tombstone.hash
-        )
-        deleted += 1
-      }
+      if (applyTombstone(userId, tombstone)) deleted += 1
     }
 
     for (const meta of patch.assets) {
@@ -695,6 +821,19 @@ function registerSyncRoutes(app: FastifyInstance): void {
     }
   })
 
+  app.post('/api/sync/delete', async (request, reply) => {
+    const payload = requireUser(request, reply)
+    if (!payload) return
+    const body = parseZod(syncDeleteSchema, request.body, reply)
+    if (!body) return
+
+    let deleted = 0
+    for (const tombstone of body.tombstones) {
+      if (applyTombstone(payload.uid, tombstone)) deleted += 1
+    }
+    return { ok: true, deleted, revision: getRevision(payload.uid) }
+  })
+
   app.post('/api/devices', async (request, reply) => {
     const payload = requireUser(request, reply)
     if (!payload) return
@@ -783,12 +922,13 @@ function registerCommunityRoutes(app: FastifyInstance): void {
       return reply.code(400).send({ ok: false, error: '没有可用的图片文件' })
     }
 
+    const status = isPostReviewEnabled() ? 'pending' : 'published'
     db.prepare(
       `INSERT INTO posts (
         id, user_id, title, description, tags, status, created_at, updated_at,
         like_count, favorite_count, comment_count
-      ) VALUES (?, ?, ?, ?, ?, 'published', ?, ?, 0, 0, 0)`
-    ).run(postId, user.id, body.title, body.description, JSON.stringify(body.tags), now, now)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0)`
+    ).run(postId, user.id, body.title, body.description, JSON.stringify(body.tags), status, now, now)
 
     const insertItem = db.prepare(
       `INSERT INTO post_items (
@@ -823,6 +963,7 @@ function registerCommunityRoutes(app: FastifyInstance): void {
       q?: string
       tag?: string
       before?: string
+      offset?: string
       limit?: string
       sort?: string
     }
@@ -830,6 +971,7 @@ function registerCommunityRoutes(app: FastifyInstance): void {
     const q = String(query.q ?? '').trim().slice(0, 80)
     const tag = String(query.tag ?? '').trim().slice(0, 24)
     const before = Number(query.before) || 0
+    const offset = Math.min(Math.max(Number(query.offset) || 0, 0), 1000)
     const limit = Math.min(Math.max(Number(query.limit) || 12, 1), 30)
     const sort = String(query.sort ?? '').toLowerCase()
 
@@ -849,11 +991,12 @@ function registerCommunityRoutes(app: FastifyInstance): void {
     }
     if (sort === 'popular') {
       sql +=
-        ' ORDER BY (like_count + favorite_count * 2 + comment_count * 3) DESC, created_at DESC LIMIT ?'
+        ' ORDER BY (like_count + favorite_count * 2 + comment_count * 3 + import_count * 4) DESC, created_at DESC LIMIT ? OFFSET ?'
+      params.push(limit, offset)
     } else {
       sql += ' ORDER BY created_at DESC LIMIT ?'
+      params.push(limit)
     }
-    params.push(limit)
 
     const rows = db.prepare(sql).all(...params) as PostRow[]
     const items = rows.map((row) => postSummary(row, viewerId))
@@ -861,7 +1004,8 @@ function registerCommunityRoutes(app: FastifyInstance): void {
       sort !== 'popular' && rows.length === limit
         ? Number(rows[rows.length - 1].created_at)
         : null
-    return { ok: true, items, nextBefore }
+    const nextOffset = sort === 'popular' && rows.length === limit ? offset + rows.length : null
+    return { ok: true, items, nextBefore, nextOffset }
   })
 
   app.get('/api/posts/:id', async (request, reply) => {
@@ -874,8 +1018,20 @@ function registerCommunityRoutes(app: FastifyInstance): void {
       return reply.code(404).send({ ok: false, error: '帖子不存在' })
     }
 
+    // 浏览量按用户去重：作者本人打开不计，同一用户重复打开只算一次
+    if (post.user_id !== user.id) {
+      const inserted = db
+        .prepare('INSERT OR IGNORE INTO post_views (post_id, user_id, created_at) VALUES (?, ?, ?)')
+        .run(post.id, user.id, Date.now())
+      if (Number(inserted.changes) > 0) {
+        db.prepare('UPDATE posts SET view_count = view_count + 1 WHERE id = ?').run(post.id)
+        post.view_count = Number(post.view_count) + 1
+      }
+    }
+
     const items = getPostItems(post.id).map((item) => ({
       id: item.id,
+      hash: item.hash,
       name: item.name,
       type: item.type,
       format: item.format,
@@ -901,13 +1057,46 @@ function registerCommunityRoutes(app: FastifyInstance): void {
     if (!post || !postCanView(post, user)) {
       return reply.code(404).send({ ok: false, error: '帖子不存在' })
     }
+    const cachedCover = path.join(config.postBlobDir, post.id, 'cover.webp')
+    if (existsSync(cachedCover)) {
+      reply.header('Content-Type', 'image/webp')
+      reply.header('Cache-Control', 'private, max-age=3600')
+      return reply.send(createReadStream(cachedCover))
+    }
     const item = getPostItems(post.id)[0]
     if (!item || !existsSync(item.blob_path)) {
       return reply.code(404).send({ ok: false, error: '封面不存在' })
     }
     reply.header('Content-Type', mimeForFormat(item.format))
-    reply.header('Cache-Control', 'private, max-age=300')
+    reply.header('Cache-Control', 'private, max-age=3600')
     return reply.send(createReadStream(item.blob_path))
+  })
+
+  app.put('/api/posts/:id/cover', async (request, reply) => {
+    const payload = requireUser(request, reply)
+    if (!payload) return
+    const user = getUser(payload.uid)
+    if (!user) return reply.code(401).send({ ok: false, error: '账号不存在' })
+    const post = getPost(String((request.params as { id?: string }).id ?? ''))
+    if (!post) return reply.code(404).send({ ok: false, error: '帖子不存在' })
+    if (post.user_id !== user.id && user.role !== 'admin') {
+      return reply.code(403).send({ ok: false, error: '只能修改自己的帖子封面' })
+    }
+    const body = request.body
+    if (!Buffer.isBuffer(body) || body.length < 12 || body.length > 2 * 1024 * 1024) {
+      return reply.code(400).send({ ok: false, error: '封面必须是 2MB 以内的 WebP' })
+    }
+    const isWebp =
+      body.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      body.subarray(8, 12).toString('ascii') === 'WEBP'
+    if (!isWebp) {
+      return reply.code(400).send({ ok: false, error: '封面必须是 WebP' })
+    }
+
+    const dir = path.join(config.postBlobDir, post.id)
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(path.join(dir, 'cover.webp'), body)
+    return { ok: true }
   })
 
   app.get('/api/posts/:id/items/:itemId', async (request, reply) => {
@@ -928,7 +1117,7 @@ function registerCommunityRoutes(app: FastifyInstance): void {
       return reply.code(404).send({ ok: false, error: '图片不存在' })
     }
     reply.header('Content-Type', mimeForFormat(item.format))
-    reply.header('Cache-Control', 'private, max-age=300')
+    reply.header('Cache-Control', 'private, max-age=86400, immutable')
     return reply.send(createReadStream(item.blob_path))
   })
 
@@ -1020,11 +1209,11 @@ function registerCommunityRoutes(app: FastifyInstance): void {
       .prepare(
         `SELECT c.*, u.display_name
          FROM comments c
-         JOIN users u ON u.id = c.user_id
+         LEFT JOIN users u ON u.id = c.user_id
          WHERE c.post_id = ? AND c.status = 'visible'
          ORDER BY c.created_at ASC`
       )
-      .all(post.id) as (CommentRow & { display_name: string })[]
+      .all(post.id) as (CommentRow & { display_name: string | null })[]
 
     return {
       ok: true,
@@ -1032,7 +1221,10 @@ function registerCommunityRoutes(app: FastifyInstance): void {
         id: row.id,
         content: row.content,
         createdAt: Number(row.created_at),
-        author: { id: row.user_id, displayName: row.display_name }
+        author: {
+          id: row.user_id,
+          displayName: row.display_name || row.author_name || '匿名用户'
+        }
       }))
     }
   })
@@ -1052,9 +1244,9 @@ function registerCommunityRoutes(app: FastifyInstance): void {
     const id = randomUUID()
     const now = Date.now()
     db.prepare(
-      `INSERT INTO comments (id, post_id, user_id, content, status, created_at)
-       VALUES (?, ?, ?, ?, 'visible', ?)`
-    ).run(id, post.id, user.id, body.content, now)
+      `INSERT INTO comments (id, post_id, user_id, author_name, content, status, created_at)
+       VALUES (?, ?, ?, ?, ?, 'visible', ?)`
+    ).run(id, post.id, user.id, user.display_name, body.content, now)
     db.prepare('UPDATE posts SET comment_count = comment_count + 1 WHERE id = ?').run(post.id)
 
     return {
@@ -1066,6 +1258,74 @@ function registerCommunityRoutes(app: FastifyInstance): void {
         author: { id: user.id, displayName: user.display_name }
       }
     }
+  })
+
+  app.post('/api/posts/:id/report', async (request, reply) => {
+    const payload = requireUser(request, reply)
+    if (!payload) return
+    const user = getUser(payload.uid)
+    if (!user) return reply.code(401).send({ ok: false, error: '账号不存在' })
+    const post = getPost(String((request.params as { id?: string }).id ?? ''))
+    if (!post || !postCanView(post, user)) {
+      return reply.code(404).send({ ok: false, error: '帖子不存在' })
+    }
+    if (post.user_id === user.id) {
+      return reply.code(400).send({ ok: false, error: '不能举报自己的帖子' })
+    }
+    const body = parseZod(reportCreateSchema, request.body, reply)
+    if (!body) return
+
+    db.prepare(
+      `INSERT INTO reports (
+        id, target_type, target_id, reporter_id, reason, detail, status, created_at,
+        resolved_at, resolved_by
+      ) VALUES (?, 'post', ?, ?, ?, ?, 'open', ?, NULL, NULL)
+      ON CONFLICT(target_type, target_id, reporter_id) DO UPDATE SET
+        reason = excluded.reason,
+        detail = excluded.detail,
+        status = 'open',
+        created_at = excluded.created_at,
+        resolved_at = NULL,
+        resolved_by = NULL`
+    ).run(randomUUID(), post.id, user.id, body.reason, body.detail, Date.now())
+    return { ok: true }
+  })
+
+  app.post('/api/comments/:id/report', async (request, reply) => {
+    const payload = requireUser(request, reply)
+    if (!payload) return
+    const user = getUser(payload.uid)
+    if (!user) return reply.code(401).send({ ok: false, error: '账号不存在' })
+    const comment = db
+      .prepare('SELECT * FROM comments WHERE id = ?')
+      .get(String((request.params as { id?: string }).id ?? '')) as CommentRow | undefined
+    if (!comment || comment.status !== 'visible') {
+      return reply.code(404).send({ ok: false, error: '评论不存在' })
+    }
+    const post = getPost(comment.post_id)
+    if (!post || !postCanView(post, user)) {
+      return reply.code(404).send({ ok: false, error: '帖子不存在' })
+    }
+    if (comment.user_id === user.id) {
+      return reply.code(400).send({ ok: false, error: '不能举报自己的评论' })
+    }
+    const body = parseZod(reportCreateSchema, request.body, reply)
+    if (!body) return
+
+    db.prepare(
+      `INSERT INTO reports (
+        id, target_type, target_id, reporter_id, reason, detail, status, created_at,
+        resolved_at, resolved_by
+      ) VALUES (?, 'comment', ?, ?, ?, ?, 'open', ?, NULL, NULL)
+      ON CONFLICT(target_type, target_id, reporter_id) DO UPDATE SET
+        reason = excluded.reason,
+        detail = excluded.detail,
+        status = 'open',
+        created_at = excluded.created_at,
+        resolved_at = NULL,
+        resolved_by = NULL`
+    ).run(randomUUID(), comment.id, user.id, body.reason, body.detail, Date.now())
+    return { ok: true }
   })
 
   app.get('/api/my/posts', async (request, reply) => {
@@ -1105,6 +1365,10 @@ function registerCommunityRoutes(app: FastifyInstance): void {
     const post = getPost(String((request.params as { id?: string }).id ?? ''))
     if (!post || !postCanView(post, user)) {
       return reply.code(404).send({ ok: false, error: '帖子不存在' })
+    }
+
+    if (post.user_id !== user.id) {
+      db.prepare('UPDATE posts SET import_count = import_count + 1 WHERE id = ?').run(post.id)
     }
 
     const items = getPostItems(post.id)
@@ -1201,7 +1465,7 @@ function registerCommunityRoutes(app: FastifyInstance): void {
 
     let sql = 'SELECT * FROM posts WHERE 1 = 1'
     const params: (string | number)[] = []
-    if (status === 'published' || status === 'hidden') {
+    if (status === 'published' || status === 'pending' || status === 'hidden') {
       sql += ' AND status = ?'
       params.push(status)
     }
@@ -1261,6 +1525,165 @@ function registerCommunityRoutes(app: FastifyInstance): void {
     return { ok: true, commentCount: Number(row?.comment_count ?? 0) }
   })
 
+  app.get('/api/admin/settings', async (request, reply) => {
+    const admin = requireAdmin(request, reply)
+    if (!admin) return
+    return { ok: true, postReview: isPostReviewEnabled() }
+  })
+
+  app.post('/api/admin/settings', async (request, reply) => {
+    const admin = requireAdmin(request, reply)
+    if (!admin) return
+    const body = parseZod(adminSettingsSchema, request.body, reply)
+    if (!body) return
+    setSetting('post_review', body.postReview ? '1' : '0')
+    return { ok: true, postReview: body.postReview }
+  })
+
+  app.get('/api/admin/stats', async (request, reply) => {
+    const admin = requireAdmin(request, reply)
+    if (!admin) return
+    const count = (sql: string): number =>
+      Number((db.prepare(sql).get() as { count: number }).count)
+    const blobRow = db
+      .prepare('SELECT COUNT(*) AS count, COALESCE(SUM(size), 0) AS bytes FROM blobs')
+      .get() as { count: number; bytes: number }
+
+    return {
+      ok: true,
+      users: count('SELECT COUNT(*) AS count FROM users'),
+      assets: count('SELECT COUNT(*) AS count FROM assets WHERE deleted_at IS NULL'),
+      posts: count('SELECT COUNT(*) AS count FROM posts'),
+      pendingPosts: count("SELECT COUNT(*) AS count FROM posts WHERE status = 'pending'"),
+      hiddenPosts: count("SELECT COUNT(*) AS count FROM posts WHERE status = 'hidden'"),
+      comments: count("SELECT COUNT(*) AS count FROM comments WHERE status = 'visible'"),
+      reports: count("SELECT COUNT(*) AS count FROM reports WHERE status = 'open'"),
+      postItems: count('SELECT COUNT(*) AS count FROM post_items'),
+      blobCount: Number(blobRow.count),
+      blobBytes: Number(blobRow.bytes)
+    }
+  })
+
+  app.get('/api/admin/reports', async (request, reply) => {
+    const admin = requireAdmin(request, reply)
+    if (!admin) return
+    const query = request.query as { status?: string; limit?: string; offset?: string }
+    const status = ['open', 'resolved', 'all'].includes(String(query.status ?? ''))
+      ? String(query.status)
+      : 'open'
+    const limit = Math.min(Math.max(Number(query.limit) || 20, 1), 50)
+    const offset = Math.min(Math.max(Number(query.offset) || 0, 0), 1000)
+
+    let sql = 'SELECT * FROM reports'
+    const params: (string | number)[] = []
+    if (status !== 'all') {
+      sql += ' WHERE status = ?'
+      params.push(status)
+    }
+    sql += ' ORDER BY created_at ASC LIMIT ? OFFSET ?'
+    params.push(limit, offset)
+
+    const rows = db.prepare(sql).all(...params) as ReportRow[]
+    const items = rows.map((row) => {
+      const reporter = getUser(row.reporter_id)
+      return {
+        id: row.id,
+        targetType: row.target_type,
+        targetId: row.target_id,
+        reason: row.reason,
+        detail: row.detail,
+        status: row.status,
+        createdAt: Number(row.created_at),
+        resolvedAt: row.resolved_at ? Number(row.resolved_at) : null,
+        reporter: {
+          id: row.reporter_id,
+          displayName: reporter?.display_name ?? '匿名用户'
+        },
+        target: reportTargetInfo(row)
+      }
+    })
+    const nextOffset = rows.length === limit ? offset + rows.length : null
+    return { ok: true, items, nextOffset }
+  })
+
+  app.post('/api/admin/reports/:id/resolve', async (request, reply) => {
+    const admin = requireAdmin(request, reply)
+    if (!admin) return
+    const body = parseZod(reportResolveSchema, request.body, reply)
+    if (!body) return
+    const report = db
+      .prepare('SELECT * FROM reports WHERE id = ?')
+      .get(String((request.params as { id?: string }).id ?? '')) as ReportRow | undefined
+    if (!report) return reply.code(404).send({ ok: false, error: '举报不存在' })
+    if (report.status !== 'open') return { ok: true }
+
+    const now = Date.now()
+    if (body.action === 'hide') {
+      if (report.target_type === 'post') {
+        db.prepare('UPDATE posts SET status = ?, updated_at = ? WHERE id = ?').run(
+          'hidden',
+          now,
+          report.target_id
+        )
+      } else {
+        const comment = db
+          .prepare('SELECT * FROM comments WHERE id = ?')
+          .get(report.target_id) as CommentRow | undefined
+        if (comment && comment.status === 'visible') {
+          db.prepare("UPDATE comments SET status = 'hidden' WHERE id = ?").run(comment.id)
+          db.prepare(
+            'UPDATE posts SET comment_count = MAX(comment_count - 1, 0) WHERE id = ?'
+          ).run(comment.post_id)
+        }
+      }
+      db.prepare(
+        `UPDATE reports SET status = 'resolved', resolved_at = ?, resolved_by = ?
+         WHERE target_type = ? AND target_id = ? AND status = 'open'`
+      ).run(now, admin.id, report.target_type, report.target_id)
+    } else {
+      db.prepare(
+        `UPDATE reports SET status = 'resolved', resolved_at = ?, resolved_by = ?
+         WHERE id = ? AND status = 'open'`
+      ).run(now, admin.id, report.id)
+    }
+
+    return { ok: true }
+  })
+
+  app.get('/share/:id/comments', async (request, reply) => {
+    const post = getPost(String((request.params as { id?: string }).id ?? ''))
+    if (!post || post.status !== 'published') {
+      return reply.code(404).send({ ok: false, error: '分享不存在或已隐藏' })
+    }
+    reply.header('Cache-Control', 'no-store')
+    return { ok: true, items: publicComments(post.id) }
+  })
+
+  app.post('/share/:id/comments', async (request, reply) => {
+    const post = getPost(String((request.params as { id?: string }).id ?? ''))
+    if (!post || post.status !== 'published') {
+      return reply.code(404).send({ ok: false, error: '分享不存在或已隐藏' })
+    }
+    const body = parseZod(guestCommentSchema, request.body, reply)
+    if (!body) return
+    if (!allowGuestComment(request.ip)) {
+      return reply.code(429).send({ ok: false, error: '评论太频繁，请稍后再试' })
+    }
+
+    const id = randomUUID()
+    const now = Date.now()
+    db.prepare(
+      `INSERT INTO comments (id, post_id, user_id, author_name, content, status, created_at)
+       VALUES (?, ?, '', ?, ?, 'visible', ?)`
+    ).run(id, post.id, body.name, body.content, now)
+    db.prepare('UPDATE posts SET comment_count = comment_count + 1 WHERE id = ?').run(post.id)
+
+    return {
+      ok: true,
+      comment: { id, content: body.content, createdAt: now, authorName: body.name }
+    }
+  })
+
   app.get('/share/:id', async (request, reply) => {
     const postId = String((request.params as { id?: string }).id ?? '')
     const post = getPost(postId)
@@ -1277,20 +1700,34 @@ function registerCommunityRoutes(app: FastifyInstance): void {
     const author = postAuthor(post)
     const tags = parseStringArray(post.tags)
     const base = `${request.protocol}://${request.headers.host ?? ''}`
+    const imageBase = config.cdnBaseUrl || base
     const first = items[0]
-    const imageUrl = first ? `${base}/share/${post.id}/image/${first.id}` : ''
+    const imageUrl = first ? `${imageBase}/share/${post.id}/image/${first.id}` : ''
     const date = new Date(Number(post.created_at)).toLocaleString('zh-CN')
     const figures = items
       .map(
         (item) =>
-          `<figure><img src="/share/${post.id}/image/${item.id}" alt="${escapeHtml(
+          `<figure><img src="${imageBase}/share/${post.id}/image/${item.id}" alt="${escapeHtml(
             item.name
           )}" loading="lazy" /></figure>`
       )
       .join('')
     const tagHtml = tags.map((tag) => `<span>${escapeHtml(tag)}</span>`).join('')
+    const comments = publicComments(post.id)
+    const commentHtml = comments.length
+      ? comments
+          .map(
+            (comment) =>
+              `<div class="comment"><div class="comment-meta"><strong>${escapeHtml(
+                comment.authorName
+              )}</strong><span>${escapeHtml(
+                new Date(comment.createdAt).toLocaleString('zh-CN')
+              )}</span></div><p>${escapeHtml(comment.content)}</p></div>`
+          )
+          .join('')
+      : '<p class="comment-empty">还没有评论，来抢沙发。</p>'
 
-    reply.header('Cache-Control', 'public, max-age=300')
+    reply.header('Cache-Control', 'no-store')
     reply.header('Content-Type', 'text/html; charset=utf-8')
     return reply.send(`<!doctype html>
 <html lang="zh-CN">
@@ -1314,6 +1751,20 @@ ${imageUrl ? `<meta property="og:image" content="${escapeHtml(imageUrl)}" />` : 
   .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 12px; }
   figure { margin: 0; padding: 10px; border: 1px solid #e3dccf; border-radius: 12px; background: #fffdf8; display: flex; align-items: center; justify-content: center; min-height: 160px; }
   img { max-width: 100%; max-height: 360px; object-fit: contain; }
+  .comments { margin-top: 30px; padding-top: 20px; border-top: 1px solid #e3dccf; }
+  .comments h2 { margin: 0 0 12px; font-size: 16px; }
+  .comments h2 span { color: #a39c8f; font-weight: 400; font-size: 13px; }
+  .comment { padding: 10px 0; border-bottom: 1px dashed #e7dfd2; }
+  .comment-meta { display: flex; justify-content: space-between; gap: 10px; margin-bottom: 4px; color: #8d8578; font-size: 12px; }
+  .comment-meta strong { color: #5b544a; }
+  .comment p { margin: 0; line-height: 1.6; font-size: 13.5px; white-space: pre-wrap; word-break: break-word; }
+  .comment-empty { color: #a39c8f; font-size: 13px; }
+  .comment-form { display: grid; gap: 8px; margin-top: 16px; }
+  .comment-form input, .comment-form textarea { width: 100%; padding: 9px 11px; border: 1px solid #e3dccf; border-radius: 9px; background: #fffdf8; color: #2f2a24; font: inherit; }
+  .comment-form textarea { min-height: 76px; resize: vertical; }
+  .comment-form button { justify-self: start; padding: 8px 18px; border: 0; border-radius: 9px; background: #c45c4a; color: #fff; font: inherit; font-size: 13px; cursor: pointer; }
+  .comment-form button:disabled { opacity: .6; cursor: default; }
+  #comment-status { min-height: 16px; margin: 0; color: #a06c10; font-size: 12px; }
   footer { margin-top: 28px; color: #a39c8f; font-size: 12px; }
 </style>
 </head>
@@ -1325,8 +1776,53 @@ ${imageUrl ? `<meta property="og:image" content="${escapeHtml(imageUrl)}" />` : 
   ${post.description ? `<p class="desc">${escapeHtml(post.description)}</p>` : ''}
   <div class="tags">${tagHtml}</div>
   <div class="grid">${figures}</div>
+  <section class="comments">
+    <h2>评论 <span>${comments.length}</span></h2>
+    <div id="comment-list">${commentHtml}</div>
+    <form class="comment-form" id="comment-form">
+      <input id="comment-name" maxlength="20" placeholder="你的昵称" autocomplete="off" />
+      <textarea id="comment-content" maxlength="500" placeholder="说点什么…"></textarea>
+      <button type="submit" id="comment-submit">发表评论</button>
+      <p id="comment-status"></p>
+    </form>
+  </section>
   <footer>这条分享来自 HappyEmoji 社区；链接公开可访问，隐藏帖子会自动失效。</footer>
 </main>
+<script>
+(function () {
+  var form = document.getElementById('comment-form')
+  var nameInput = document.getElementById('comment-name')
+  var contentInput = document.getElementById('comment-content')
+  var status = document.getElementById('comment-status')
+  var submit = document.getElementById('comment-submit')
+  try { nameInput.value = localStorage.getItem('happyemoji-comment-name') || '' } catch (error) {}
+  form.addEventListener('submit', function (event) {
+    event.preventDefault()
+    var name = nameInput.value.trim()
+    var content = contentInput.value.trim()
+    if (!name || !content) {
+      status.textContent = '昵称和评论都不能为空'
+      return
+    }
+    submit.disabled = true
+    status.textContent = '发送中…'
+    fetch(location.pathname.replace(/\\/+$/, '') + '/comments', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: name, content: content })
+    }).then(function (response) {
+      return response.json().catch(function () { return {} }).then(function (payload) {
+        if (!response.ok || !payload.ok) throw new Error(payload.error || '发送失败')
+        try { localStorage.setItem('happyemoji-comment-name', name) } catch (error) {}
+        location.reload()
+      })
+    }).catch(function (error) {
+      status.textContent = error && error.message ? error.message : '发送失败'
+      submit.disabled = false
+    })
+  })
+})()
+</script>
 </body>
 </html>`)
   })
@@ -1345,7 +1841,7 @@ ${imageUrl ? `<meta property="og:image" content="${escapeHtml(imageUrl)}" />` : 
       return reply.code(404).send({ ok: false, error: '图片不存在' })
     }
     reply.header('Content-Type', mimeForFormat(item.format))
-    reply.header('Cache-Control', 'public, max-age=300')
+    reply.header('Cache-Control', 'public, max-age=3600')
     return reply.send(createReadStream(item.blob_path))
   })
 }

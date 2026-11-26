@@ -1053,20 +1053,25 @@ export default function App() {
         try {
           if (request.kind === 'metadata') {
             const result = await applyMetadataPatch(
-              request.metadata ?? { assets: [], collections: [] }
+              request.metadata ?? { assets: [], collections: [] },
+              { saveConflicts: true }
             )
             await useLibrary.getState().refreshLibrary()
             if (
               result.updated > 0 ||
               result.collections > 0 ||
               result.deleted > 0 ||
-              result.restored > 0
+              result.restored > 0 ||
+              result.conflicts > 0
             ) {
               const parts: string[] = []
               if (result.updated > 0) parts.push(`${result.updated} 张图片资料`)
               if (result.collections > 0) parts.push(`${result.collections} 个新合集`)
               if (result.deleted > 0) parts.push(`删除 ${result.deleted} 张`)
               if (result.restored > 0) parts.push(`恢复 ${result.restored} 张`)
+              if (result.conflicts > 0) {
+                parts.push(`发现 ${result.conflicts} 张资料冲突并保留副本`)
+              }
               useLibrary.getState().notify(`手机更新了 ${parts.join('、')}`)
             }
             const data = new TextEncoder().encode(JSON.stringify(result))

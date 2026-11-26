@@ -58,6 +58,8 @@ export type PostRow = {
   like_count: number
   favorite_count: number
   comment_count: number
+  view_count: number
+  import_count: number
 }
 
 export type PostItemRow = {
@@ -78,9 +80,23 @@ export type CommentRow = {
   id: string
   post_id: string
   user_id: string
+  author_name: string
   content: string
   status: string
   created_at: number
+}
+
+export type ReportRow = {
+  id: string
+  target_type: string
+  target_id: string
+  reporter_id: string
+  reason: string
+  detail: string
+  status: string
+  created_at: number
+  resolved_at: number | null
+  resolved_by: string | null
 }
 
 export const db = new DatabaseSync(config.dbPath)
@@ -177,11 +193,20 @@ db.exec(`
     updated_at INTEGER NOT NULL,
     like_count INTEGER NOT NULL DEFAULT 0,
     favorite_count INTEGER NOT NULL DEFAULT 0,
-    comment_count INTEGER NOT NULL DEFAULT 0
+    comment_count INTEGER NOT NULL DEFAULT 0,
+    view_count INTEGER NOT NULL DEFAULT 0,
+    import_count INTEGER NOT NULL DEFAULT 0
   );
 
   CREATE INDEX IF NOT EXISTS posts_by_feed ON posts (status, created_at);
   CREATE INDEX IF NOT EXISTS posts_by_user ON posts (user_id, created_at);
+
+  CREATE TABLE IF NOT EXISTS post_views (
+    post_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (post_id, user_id)
+  );
 
   CREATE TABLE IF NOT EXISTS post_items (
     id TEXT PRIMARY KEY,
@@ -217,17 +242,52 @@ db.exec(`
     id TEXT PRIMARY KEY,
     post_id TEXT NOT NULL,
     user_id TEXT NOT NULL,
+    author_name TEXT NOT NULL DEFAULT '',
     content TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'visible',
     created_at INTEGER NOT NULL
   );
 
   CREATE INDEX IF NOT EXISTS comments_by_post ON comments (post_id, created_at);
+
+  CREATE TABLE IF NOT EXISTS reports (
+    id TEXT PRIMARY KEY,
+    target_type TEXT NOT NULL,
+    target_id TEXT NOT NULL,
+    reporter_id TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'open',
+    created_at INTEGER NOT NULL,
+    resolved_at INTEGER,
+    resolved_by TEXT,
+    UNIQUE (target_type, target_id, reporter_id)
+  );
+
+  CREATE INDEX IF NOT EXISTS reports_by_status ON reports (status, created_at);
+
+  CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
 `)
 
 const assetColumns = db.prepare('PRAGMA table_info(assets)').all() as { name: string }[]
 if (!assetColumns.some((column) => column.name === 'ocr_text')) {
   db.exec("ALTER TABLE assets ADD COLUMN ocr_text TEXT NOT NULL DEFAULT ''")
+}
+
+const postColumns = db.prepare('PRAGMA table_info(posts)').all() as { name: string }[]
+if (!postColumns.some((column) => column.name === 'view_count')) {
+  db.exec('ALTER TABLE posts ADD COLUMN view_count INTEGER NOT NULL DEFAULT 0')
+}
+if (!postColumns.some((column) => column.name === 'import_count')) {
+  db.exec('ALTER TABLE posts ADD COLUMN import_count INTEGER NOT NULL DEFAULT 0')
+}
+
+const commentColumns = db.prepare('PRAGMA table_info(comments)').all() as { name: string }[]
+if (!commentColumns.some((column) => column.name === 'author_name')) {
+  db.exec("ALTER TABLE comments ADD COLUMN author_name TEXT NOT NULL DEFAULT ''")
 }
 
 export function getRevision(userId: string): number {

@@ -25,6 +25,7 @@ export type CloudManifest = {
   assets: LanAssetMeta[]
   collections: LanCollectionMeta[]
   tombstones: LanTombstone[]
+  hashes: string[]
 }
 
 export type CloudConflict = {
@@ -127,6 +128,12 @@ function lastSyncKey(session: CloudSession): string {
   )}`
 }
 
+function lastRevKey(session: CloudSession): string {
+  return `happyemoji:cloud-last-rev:${encodeURIComponent(session.server)}:${encodeURIComponent(
+    session.user.username
+  )}`
+}
+
 export function readLastCloudSync(session: CloudSession): number {
   const value = Number(window.localStorage.getItem(lastSyncKey(session)))
   return Number.isFinite(value) && value > 0 ? value : 0
@@ -134,6 +141,16 @@ export function readLastCloudSync(session: CloudSession): number {
 
 export function saveLastCloudSync(session: CloudSession): void {
   window.localStorage.setItem(lastSyncKey(session), String(Date.now()))
+}
+
+export function readLastCloudRev(session: CloudSession): number {
+  const value = Number(window.localStorage.getItem(lastRevKey(session)))
+  return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0
+}
+
+export function saveLastCloudRev(session: CloudSession, revision: number): void {
+  if (!Number.isFinite(revision) || revision <= 0) return
+  window.localStorage.setItem(lastRevKey(session), String(Math.floor(revision)))
 }
 
 export function readCollectionDeletions(): CollectionDeletion[] {
@@ -308,6 +325,7 @@ type ManifestPayload = {
   assets: LanAssetMeta[]
   collections: LanCollectionMeta[]
   tombstones: LanTombstone[]
+  hashes?: string[]
 }
 
 export async function fetchCloudManifest(
@@ -326,7 +344,10 @@ export async function fetchCloudManifest(
     revision: Number(payload.revision) || 0,
     assets: Array.isArray(payload.assets) ? payload.assets : [],
     collections: Array.isArray(payload.collections) ? payload.collections : [],
-    tombstones: Array.isArray(payload.tombstones) ? payload.tombstones : []
+    tombstones: Array.isArray(payload.tombstones) ? payload.tombstones : [],
+    hashes: Array.isArray(payload.hashes)
+      ? payload.hashes.filter((hash): hash is string => typeof hash === 'string')
+      : []
   }
 }
 
@@ -395,6 +416,27 @@ export async function postCloudMetadata(
     collections: Number(payload.collections) || 0,
     missingHashes: Array.isArray(payload.missingHashes) ? payload.missingHashes : [],
     conflicts: Array.isArray(payload.conflicts) ? payload.conflicts : [],
+    revision: Number(payload.revision) || 0
+  }
+}
+
+export async function deleteCloudTombstones(
+  server: string,
+  token: string,
+  tombstones: LanTombstone[]
+): Promise<{ deleted: number; revision: number }> {
+  const payload = await requestJson<{ ok: true; deleted: number; revision: number }>(
+    server,
+    '/api/sync/delete',
+    {
+      method: 'POST',
+      token,
+      contentType: 'application/json',
+      body: JSON.stringify({ tombstones })
+    }
+  )
+  return {
+    deleted: Number(payload.deleted) || 0,
     revision: Number(payload.revision) || 0
   }
 }

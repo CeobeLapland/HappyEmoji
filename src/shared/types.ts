@@ -101,6 +101,7 @@ export type LanMetadataResult = {
   collections: number
   deleted: number
   restored: number
+  conflicts: number
 }
 
 export type LanExportRequest = {

@@ -17,6 +17,8 @@ export type CommunityPost = {
   likeCount: number
   favoriteCount: number
   commentCount: number
+  viewCount: number
+  importCount: number
   itemCount: number
   coverItemId: string | null
   liked: boolean
@@ -25,6 +27,7 @@ export type CommunityPost = {
 
 export type CommunityPostItem = {
   id: string
+  hash: string
   name: string
   type: 'static' | 'animated'
   format: string
@@ -44,15 +47,56 @@ export type CommunityComment = {
   author: CommunityAuthor
 }
 
+export type CommunityReportReason =
+  | 'illegal'
+  | 'adult'
+  | 'ads'
+  | 'copyright'
+  | 'other'
+
+export type CommunityReport = {
+  id: string
+  targetType: 'post' | 'comment'
+  targetId: string
+  reason: CommunityReportReason
+  detail: string
+  status: string
+  createdAt: number
+  resolvedAt: number | null
+  reporter: CommunityAuthor
+  target: {
+    postId: string | null
+    postTitle: string
+    postStatus: string | null
+    commentContent: string | null
+    authorName: string
+  } | null
+}
+
+export type CommunityAdminStats = {
+  users: number
+  assets: number
+  posts: number
+  pendingPosts: number
+  hiddenPosts: number
+  comments: number
+  reports: number
+  postItems: number
+  blobCount: number
+  blobBytes: number
+}
+
 export type CommunityFeedResult = {
   items: CommunityPost[]
   nextBefore: number | null
+  nextOffset: number | null
 }
 
 type FeedResponse = {
   ok: true
   items: CommunityPost[]
   nextBefore: number | null
+  nextOffset?: number | null
 }
 
 type PostResponse = {
@@ -71,6 +115,7 @@ export async function fetchCommunityFeed(
     q?: string
     tag?: string
     before?: number
+    offset?: number
     limit?: number
     sort?: 'latest' | 'popular'
   } = {}
@@ -79,6 +124,7 @@ export async function fetchCommunityFeed(
   if (params.q?.trim()) search.set('q', params.q.trim())
   if (params.tag?.trim()) search.set('tag', params.tag.trim())
   if (params.before && params.before > 0) search.set('before', String(params.before))
+  if (params.offset && params.offset > 0) search.set('offset', String(params.offset))
   if (params.limit) search.set('limit', String(params.limit))
   if (params.sort === 'popular') search.set('sort', 'popular')
   const query = search.toString()
@@ -89,7 +135,8 @@ export async function fetchCommunityFeed(
   )
   return {
     items: Array.isArray(payload.items) ? payload.items : [],
-    nextBefore: Number(payload.nextBefore) || null
+    nextBefore: Number(payload.nextBefore) || null,
+    nextOffset: Number(payload.nextOffset) || null
   }
 }
 
@@ -139,7 +186,7 @@ export async function fetchAdminCommunityPosts(
   session: CloudSession,
   params: {
     q?: string
-    status?: 'published' | 'hidden'
+    status?: 'published' | 'pending' | 'hidden'
     before?: number
     limit?: number
   } = {}
@@ -157,7 +204,8 @@ export async function fetchAdminCommunityPosts(
   )
   return {
     items: Array.isArray(payload.items) ? payload.items : [],
-    nextBefore: Number(payload.nextBefore) || null
+    nextBefore: Number(payload.nextBefore) || null,
+    nextOffset: null
   }
 }
 
@@ -259,6 +307,105 @@ export async function deleteCommunityPost(
   })
 }
 
+export async function reportCommunityPost(
+  session: CloudSession,
+  postId: string,
+  reason: CommunityReportReason,
+  detail: string
+): Promise<void> {
+  await requestJson<{ ok: true }>(session.server, `/api/posts/${postId}/report`, {
+    method: 'POST',
+    token: session.token,
+    contentType: 'application/json',
+    body: JSON.stringify({ reason, detail })
+  })
+}
+
+export async function reportCommunityComment(
+  session: CloudSession,
+  commentId: string,
+  reason: CommunityReportReason,
+  detail: string
+): Promise<void> {
+  await requestJson<{ ok: true }>(session.server, `/api/comments/${commentId}/report`, {
+    method: 'POST',
+    token: session.token,
+    contentType: 'application/json',
+    body: JSON.stringify({ reason, detail })
+  })
+}
+
+export async function fetchAdminReports(
+  session: CloudSession,
+  params: { status?: 'open' | 'resolved' | 'all'; limit?: number; offset?: number } = {}
+): Promise<{ items: CommunityReport[]; nextOffset: number | null }> {
+  const search = new URLSearchParams()
+  if (params.status) search.set('status', params.status)
+  if (params.limit) search.set('limit', String(params.limit))
+  if (params.offset && params.offset > 0) search.set('offset', String(params.offset))
+  const query = search.toString()
+  const payload = await requestJson<{
+    ok: true
+    items: CommunityReport[]
+    nextOffset: number | null
+  }>(session.server, `/api/admin/reports${query ? `?${query}` : ''}`, {
+    token: session.token
+  })
+  return {
+    items: Array.isArray(payload.items) ? payload.items : [],
+    nextOffset: Number(payload.nextOffset) || null
+  }
+}
+
+export async function resolveAdminReport(
+  session: CloudSession,
+  reportId: string,
+  action: 'dismiss' | 'hide'
+): Promise<void> {
+  await requestJson<{ ok: true }>(
+    session.server,
+    `/api/admin/reports/${reportId}/resolve`,
+    {
+      method: 'POST',
+      token: session.token,
+      contentType: 'application/json',
+      body: JSON.stringify({ action })
+    }
+  )
+}
+
+export async function fetchAdminSettings(
+  session: CloudSession
+): Promise<{ postReview: boolean }> {
+  return requestJson<{ ok: true; postReview: boolean }>(
+    session.server,
+    '/api/admin/settings',
+    { token: session.token }
+  )
+}
+
+export async function fetchAdminStats(
+  session: CloudSession
+): Promise<CommunityAdminStats> {
+  return requestJson<{ ok: true } & CommunityAdminStats>(
+    session.server,
+    '/api/admin/stats',
+    { token: session.token }
+  )
+}
+
+export async function updateAdminSettings(
+  session: CloudSession,
+  postReview: boolean
+): Promise<void> {
+  await requestJson<{ ok: true }>(session.server, '/api/admin/settings', {
+    method: 'POST',
+    token: session.token,
+    contentType: 'application/json',
+    body: JSON.stringify({ postReview })
+  })
+}
+
 async function fetchBlob(session: CloudSession, path: string): Promise<Blob> {
   let response: Response
   try {
@@ -286,6 +433,36 @@ export async function fetchCommunityCover(
   postId: string
 ): Promise<Blob> {
   return fetchBlob(session, `/api/posts/${postId}/cover`)
+}
+
+export async function uploadCommunityCover(
+  session: CloudSession,
+  postId: string,
+  cover: Blob
+): Promise<void> {
+  let response: Response
+  try {
+    response = await fetch(`${session.server}/api/posts/${postId}/cover`, {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bearer ${session.token}`,
+        'Content-Type': 'application/octet-stream'
+      },
+      body: cover
+    })
+  } catch {
+    throw new CloudError('连不上服务器，请检查网络')
+  }
+  if (!response.ok) {
+    let message = `上传封面失败（HTTP ${response.status}）`
+    try {
+      const payload = (await response.json()) as { error?: string }
+      if (payload?.error) message = payload.error
+    } catch {
+      // 保持默认错误
+    }
+    throw new CloudError(message, response.status)
+  }
 }
 
 export async function fetchCommunityItem(

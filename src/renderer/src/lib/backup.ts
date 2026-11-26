@@ -12,9 +12,11 @@ import {
   putAsset,
   recordTombstone,
   saveAsset,
-  saveCollection
+  saveCollection,
+  saveConflict
 } from './db'
 import { makeThumbnail } from './image'
+import { assetStamp, conflictMetaFromAsset, conflictMetaFromRemote, metadataDiffers } from './sync'
 import type { Asset, Collection } from './types'
 
 type BackupManifest = {
@@ -103,12 +105,9 @@ export async function createManifest(): Promise<Uint8Array> {
   return strToU8(JSON.stringify(manifest))
 }
 
-function metaStamp(meta: { updatedAt?: number; createdAt?: number }): number {
-  return Number(meta.updatedAt) || Number(meta.createdAt) || 0
-}
-
 export async function applyMetadataPatch(
-  patch: LanMetadataPatch
+  patch: LanMetadataPatch,
+  options: { saveConflicts?: boolean } = {}
 ): Promise<LanMetadataResult> {
   const existingCollections = await listCollections()
   const collectionByName = new Map(existingCollections.map((item) => [item.name, item]))
@@ -142,6 +141,7 @@ export async function applyMetadataPatch(
   let updated = 0
   let deleted = 0
   let restored = 0
+  let conflicts = 0
 
   for (const tombstone of patch.tombstones ?? []) {
     if (!tombstone || !tombstone.hash) continue
@@ -161,8 +161,8 @@ export async function applyMetadataPatch(
       continue
     }
 
-    if (deletedAt > metaStamp(local)) {
-      await putAsset({ ...local, deletedAt, updatedAt: metaStamp(local) })
+    if (deletedAt > assetStamp(local)) {
+      await putAsset({ ...local, deletedAt, updatedAt: assetStamp(local) })
       await recordTombstone(tombstone.hash, deletedAt)
       deleted += 1
     }
@@ -173,7 +173,7 @@ export async function applyMetadataPatch(
     const local = await findByHash(meta.hash)
     if (!local) continue
 
-    const remoteStamp = metaStamp(meta)
+    const remoteStamp = assetStamp(meta)
     const collectionIds = Array.from(
       new Set(
         (meta.collectionIds ?? [])
@@ -202,7 +202,19 @@ export async function applyMetadataPatch(
       continue
     }
 
-    if (remoteStamp <= metaStamp(local)) continue
+    if (remoteStamp <= assetStamp(local)) {
+      if (options.saveConflicts && metadataDiffers(local, meta)) {
+        const saved = await saveConflict({
+          hash: meta.hash,
+          client: conflictMetaFromAsset(local),
+          server: conflictMetaFromRemote(meta),
+          detectedAt: Date.now(),
+          source: 'lan'
+        })
+        if (saved) conflicts += 1
+      }
+      continue
+    }
 
     await putAsset({
       ...local,
@@ -218,7 +230,7 @@ export async function applyMetadataPatch(
     updated += 1
   }
 
-  return { updated, collections, deleted, restored }
+  return { updated, collections, deleted, restored, conflicts }
 }
 
 export async function restoreBackup(data: Uint8Array): Promise<RestoreResult> {
@@ -282,7 +294,7 @@ export async function restoreBackup(data: Uint8Array): Promise<RestoreResult> {
         skipped += 1
         continue
       }
-      if (metaStamp(meta) <= existing.deletedAt) {
+      if (assetStamp(meta) <= existing.deletedAt) {
         skipped += 1
         continue
       }
@@ -302,7 +314,7 @@ export async function restoreBackup(data: Uint8Array): Promise<RestoreResult> {
           tags: Array.isArray(meta.tags) ? meta.tags : [],
           note: typeof meta.note === 'string' ? meta.note : '',
           collectionIds,
-          updatedAt: metaStamp(meta)
+          updatedAt: assetStamp(meta)
         }
         delete next.deletedAt
         await putAsset(next)

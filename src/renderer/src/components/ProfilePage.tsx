@@ -193,46 +193,49 @@ export default function ProfilePage({ onOpenSettings }: Props) {
             <span className="profile-card-kicker">CONFLICTS</span>
             <h2>资料冲突 · {conflicts.length}</h2>
             <p>
-              两端同时改动同一张表情时，云端保留较新的版本；这里保留了被覆盖的你的版本，
-              确认后可以恢复并重新同步。
+              两端同时改动同一张表情时，会保留较新的版本；这里保留了被覆盖的另一端版本，
+              确认后可以继续用我的版本，或改用对方版本。
             </p>
           </div>
           <div className="profile-conflict-list">
-            {conflicts.map((conflict) => (
-              <div className="profile-conflict-item" key={conflict.hash}>
-                <div className="profile-conflict-title">
-                  <strong>{conflict.client.name}</strong>
-                  <span>{new Date(conflict.detectedAt).toLocaleString('zh-CN')}</span>
-                </div>
-                <div className="profile-conflict-grid">
-                  <div className="profile-conflict-version">
-                    <span>云端版本</span>
-                    <p>{conflictSummary(conflict.server)}</p>
+            {conflicts.map((conflict) => {
+              const isLan = conflict.source === 'lan'
+              return (
+                <div className="profile-conflict-item" key={conflict.hash}>
+                  <div className="profile-conflict-title">
+                    <strong>{conflict.client.name}</strong>
+                    <span>{new Date(conflict.detectedAt).toLocaleString('zh-CN')}</span>
                   </div>
-                  <div className="profile-conflict-version mine">
-                    <span>我的版本</span>
-                    <p>{conflictSummary(conflict.client)}</p>
+                  <div className="profile-conflict-grid">
+                    <div className="profile-conflict-version">
+                      <span>{isLan ? '对方版本' : '云端版本'}</span>
+                      <p>{conflictSummary(conflict.server)}</p>
+                    </div>
+                    <div className="profile-conflict-version mine">
+                      <span>我的版本</span>
+                      <p>{conflictSummary(conflict.client)}</p>
+                    </div>
+                  </div>
+                  <div className="profile-conflict-actions">
+                    <button
+                      className="profile-btn ghost"
+                      type="button"
+                      onClick={() => void dismissConflict(conflict.hash)}
+                    >
+                      {isLan ? '改用对方版本' : '保留云端'}
+                    </button>
+                    <button
+                      className="profile-btn primary"
+                      type="button"
+                      disabled={cloudSyncing}
+                      onClick={() => void restoreConflict(conflict.hash)}
+                    >
+                      用我的版本
+                    </button>
                   </div>
                 </div>
-                <div className="profile-conflict-actions">
-                  <button
-                    className="profile-btn ghost"
-                    type="button"
-                    onClick={() => void dismissConflict(conflict.hash)}
-                  >
-                    保留云端
-                  </button>
-                  <button
-                    className="profile-btn primary"
-                    type="button"
-                    disabled={cloudSyncing}
-                    onClick={() => void restoreConflict(conflict.hash)}
-                  >
-                    用我的版本
-                  </button>
-                </div>
-              </div>
-            ))}
+              )
+            })}
           </div>
         </section>
       )}

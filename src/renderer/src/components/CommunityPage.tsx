@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import {
   ArrowLeft,
+  Check,
   Compass,
   Download,
   Eye,
   EyeOff,
+  Flag,
   Heart,
   Link,
   MessageCircle,
@@ -24,19 +26,30 @@ import {
   deleteCommunityPost,
   downloadCommunityPackage,
   fetchAdminCommunityPosts,
+  fetchAdminReports,
+  fetchAdminSettings,
+  fetchAdminStats,
   fetchCommunityComments,
   fetchCommunityCover,
   fetchCommunityFeed,
   fetchCommunityItem,
   fetchCommunityPost,
   fetchMyCommunityPosts,
+  reportCommunityComment,
+  reportCommunityPost,
+  resolveAdminReport,
   setCommunityPostStatus,
   toggleCommunityFavorite,
   toggleCommunityLike,
+  updateAdminSettings,
   updateCommunityPost,
+  uploadCommunityCover,
   type CommunityComment,
   type CommunityPost,
-  type CommunityPostDetail
+  type CommunityPostDetail,
+  type CommunityReport,
+  type CommunityReportReason,
+  type CommunityAdminStats
 } from '../lib/community'
 import { getThumb } from '../lib/db'
 import { useLibrary } from '../lib/library'
@@ -52,6 +65,26 @@ function formatWhen(value: number): string {
     hour: '2-digit',
     minute: '2-digit'
   })
+}
+
+const REPORT_REASONS: { value: CommunityReportReason; label: string }[] = [
+  { value: 'illegal', label: '违法违规' },
+  { value: 'adult', label: '色情低俗' },
+  { value: 'ads', label: '广告引流' },
+  { value: 'copyright', label: '侵权盗用' },
+  { value: 'other', label: '其他' }
+]
+
+function reportReasonLabel(reason: string): string {
+  return REPORT_REASONS.find((item) => item.value === reason)?.label ?? reason
+}
+
+function formatSize(bytes: number): string {
+  if (!bytes) return '0 B'
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+  return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`
 }
 
 function AssetPickThumb({ assetId }: { assetId: string }) {
@@ -87,16 +120,37 @@ export default function CommunityPage({ onOpenProfile }: Props) {
 
   const [feed, setFeed] = useState<CommunityPost[]>([])
   const [nextBefore, setNextBefore] = useState<number | null>(null)
+  const [nextOffset, setNextOffset] = useState<number | null>(null)
   const [loadingFeed, setLoadingFeed] = useState(false)
   const [loadingMore, setLoadingMore] = useState(false)
   const [error, setError] = useState('')
   const [query, setQuery] = useState('')
   const [activeQuery, setActiveQuery] = useState('')
-  const [feedTab, setFeedTab] = useState<'latest' | 'popular' | 'mine' | 'admin'>(
-    'latest'
-  )
+  const [feedTab, setFeedTab] = useState<
+    'latest' | 'popular' | 'mine' | 'admin' | 'reports'
+  >('latest')
   const [coverUrls, setCoverUrls] = useState<Record<string, string>>({})
   const isAdmin = cloudSession?.user.role === 'admin'
+
+  const [adminStatus, setAdminStatus] = useState<
+    'all' | 'published' | 'pending' | 'hidden'
+  >('all')
+  const [postReview, setPostReview] = useState(false)
+  const [adminSettingsBusy, setAdminSettingsBusy] = useState(false)
+  const [adminStats, setAdminStats] = useState<CommunityAdminStats | null>(null)
+  const [reports, setReports] = useState<CommunityReport[]>([])
+  const [reportsOffset, setReportsOffset] = useState<number | null>(null)
+  const [loadingReports, setLoadingReports] = useState(false)
+  const [reportBusy, setReportBusy] = useState<string | null>(null)
+  const [reportOpen, setReportOpen] = useState(false)
+  const [reportTarget, setReportTarget] = useState<{
+    type: 'post' | 'comment'
+    id: string
+    label: string
+  } | null>(null)
+  const [reportReason, setReportReason] = useState<CommunityReportReason>('illegal')
+  const [reportDetail, setReportDetail] = useState('')
+  const [reportSubmitting, setReportSubmitting] = useState(false)
 
   const [selectedPostId, setSelectedPostId] = useState<string | null>(null)
   const [post, setPost] = useState<CommunityPostDetail | null>(null)
@@ -148,6 +202,7 @@ export default function CommunityPage({ onOpenProfile }: Props) {
     if (!cloudSession) {
       setFeed([])
       setNextBefore(null)
+      setNextOffset(null)
       return
     }
     void loadFeed(true)
@@ -161,11 +216,21 @@ export default function CommunityPage({ onOpenProfile }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cloudSession?.server, cloudSession?.user.id])
 
+  useEffect(() => {
+    if (feedTab === 'admin' && isAdmin) {
+      void loadAdminSettings()
+      void loadAdminStats()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [feedTab, isAdmin, cloudSession?.server])
+
   async function loadFeed(
     reset: boolean,
     keyword = activeQuery,
-    tab = feedTab
+    tab = feedTab,
+    adminFilter: 'all' | 'published' | 'pending' | 'hidden' = adminStatus
   ): Promise<void> {
+    if (tab === 'reports') return
     const session = cloudSession
     if (!session) return
     if (reset) {
@@ -178,6 +243,7 @@ export default function CommunityPage({ onOpenProfile }: Props) {
     try {
       let items: CommunityPost[]
       let next: number | null
+      let nextOffsetValue: number | null = null
       if (tab === 'mine') {
         items = await fetchMyCommunityPosts(session)
         if (keyword) {
@@ -193,6 +259,7 @@ export default function CommunityPage({ onOpenProfile }: Props) {
       } else if (tab === 'admin') {
         const result = await fetchAdminCommunityPosts(session, {
           q: keyword,
+          status: adminFilter === 'all' ? undefined : adminFilter,
           before: reset ? undefined : nextBefore ?? undefined,
           limit: 20
         })
@@ -201,12 +268,14 @@ export default function CommunityPage({ onOpenProfile }: Props) {
       } else {
         const result = await fetchCommunityFeed(session, {
           q: keyword,
-          before: reset ? undefined : nextBefore ?? undefined,
+          before: tab === 'latest' ? (reset ? undefined : nextBefore ?? undefined) : undefined,
+          offset: tab === 'popular' ? (reset ? undefined : nextOffset ?? undefined) : undefined,
           limit: 12,
           sort: tab === 'popular' ? 'popular' : 'latest'
         })
         items = result.items
         next = result.nextBefore
+        nextOffsetValue = result.nextOffset
       }
 
       if (reset) {
@@ -218,6 +287,7 @@ export default function CommunityPage({ onOpenProfile }: Props) {
         setFeed((current) => [...current, ...items])
       }
       setNextBefore(next)
+      setNextOffset(nextOffsetValue)
       void loadCovers(items)
     } catch (loadError) {
       const message = loadError instanceof Error ? loadError.message : '社区加载失败'
@@ -228,9 +298,172 @@ export default function CommunityPage({ onOpenProfile }: Props) {
     }
   }
 
-  function chooseFeedTab(tab: 'latest' | 'popular' | 'mine' | 'admin'): void {
+  function chooseFeedTab(
+    tab: 'latest' | 'popular' | 'mine' | 'admin' | 'reports'
+  ): void {
     setFeedTab(tab)
+    setError('')
+    if (tab === 'reports') {
+      void loadReports(true)
+      return
+    }
     void loadFeed(true, activeQuery, tab)
+  }
+
+  async function loadReports(reset: boolean): Promise<void> {
+    const session = cloudSession
+    if (!session) return
+    if (reset) {
+      setLoadingReports(true)
+      setError('')
+    } else {
+      setLoadingMore(true)
+    }
+    try {
+      const result = await fetchAdminReports(session, {
+        status: 'open',
+        offset: reset ? undefined : reportsOffset ?? undefined,
+        limit: 20
+      })
+      setReports((current) => (reset ? result.items : [...current, ...result.items]))
+      setReportsOffset(result.nextOffset)
+    } catch (reportError) {
+      setError(reportError instanceof Error ? reportError.message : '举报加载失败')
+    } finally {
+      setLoadingReports(false)
+      setLoadingMore(false)
+    }
+  }
+
+  async function loadAdminSettings(): Promise<void> {
+    const session = cloudSession
+    if (!session || !isAdmin) return
+    try {
+      const settings = await fetchAdminSettings(session)
+      setPostReview(settings.postReview)
+    } catch {
+      // 设置读取失败不阻塞管理列表
+    }
+  }
+
+  async function loadAdminStats(): Promise<void> {
+    const session = cloudSession
+    if (!session || !isAdmin) return
+    try {
+      setAdminStats(await fetchAdminStats(session))
+    } catch {
+      // 统计读取失败不阻塞管理列表
+    }
+  }
+
+  async function togglePostReview(): Promise<void> {
+    const session = cloudSession
+    if (!session || adminSettingsBusy) return
+    const next = !postReview
+    setAdminSettingsBusy(true)
+    try {
+      await updateAdminSettings(session, next)
+      setPostReview(next)
+      notify(next ? '新帖将先审核后公开' : '新帖发布后直接公开')
+    } catch (settingsError) {
+      notify(settingsError instanceof Error ? settingsError.message : '设置失败')
+    } finally {
+      setAdminSettingsBusy(false)
+    }
+  }
+
+  function chooseAdminStatus(
+    status: 'all' | 'published' | 'pending' | 'hidden'
+  ): void {
+    setAdminStatus(status)
+    void loadFeed(true, activeQuery, 'admin', status)
+  }
+
+  async function changePostStatus(status: 'published' | 'hidden'): Promise<void> {
+    const session = cloudSession
+    if (!session || !post || statusBusy) return
+    setStatusBusy(true)
+    try {
+      await setCommunityPostStatus(session, post.id, status)
+      setPost((current) => (current ? { ...current, status } : current))
+      setFeed((current) => {
+        if (feedTab === 'admin' && adminStatus !== 'all' && adminStatus !== status) {
+          return current.filter((item) => item.id !== post.id)
+        }
+        return current.map((item) =>
+          item.id === post.id ? { ...item, status } : item
+        )
+      })
+      notify(status === 'published' ? '帖子已通过审核' : '帖子已拒绝公开')
+    } catch (statusError) {
+      notify(statusError instanceof Error ? statusError.message : '操作失败')
+    } finally {
+      setStatusBusy(false)
+    }
+  }
+
+  function openReport(type: 'post' | 'comment', id: string, label: string): void {
+    setReportTarget({ type, id, label })
+    setReportReason('illegal')
+    setReportDetail('')
+    setReportOpen(true)
+  }
+
+  function closeReport(): void {
+    if (reportSubmitting) return
+    setReportOpen(false)
+    setReportTarget(null)
+    setReportDetail('')
+  }
+
+  async function submitReport(): Promise<void> {
+    const session = cloudSession
+    if (!session || !reportTarget || reportSubmitting) return
+    setReportSubmitting(true)
+    try {
+      if (reportTarget.type === 'post') {
+        await reportCommunityPost(session, reportTarget.id, reportReason, reportDetail.trim())
+      } else {
+        await reportCommunityComment(
+          session,
+          reportTarget.id,
+          reportReason,
+          reportDetail.trim()
+        )
+      }
+      setReportOpen(false)
+      setReportTarget(null)
+      setReportDetail('')
+      notify('举报已提交，管理员会处理')
+    } catch (reportError) {
+      notify(reportError instanceof Error ? reportError.message : '举报失败')
+    } finally {
+      setReportSubmitting(false)
+    }
+  }
+
+  async function resolveReport(
+    report: CommunityReport,
+    action: 'dismiss' | 'hide'
+  ): Promise<void> {
+    const session = cloudSession
+    if (!session || reportBusy) return
+    setReportBusy(report.id)
+    try {
+      await resolveAdminReport(session, report.id, action)
+      setReports((current) =>
+        current.filter((item) =>
+          action === 'hide'
+            ? !(item.targetType === report.targetType && item.targetId === report.targetId)
+            : item.id !== report.id
+        )
+      )
+      notify(action === 'hide' ? '内容已隐藏' : '举报已忽略')
+    } catch (reportError) {
+      notify(reportError instanceof Error ? reportError.message : '处理举报失败')
+    } finally {
+      setReportBusy(null)
+    }
   }
 
   async function loadCovers(posts: CommunityPost[]): Promise<void> {
@@ -252,6 +485,11 @@ export default function CommunityPage({ onOpenProfile }: Props) {
   function submitSearch(): void {
     const keyword = query.trim()
     setActiveQuery(keyword)
+    if (feedTab === 'reports') {
+      setFeedTab('latest')
+      void loadFeed(true, keyword, 'latest')
+      return
+    }
     void loadFeed(true, keyword)
   }
 
@@ -400,6 +638,16 @@ export default function CommunityPage({ onOpenProfile }: Props) {
       const data = await downloadCommunityPackage(session, post.id)
       const result = await restoreBackup(data)
       await refreshLibrary()
+      if (post.author.id !== session.user.id) {
+        setPost((current) =>
+          current ? { ...current, importCount: current.importCount + 1 } : current
+        )
+        setFeed((current) =>
+          current.map((item) =>
+            item.id === post.id ? { ...item, importCount: item.importCount + 1 } : item
+          )
+        )
+      }
       const parts = [`新增 ${result.added} 张`]
       if (result.restored > 0) parts.push(`恢复 ${result.restored} 张`)
       if (result.skipped > 0) parts.push(`跳过 ${result.skipped} 张重复`)
@@ -482,6 +730,9 @@ export default function CommunityPage({ onOpenProfile }: Props) {
       setPost((current) => (current ? { ...current, status: nextStatus } : current))
       setFeed((current) => {
         if (feedTab !== 'admin' && nextStatus === 'hidden') {
+          return current.filter((item) => item.id !== post.id)
+        }
+        if (feedTab === 'admin' && adminStatus !== 'all' && adminStatus !== nextStatus) {
           return current.filter((item) => item.id !== post.id)
         }
         return current.map((item) =>
@@ -609,9 +860,28 @@ export default function CommunityPage({ onOpenProfile }: Props) {
           ? { collectionId: publishCollectionId }
           : { assetHashes: publishAssetHashes })
       })
+      try {
+        const detail = await fetchCommunityPost(session, created.id)
+        const coverItem = detail.items.find((item) => item.id === detail.coverItemId)
+        const coverAsset = coverItem
+          ? assets.find((asset) => asset.hash === coverItem.hash)
+          : undefined
+        if (coverAsset) {
+          const thumb = await getThumb(coverAsset.id)
+          if (thumb) await uploadCommunityCover(session, created.id, thumb)
+        }
+      } catch {
+        // 封面上传失败不影响发布，Feed 会回退到原图
+      }
       setPublishOpen(false)
-      notify(publishMode === 'collection' ? '合集已发布到社区' : '图片已发布到社区')
-      await loadFeed(true, activeQuery, feedTab)
+      notify(
+        created.status === 'pending'
+          ? '已提交，等待管理员审核'
+          : publishMode === 'collection'
+            ? '合集已发布到社区'
+            : '图片已发布到社区'
+      )
+      await loadFeed(true, activeQuery, feedTab === 'reports' ? 'latest' : feedTab)
       void openPost(created.id)
     } catch (publishError) {
       notify(publishError instanceof Error ? publishError.message : '发布失败')
@@ -674,6 +944,16 @@ export default function CommunityPage({ onOpenProfile }: Props) {
                 <Star size={15} fill={post.favorited ? 'currentColor' : 'none'} />
                 {post.favoriteCount}
               </button>
+              {post.author.id !== cloudSession.user.id && (
+                <button
+                  className="community-action"
+                  type="button"
+                  onClick={() => openReport('post', post.id, post.title)}
+                >
+                  <Flag size={15} />
+                  举报
+                </button>
+              )}
               <button
                 className="community-action primary"
                 type="button"
@@ -689,7 +969,29 @@ export default function CommunityPage({ onOpenProfile }: Props) {
                   编辑
                 </button>
               )}
-              {isAdmin && (
+              {isAdmin && post.status === 'pending' && (
+                <>
+                  <button
+                    className="community-action primary"
+                    type="button"
+                    disabled={statusBusy}
+                    onClick={() => void changePostStatus('published')}
+                  >
+                    <Check size={15} />
+                    {statusBusy ? '处理中…' : '通过审核'}
+                  </button>
+                  <button
+                    className="community-action danger"
+                    type="button"
+                    disabled={statusBusy}
+                    onClick={() => void changePostStatus('hidden')}
+                  >
+                    <EyeOff size={15} />
+                    拒绝
+                  </button>
+                </>
+              )}
+              {isAdmin && post.status !== 'pending' && (
                 <button
                   className="community-action"
                   type="button"
@@ -782,9 +1084,13 @@ export default function CommunityPage({ onOpenProfile }: Props) {
                   {post.status === 'hidden' && (
                     <span className="community-status-badge">已隐藏</span>
                   )}
+                  {post.status === 'pending' && (
+                    <span className="community-status-badge pending">待审核</span>
+                  )}
                 </h1>
                 <span>
-                  {post.author.displayName} · {formatWhen(post.createdAt)} · {post.itemCount} 张
+                  {post.author.displayName} · {formatWhen(post.createdAt)} · {post.itemCount} 张 ·
+                  浏览 {post.viewCount} · 导入 {post.importCount}
                 </span>
               </div>
               {post.description && <p className="community-detail-desc">{post.description}</p>}
@@ -825,6 +1131,22 @@ export default function CommunityPage({ onOpenProfile }: Props) {
                       <div className="community-comment-meta">
                         <strong>{comment.author.displayName}</strong>
                         <span>{formatWhen(comment.createdAt)}</span>
+                        {comment.author.id !== cloudSession.user.id && (
+                          <button
+                            className="community-comment-delete"
+                            type="button"
+                            title="举报评论"
+                            onClick={() =>
+                              openReport(
+                                'comment',
+                                comment.id,
+                                comment.content.slice(0, 40)
+                              )
+                            }
+                          >
+                            <Flag size={13} />
+                          </button>
+                        )}
                         {isAdmin && (
                           <button
                             className="community-comment-delete"
@@ -901,7 +1223,12 @@ export default function CommunityPage({ onOpenProfile }: Props) {
               onClick={() => {
                 setQuery('')
                 setActiveQuery('')
-                void loadFeed(true, '')
+                if (feedTab === 'reports') {
+                  setFeedTab('latest')
+                  void loadFeed(true, '', 'latest')
+                } else {
+                  void loadFeed(true, '')
+                }
               }}
             >
               <X size={13} />
@@ -950,11 +1277,149 @@ export default function CommunityPage({ onOpenProfile }: Props) {
             管理
           </button>
         )}
+        {isAdmin && (
+          <button
+            className={feedTab === 'reports' ? 'active' : ''}
+            type="button"
+            onClick={() => chooseFeedTab('reports')}
+          >
+            <Flag size={13} />
+            举报
+          </button>
+        )}
       </div>
+
+      {feedTab === 'admin' && (
+        <div className="community-admin-bar">
+          <div className="community-admin-filters">
+            {(
+              [
+                { value: 'all', label: '全部' },
+                { value: 'published', label: '公开' },
+                { value: 'pending', label: '待审核' },
+                { value: 'hidden', label: '已隐藏' }
+              ] as const
+            ).map((item) => (
+              <button
+                className={adminStatus === item.value ? 'active' : ''}
+                type="button"
+                key={item.value}
+                onClick={() => chooseAdminStatus(item.value)}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+          <label className="community-review-toggle">
+            <input
+              type="checkbox"
+              checked={postReview}
+              disabled={adminSettingsBusy}
+              onChange={() => void togglePostReview()}
+            />
+            新帖先审后发
+          </label>
+        </div>
+      )}
+
+      {feedTab === 'admin' && adminStats && (
+        <div className="community-admin-stats">
+          <span>用户 {adminStats.users}</span>
+          <span>资产 {adminStats.assets}</span>
+          <span>
+            帖子 {adminStats.posts}
+            {adminStats.pendingPosts > 0 ? ` · 待审 ${adminStats.pendingPosts}` : ''}
+            {adminStats.hiddenPosts > 0 ? ` · 隐藏 ${adminStats.hiddenPosts}` : ''}
+          </span>
+          <span>评论 {adminStats.comments}</span>
+          <span>举报 {adminStats.reports}</span>
+          <span>存储 {formatSize(adminStats.blobBytes)}</span>
+        </div>
+      )}
 
       {error && <div className="community-error">{error}</div>}
 
-      {loadingFeed ? (
+      {feedTab === 'reports' ? (
+        loadingReports ? (
+          <div className="hint">正在加载举报…</div>
+        ) : reports.length === 0 ? (
+          <div className="community-empty">
+            <div className="empty-mark">
+              <Flag size={24} />
+            </div>
+            <h2>暂无待处理举报</h2>
+            <p>被举报的帖子和评论会出现在这里，可以忽略或直接隐藏内容。</p>
+          </div>
+        ) : (
+          <>
+            <div className="community-report-list">
+              {reports.map((report) => (
+                <div className="community-report-card" key={report.id}>
+                  <div className="community-report-head">
+                    <span className="community-report-kind">
+                      {report.targetType === 'post' ? '帖子' : '评论'}
+                    </span>
+                    <strong>{report.target?.postTitle || '内容已删除'}</strong>
+                    <span>{formatWhen(report.createdAt)}</span>
+                  </div>
+                  {report.target ? (
+                    <p className="community-report-target">
+                      {report.targetType === 'post'
+                        ? `作者：${report.target.authorName}`
+                        : `评论：${report.target.commentContent} · ${report.target.authorName}`}
+                    </p>
+                  ) : (
+                    <p className="community-report-target">原内容已删除</p>
+                  )}
+                  <p className="community-report-reason">
+                    举报原因：{reportReasonLabel(report.reason)} ·{' '}
+                    {report.reporter.displayName}
+                    {report.detail ? ` · ${report.detail}` : ''}
+                  </p>
+                  <div className="community-report-actions">
+                    <button
+                      className="community-action"
+                      type="button"
+                      disabled={reportBusy === report.id}
+                      onClick={() => void resolveReport(report, 'dismiss')}
+                    >
+                      忽略
+                    </button>
+                    <button
+                      className="community-action danger"
+                      type="button"
+                      disabled={reportBusy === report.id}
+                      onClick={() => void resolveReport(report, 'hide')}
+                    >
+                      <EyeOff size={14} />
+                      隐藏内容
+                    </button>
+                    {report.target?.postId && (
+                      <button
+                        className="community-action"
+                        type="button"
+                        onClick={() => void openPost(report.target!.postId!)}
+                      >
+                        查看帖子
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+            {reportsOffset && (
+              <button
+                className="community-more"
+                type="button"
+                disabled={loadingMore}
+                onClick={() => void loadReports(false)}
+              >
+                {loadingMore ? '加载中…' : '加载更多'}
+              </button>
+            )}
+          </>
+        )
+      ) : loadingFeed ? (
         <div className="hint">正在加载社区…</div>
       ) : feed.length === 0 ? (
         <div className="community-empty">
@@ -1008,6 +1473,9 @@ export default function CommunityPage({ onOpenProfile }: Props) {
                     {item.status === 'hidden' && (
                       <span className="community-status-badge">已隐藏</span>
                     )}
+                    {item.status === 'pending' && (
+                      <span className="community-status-badge pending">待审核</span>
+                    )}
                   </div>
                   <span className="community-card-author">
                     {item.author.displayName} · {formatWhen(item.createdAt)}
@@ -1032,12 +1500,20 @@ export default function CommunityPage({ onOpenProfile }: Props) {
                       <Star size={12} fill={item.favorited ? 'currentColor' : 'none'} />
                       {item.favoriteCount}
                     </span>
+                    <span>
+                      <Eye size={12} />
+                      {item.viewCount}
+                    </span>
+                    <span>
+                      <Download size={12} />
+                      {item.importCount}
+                    </span>
                   </div>
                 </div>
               </button>
             ))}
           </div>
-          {nextBefore && (
+          {nextBefore || nextOffset ? (
             <button
               className="community-more"
               type="button"
@@ -1046,7 +1522,7 @@ export default function CommunityPage({ onOpenProfile }: Props) {
             >
               {loadingMore ? '加载中…' : '加载更多'}
             </button>
-          )}
+          ) : null}
         </>
       )}
 
@@ -1214,6 +1690,79 @@ export default function CommunityPage({ onOpenProfile }: Props) {
                 </div>
               </>
             )}
+          </div>
+        </div>
+      )}
+
+      {reportOpen && reportTarget && (
+        <div
+          className="community-modal-overlay"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) closeReport()
+          }}
+        >
+          <div className="community-modal">
+            <div className="community-modal-head">
+              <div>
+                <h2>举报{reportTarget.type === 'post' ? '帖子' : '评论'}</h2>
+                <p>{reportTarget.label}</p>
+              </div>
+              <button
+                className="icon-button"
+                type="button"
+                title="关闭举报"
+                onClick={closeReport}
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <label className="profile-field">
+              <span>原因</span>
+              <select
+                className="community-select"
+                value={reportReason}
+                disabled={reportSubmitting}
+                onChange={(event) =>
+                  setReportReason(event.target.value as CommunityReportReason)
+                }
+              >
+                {REPORT_REASONS.map((item) => (
+                  <option value={item.value} key={item.value}>
+                    {item.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="profile-field">
+              <span>补充说明（可选）</span>
+              <textarea
+                className="profile-input community-textarea"
+                value={reportDetail}
+                maxLength={500}
+                rows={3}
+                disabled={reportSubmitting}
+                onChange={(event) => setReportDetail(event.target.value)}
+                placeholder="说明具体问题，方便管理员判断"
+              />
+            </label>
+            <div className="community-modal-actions">
+              <button
+                className="profile-btn ghost"
+                type="button"
+                disabled={reportSubmitting}
+                onClick={closeReport}
+              >
+                取消
+              </button>
+              <button
+                className="profile-btn primary"
+                type="button"
+                disabled={reportSubmitting}
+                onClick={() => void submitReport()}
+              >
+                {reportSubmitting ? '提交中…' : '提交举报'}
+              </button>
+            </div>
           </div>
         </div>
       )}

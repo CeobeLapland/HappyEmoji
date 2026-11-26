@@ -415,7 +415,8 @@ export const capacitorPlatform: Platform = {
       updated: Number(payload.updated) || 0,
       collections: Number(payload.collections) || 0,
       deleted: Number(payload.deleted) || 0,
-      restored: Number(payload.restored) || 0
+      restored: Number(payload.restored) || 0,
+      conflicts: Number(payload.conflicts) || 0
     }
   }
 }
