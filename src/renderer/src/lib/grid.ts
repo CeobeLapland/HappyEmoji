@@ -5,13 +5,14 @@ export const TILE_SIZE_MIN = 96
 export const TILE_SIZE_MAX = 208
 export const TILE_SIZE_DEFAULT = 148
 
-export type SortKey = 'newest' | 'oldest' | 'name' | 'size'
+export type SortKey = 'newest' | 'oldest' | 'name' | 'size' | 'used'
 
 export const SORT_OPTIONS: { value: SortKey; label: string }[] = [
   { value: 'newest', label: '最新' },
   { value: 'oldest', label: '最早' },
   { value: 'name', label: '名称' },
-  { value: 'size', label: '体积' }
+  { value: 'size', label: '体积' },
+  { value: 'used', label: '最常用' }
 ]
 
 function sortTime(asset: Asset): number {
@@ -26,6 +27,15 @@ export function sortAssets(assets: Asset[], sort: SortKey): Asset[] {
   }
   if (sort === 'size') {
     return items.sort((a, b) => b.bytes - a.bytes)
+  }
+  if (sort === 'used') {
+    return items.sort((a, b) => {
+      const recent = (b.lastUsedAt ?? 0) - (a.lastUsedAt ?? 0)
+      if (recent !== 0) return recent
+      const count = (b.useCount ?? 0) - (a.useCount ?? 0)
+      if (count !== 0) return count
+      return sortTime(b) - sortTime(a)
+    })
   }
   if (sort === 'oldest') {
     return items.sort((a, b) => sortTime(a) - sortTime(b))

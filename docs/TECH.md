@@ -62,7 +62,7 @@ main（Electron）
 ```
 id, name, type(static|animated), format, width, height, bytes, hash,
 tags(string[]), collectionIds(string[]), note, ocrText?, createdAt, updatedAt?,
-favorite, deletedAt?
+favorite, useCount?, lastUsedAt?, phash?, deletedAt?
 ```
 
 后续会加：`durationMs`、`frames`（动图）、`ocrText`、`source`、`lastUsedAt`、`useCount`、`derivedFrom`。
@@ -121,6 +121,15 @@ favorite, deletedAt?
 - 导出结果作为新资产入库；若哈希与已有资产相同，直接返回已有资产并提示，避免唯一索引冲突。
 - 动图在 P0 不进入编辑器。
 
+### 自定义贴纸与笔刷
+
+- 图片贴纸是新的 `ImageLayer`（`kind: 'image'`），字段为 `src`（WebP/PNG data URL）、`aspect`（原图宽高比）、`size` 与 `name`。绘制、选中框和命中测试都按 `aspect` 算出矩形，等比缩放而不是拉伸。
+- 导入时用 `createImageBitmap` 解码，等比压到最长边 320px，再用 Canvas `toDataURL('image/webp', 0.92)` 编码（不支持 WebP 时退回 PNG）；透明通道保留。压缩结果同时写进图层和 localStorage 的「自定义贴纸」（最多 24 张）；图层里的 data URL 会随草稿与撤销快照保留，导出后像素直接写入新资产，但自定义贴纸库本身不随整库备份迁移。
+- 「从图库选择」用 `getOriginal(asset.id)` 读原图再走同一套压缩；动图只取第一帧。弹层里用现有 `Thumb` 显示缩略图并按名称/标签搜索，最多列 80 张，避免一次挂载整库。
+- 自定义笔刷把 `tip`（128px data URL）和 `tipAspect` 存到 `BrushStroke` 上，而不是另建资源表。自由画笔按点序列插值，以 `min(笔尖宽,高) × 0.22` 为间距逐段盖章，并按路径方向旋转；笔尖保留原图颜色，`opacity` 仍通过 `globalAlpha` 生效。直线、矩形、椭圆、箭头与橡皮继续走圆头矢量逻辑。
+- 图片解码有模块级缓存 `custom.ts` 的 `imageCache`：绘制前收集图层里的贴纸与笔尖 data URL，缺的用 `Image` 预加载，加载完成通过 `imageTick` 触发一次重绘；导出前 `renderCurrent` 会等所有图片就绪，再传同一份缓存给 `renderExport` / `renderAnimatedExport`。
+- 自定义笔刷预设保存 tip、颜色、粗细与不透明度（最多 20 个），按 tip 去重；再次导入同一张笔尖图片会更新参数而不是堆一条新记录。
+
 ### 像素工坊（桌面端）
 
 - `pixel-studio/` 是 PixelsImage 的源码拷贝（只读上游，不在原仓库改动）。它的 `core/` 是纯函数的转换/编辑引擎，UI 仍是完整的 PixelsImage 页面。
@@ -161,6 +170,15 @@ favorite, deletedAt?
 - 微信规格先按 1:1 裁成 240×240，再从少到多尝试降色与隔帧采样（合并被跳过帧的 delay，保持总时长），直到 ≤500KB；原图规格按裁剪尺寸直接编码 GIF。
 - 导出结果通过 `blob.type=image/gif` 识别为动图资产，缩略图仍是首帧；复制图片只取首帧，分享/另存保留动画。
 - 动图默认全部帧可用，也可以只作用于当前帧、多选帧或指定帧范围（如第 10-20 帧）；范围用起止帧输入，新标注写入时展开成帧序号数组。
+
+### 视频转 GIF
+
+- `components/VideoGifDialog.tsx` 接收 MP4/WebM/MOV 或 Motion Photo JPEG；文件先读成字节，JPEG 交给 `lib/video.ts` 的 `extractMotionPhotoVideo`，其余按文件名推断 MIME 后包成 Blob。
+- Motion Photo 识别不解析 EXIF/XMP，而是在 JPEG 字节里从偏移 4 起向后找 `ftyp` 标记，校验后 4 字节品牌属于 `isom`、`mp41`/`mp42`、`avc1`、`M4V `、`qt  ` 等已知 MP4 品牌，再从该 box 起始位置切出视频；普通 JPEG 找不到可信 `ftyp` 就提示没有动态部分。只支持「JPEG + 追加 MP4」这种常见布局。
+- 预览与抽帧共用一个脱离文档的 `HTMLVideoElement`：先等 `loadedmetadata` 拿到时长与宽高，再按 `start + i * step` 逐个设置 `currentTime` 并等 `seeked`，把当前画面 `drawImage` 到一张**新建**画布（复用同一张会让所有帧指向最后一次绘制）。
+- 帧数 = `clamp(ceil((end - start) × fps), 2, 60/30)`，帧间隔取区间均分，帧延迟 `max(20, round(step × 1000))`；FPS 档位 5/8/10/12，桌面 60 帧上限对应 10 FPS 约 6 秒。
+- 画布「跟随视频」时最长边压到 480，也可选 240×240 或 320×320；等比居中，白底或黑底填充。编码复用 `lib/gif.ts` 的 `encodeGif`，勾选微信规格时传 500KB 预算触发降色/隔帧；结果经 `saveExport` 走 SHA-256 去重、缩略图与新资产入库。
+- 解码失败（HEVC/H.265、DRM、部分 MOV）在 `loadedmetadata`/`error` 上抛出统一提示；退出弹层时 revoke 预览 URL，临时视频不入库。
 
 ### 拖拽整理、拖出与右键
 
@@ -316,13 +334,14 @@ P0 在内存里对元数据做包含匹配，字段为名称、标签、备注�
 
 - WebView 的 IndexedDB 可能被系统回收，卸载/清数据必丢；启动时请求 `navigator.storage.persist()`，但迁移仍靠整库 zip。
 - 编辑器仍把允许范围内的 GIF 全部帧解成画布常驻内存；超出 80 帧或 2000 万像素（手机）会拒绝进入编辑并提示，但边界内的低端机仍有内存压力。
-- 触摸端已支持双指缩放/平移与画笔页长按取色；未做压感与自定义笔刷。
+- 触摸端已支持双指缩放/平移、画笔页长按取色、图片贴纸与自定义笔尖笔刷；未做压感。
 
 ## 已知坑
 
 - 微信「添加为表情」的规格会随客户端变化：240×240、不超过 500KB、动图不超过 3 秒。开发到导出功能时必须实测复核，不能只信文档。
 - 动图复制到剪贴板只保留首帧，界面引导改用「分享」或「另存为」。
 - GIF 编码浏览器不原生提供，需要 `gifenc` 一类库；逐帧差异化编辑已完成，帧结构暂不写入草稿。
+- 自定义贴纸与笔尖存成 data URL（贴纸 320px / 笔刷 128px），库在 localStorage，受约 5MB 配额限制；贴纸上限 24、笔刷上限 20，清应用数据或换机会丢，需要重新导入。
 - OCR 已在桌面端落地：主进程 `src/main/ocr.ts` 用 tesseract.js worker_threads，模型 `resources/tessdata/chi_sim+eng.traineddata.gz` 来自 tessdata_fast（Apache-2.0），随安装包分发，渲染层把图片铺白、限到 1600px 后经 IPC 识别；首次加载模型需要几秒，之后复用 worker。Android 尚未接入。
 - IndexedDB 存几千个 Blob 没问题；列表已虚拟化，缩略图只随可见卡片挂载。
 - 编辑器撤销快照只在内存里，关闭或刷新后不保留；文字输入按 900ms 合并，一次撤销可能回退整段输入。
@@ -351,6 +370,26 @@ $env:HAPPY_DEBUG_PORT='9222'; npm run preview
 然后用 `http://127.0.0.1:9222/json` 拿页面目标，可以用脚本注入数据、截图或检查真实 Electron 环境。2026-10-28 已验证生产模式 `file://` 下 `IndexedDB`、`crypto.subtle`、Canvas 缩略图均可用，暂不需要自定义协议。
 
 ## 决策记录
+
+### 2026-11-27
+
+- 使用记录放在资产对象上（`useCount` / `lastUsedAt`），不建单独的使用日志表：需要的是“次数 + 最近一次”，不是完整历史。
+- 记录时机是复制图片、另存为/保存到相册、分享成功之后；取消保存不计，回收站里的发送不计，拖出与编辑器内发送编辑结果暂不计。
+- `recordUsage` 只更新这两个字段，**不改 `updatedAt`**，避免一次发送触发云同步或制造假冲突；`putAsset` 写回后直接更新 Zustand 里的资产，详情面板立即可见。
+- 使用记录只存本机：整库备份和 LAN zip 会随资产 JSON 保留；云端 `LanAssetMeta` 与服务端表不携带，换机/重装从 0 开始。
+- 排序新增「最常用」：`lastUsedAt` 降序 → `useCount` 降序 → 入库时间降序；没用过的资产排在后面，避免打乱现有浏览习惯。
+- 相似图用本地 64 位 dHash（9×8 灰度相邻比较），不引模型、不上传；相似度用汉明距离，推荐阈值 10，重复图整理阈值 6。
+- `phash` 在导入/编辑导出/批量转换时计算；旧图在启动后由 `ensurePhashes` 后台补，按 5 张让出一次事件循环，进度写入 `phashProgress`。`recordUsage` 和其他资料更新都不改 `phash`，`applyMetadataPatch` 用 `...local` 保留它。
+- 以图搜图与相似图整理在 `SimilarFinder`：选择/拖入/粘贴图片，计算查询哈希后对本地资产排序；整理用贪心分组，每组第一张为基准，其余可逐张移入回收站。
+- `phash` 只存本机：整库备份/LAN zip 会随资产 JSON 保留；云端 `LanAssetMeta` 不携带，云端新下载的图靠 `ensurePhashes` 补。限制：非语义搜索、纯色/极简图易误判、动图只取首帧。
+- 视频转 GIF 走渲染层 `HTMLVideoElement` + Canvas，不引入 ffmpeg.wasm：只取短片段，seek 抽帧比实时播放可控，也避免几 MB 的 WASM 与打包复杂度；代价是受 Chromium 编解码器限制（HEVC/H.265 可能失败）。
+- Motion Photo 用 `ftyp` 品牌启发式切片，不解析 XMP `MotionPhoto` 元数据：主流 Android 相机都是 JPEG 尾部追加 MP4，启发式实现小且能覆盖绝大多数文件；Apple Live Photo 的 HEIC + 独立 MOV 不做自动配对，需用户选 `.mov`。
+- 抽帧必须每帧新建画布：同一画布上重复 `drawImage` 只会留下最后一次画面，早期验证时会导致所有帧相同。
+- 视频源与输出尺寸：跟随视频时最长边压到 480，另有 240/320 方形选项；帧数按设备限制（桌面 60 / 手机 30），超出时自动降低实际 FPS 而不是报错。编码复用 `encodeGif` 与 `saveExport`，不新增 GIF 管线。
+- 自定义贴纸把图片 data URL 直接放在图层里，不新增 IndexedDB 表：贴纸要随草稿、撤销快照和整库备份一起走，独立资源表反而要补引用计数与清理。代价是单张压到 320px，避免 localStorage 与草稿膨胀。
+- 自定义笔刷按「沿自由笔迹盖章」实现，不做压感与笔刷引擎：笔尖图片、间距、方向旋转足以覆盖心形/星形/闪光等常见玩法；直线、矩形等形状继续用矢量圆头，避免把图形工具也改成盖章。
+- 笔尖与贴纸图片共用模块级 `Image` 缓存，并在导出前显式等待加载，防止预览有图、导出漏图。
+- 自定义贴纸/笔刷库只存 localStorage，不随整库备份和云端同步迁移；换机后需要重新导入，这是当前取舍。
 
 ### 2026-11-26
 

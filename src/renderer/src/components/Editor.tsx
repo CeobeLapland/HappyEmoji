@@ -17,6 +17,7 @@ import {
   FlipVertical2,
   Hand,
   HelpCircle,
+  Image as ImageIcon,
   Lock,
   MessageCircle,
   Minus,
@@ -34,6 +35,7 @@ import {
   Type,
   Undo2,
   Unlock,
+  Upload,
   X
 } from 'lucide-react'
 import {
@@ -80,6 +82,7 @@ import {
   type CropHandleName,
   type EditorDraftState,
   type ExportPreset,
+  type ImageLayer,
   type Layer,
   type MosaicState,
   type MosaicStroke,
@@ -98,6 +101,24 @@ import {
   type TextTemplate,
   type TextTemplateLayer
 } from '../lib/templates'
+import {
+  addCustomBrush,
+  addCustomSticker,
+  BRUSH_IMAGE_MAX_SIDE,
+  cachedImage,
+  deleteCustomBrush,
+  deleteCustomSticker,
+  imageAssetFromBlob,
+  imageCacheMap,
+  imageNameFromFile,
+  loadImageSource,
+  readCustomBrushes,
+  readCustomStickers,
+  STICKER_IMAGE_MAX_SIDE,
+  type CustomBrush,
+  type CustomSticker
+} from '../lib/custom'
+import { Thumb } from './AssetGrid'
 
 type EditorProps = {
   asset: Asset
@@ -205,7 +226,15 @@ type EditorSnapshot = EditorDraftState & {
 function layerLabel(layer: Layer): string {
   if (layer.kind === 'text') return layer.text.trim() || '空文字'
   if (layer.kind === 'brush') return `画笔 · ${layer.strokes.length} 笔`
+  if (layer.kind === 'image') return layer.name.trim() || '图片贴纸'
   return STICKER_LABELS[layer.sticker]
+}
+
+function layerIcon(layer: Layer) {
+  if (layer.kind === 'text') return Type
+  if (layer.kind === 'brush') return Brush
+  if (layer.kind === 'image') return ImageIcon
+  return STICKER_ICONS[layer.sticker]
 }
 
 function frameBadge(frames: number[]): string {
@@ -221,6 +250,7 @@ function frameBadge(frames: number[]): string {
 export default function Editor({ asset, onClose, onSaved }: EditorProps) {
   const saveExport = useLibrary((state) => state.saveExport)
   const notify = useLibrary((state) => state.notify)
+  const assets = useLibrary((state) => state.assets)
 
   const [bitmap, setBitmap] = useState<ImageBitmap | null>(null)
   const [gif, setGif] = useState<DecodedGif | null>(null)
@@ -269,6 +299,12 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
   const [touched, setTouched] = useState(false)
   const [confirmClose, setConfirmClose] = useState(false)
   const [templates, setTemplates] = useState<TextTemplate[]>(readTextTemplates)
+  const [customStickers, setCustomStickers] = useState<CustomSticker[]>(readCustomStickers)
+  const [customBrushes, setCustomBrushes] = useState<CustomBrush[]>(readCustomBrushes)
+  const [brushTip, setBrushTip] = useState<{ src: string; aspect: number } | null>(null)
+  const [stickerPickerOpen, setStickerPickerOpen] = useState(false)
+  const [stickerPickerQuery, setStickerPickerQuery] = useState('')
+  const [imageTick, setImageTick] = useState(0)
   const [draftPrompt, setDraftPrompt] = useState<EditorDraft | null>(null)
   const [zoom, setZoom] = useState(1)
   const [pan, setPan] = useState({ x: 0, y: 0 })
@@ -287,10 +323,12 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
   const undoRef = useRef<() => void>(() => {})
   const redoRef = useRef<() => void>(() => {})
   const requestCloseRef = useRef<() => void>(() => {})
-  const uiRef = useRef({ confirmClose: false, draftPrompt: false })
+  const uiRef = useRef({ confirmClose: false, draftPrompt: false, pickerOpen: false })
 
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const stageRef = useRef<HTMLDivElement>(null)
+  const stickerFileRef = useRef<HTMLInputElement>(null)
+  const brushFileRef = useRef<HTMLInputElement>(null)
   const panDragRef = useRef<{ startX: number; startY: number; panX: number; panY: number } | null>(
     null
   )
@@ -343,6 +381,11 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
         if (uiRef.current.draftPrompt) return
         if (uiRef.current.confirmClose) {
           setConfirmClose(false)
+          return
+        }
+        if (uiRef.current.pickerOpen) {
+          event.preventDefault()
+          requestCloseRef.current()
           return
         }
         if (isEditable(event.target)) return
@@ -633,6 +676,7 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
   const selectedLayer = layers.find((layer) => layer.id === selectedLayerId) ?? null
   const selectedText = selectedLayer?.kind === 'text' ? selectedLayer : null
   const selectedSticker = selectedLayer?.kind === 'sticker' ? selectedLayer : null
+  const selectedImage = selectedLayer?.kind === 'image' ? selectedLayer : null
   const textLayers = layers.filter((layer) => layer.kind === 'text')
   const activeBrushLayer = useMemo((): BrushLayer | null => {
     let targets: number[] | undefined
@@ -676,6 +720,47 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
   const canUndo = historyRef.current.past.length > 0
   const canRedo = historyRef.current.future.length > 0
 
+  const layerImageSources = useMemo(() => {
+    const sources = new Set<string>()
+    for (const layer of layers) {
+      if (layer.kind === 'image') {
+        sources.add(layer.src)
+      } else if (layer.kind === 'brush') {
+        for (const stroke of layer.strokes) {
+          if (stroke.tip) sources.add(stroke.tip)
+        }
+      }
+    }
+    return Array.from(sources)
+  }, [layers])
+
+  useEffect(() => {
+    const missing = layerImageSources.filter((src) => !cachedImage(src))
+    if (missing.length === 0) return
+
+    let cancelled = false
+    void Promise.all(missing.map((src) => loadImageSource(src).catch(() => null))).then(() => {
+      if (!cancelled) setImageTick((value) => value + 1)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [layerImageSources])
+
+  const pickerAssets = useMemo(() => {
+    const query = stickerPickerQuery.trim().toLowerCase()
+    return assets
+      .filter((asset) => !asset.deletedAt)
+      .filter((asset) => {
+        if (!query) return true
+        return (
+          asset.name.toLowerCase().includes(query) ||
+          (asset.tags ?? []).some((tag) => tag.toLowerCase().includes(query))
+        )
+      })
+      .slice(0, 80)
+  }, [assets, stickerPickerQuery])
+
   useEffect(() => {
     const canvas = canvasRef.current
     if (!work || !previewWork || !canvas) return
@@ -692,7 +777,8 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
           selectedLayerId,
           rotation,
           flipH,
-          flipV
+          flipV,
+          images: imageCacheMap()
         },
         900,
         gif ? frameIndex : undefined
@@ -710,7 +796,8 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
     flipV,
     tab,
     gif,
-    frameIndex
+    frameIndex,
+    imageTick
   ])
 
   function currentDraft(): EditorDraftState {
@@ -1082,6 +1169,10 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
   }
 
   function requestClose(): void {
+    if (stickerPickerOpen) {
+      setStickerPickerOpen(false)
+      return
+    }
     if (!touched) {
       onClose()
       return
@@ -1094,6 +1185,7 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
   requestCloseRef.current = requestClose
   uiRef.current.confirmClose = confirmClose
   uiRef.current.draftPrompt = draftPrompt !== null
+  uiRef.current.pickerOpen = stickerPickerOpen
 
   function selectTab(next: Tab): void {
     if (next === 'crop' && tab !== 'crop') {
@@ -1333,7 +1425,9 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
 
   function addSticker(kind: StickerKind): void {
     pushHistory()
-    const stickerCount = layers.filter((layer) => layer.kind === 'sticker').length
+    const stickerCount = layers.filter(
+      (layer) => layer.kind === 'sticker' || layer.kind === 'image'
+    ).length
     const spots = [
       { x: 0.62, y: 0.56 },
       { x: 0.4, y: 0.62 },
@@ -1363,6 +1457,120 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
     setTab('sticker')
   }
 
+  function addImageSticker(src: string, aspect: number, name: string): void {
+    pushHistory()
+    const stickerCount = layers.filter(
+      (layer) => layer.kind === 'sticker' || layer.kind === 'image'
+    ).length
+    const spots = [
+      { x: 0.62, y: 0.56 },
+      { x: 0.4, y: 0.62 },
+      { x: 0.58, y: 0.4 },
+      { x: 0.42, y: 0.44 }
+    ]
+    const spot = spots[stickerCount % spots.length]
+    const frames = scopedFrames()
+    const layer: ImageLayer = {
+      id: crypto.randomUUID(),
+      kind: 'image',
+      src,
+      aspect: aspect > 0 ? aspect : 1,
+      size: 0.34,
+      name,
+      x: spot.x,
+      y: spot.y,
+      rotation: 0,
+      visible: true,
+      locked: false,
+      frames
+    }
+    setLayers((prev) => [...prev, layer])
+    setSelectedLayerId(layer.id)
+    focusFrame(frames)
+    setTab('sticker')
+  }
+
+  async function importStickerFile(file: File): Promise<void> {
+    try {
+      const { src, aspect } = await imageAssetFromBlob(file, STICKER_IMAGE_MAX_SIDE)
+      const name = imageNameFromFile(file.name)
+      addImageSticker(src, aspect, name)
+      setCustomStickers(addCustomSticker({ name, src, aspect }))
+      notify('已把图片加为贴纸')
+    } catch {
+      notify('这张图片无法作为贴纸，换一张试试')
+    } finally {
+      if (stickerFileRef.current) stickerFileRef.current.value = ''
+    }
+  }
+
+  async function useLibrarySticker(asset: Asset): Promise<void> {
+    try {
+      const blob = await getOriginal(asset.id)
+      if (!blob) throw new Error('missing')
+      const { src, aspect } = await imageAssetFromBlob(blob, STICKER_IMAGE_MAX_SIDE)
+      const name = asset.name.replace(/\.[^.]+$/, '').slice(0, 24) || '图库贴纸'
+      addImageSticker(src, aspect, name)
+      setCustomStickers(addCustomSticker({ name, src, aspect }))
+      setStickerPickerOpen(false)
+      notify('已从图库加入贴纸')
+    } catch {
+      notify('读取这张表情失败')
+    }
+  }
+
+  async function importBrushFile(file: File): Promise<void> {
+    try {
+      const { src, aspect } = await imageAssetFromBlob(file, BRUSH_IMAGE_MAX_SIDE)
+      const name = imageNameFromFile(file.name)
+      setBrushTip({ src, aspect })
+      setBrushTool('free')
+      setEyedropper(false)
+      setCustomBrushes(
+        addCustomBrush({
+          name,
+          tip: src,
+          aspect,
+          color: paintColor,
+          size: paintSize,
+          opacity: paintOpacity
+        })
+      )
+      notify('已添加自定义笔刷')
+    } catch {
+      notify('这张图片无法作为笔刷，换一张试试')
+    } finally {
+      if (brushFileRef.current) brushFileRef.current.value = ''
+    }
+  }
+
+  function applyCustomBrush(brush: CustomBrush): void {
+    setBrushTip({ src: brush.tip, aspect: brush.aspect })
+    setPaintColor(brush.color)
+    setPaintSize(clamp(brush.size, 0.005, 0.16))
+    setPaintOpacity(clamp(brush.opacity, 0.1, 1))
+    setBrushTool('free')
+    setEyedropper(false)
+  }
+
+  function saveCurrentBrush(): void {
+    if (!brushTip) {
+      notify('先导入一张笔刷图片')
+      return
+    }
+    setCustomBrushes(
+      addCustomBrush({
+        name: `笔刷 ${customBrushes.length + 1}`,
+        tip: brushTip.src,
+        aspect: brushTip.aspect,
+        color: paintColor,
+        size: paintSize,
+        opacity: paintOpacity
+      })
+    )
+    notify('已保存当前笔刷')
+  }
+
   function updateText(
     patch: Partial<Omit<TextLayer, 'id' | 'kind'>>,
     key: string
@@ -1385,6 +1593,21 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
     setLayers((prev) =>
       prev.map((layer) =>
         layer.id === selectedSticker.id && layer.kind === 'sticker'
+          ? { ...layer, ...patch }
+          : layer
+      )
+    )
+  }
+
+  function updateImage(
+    patch: Partial<Omit<ImageLayer, 'id' | 'kind'>>,
+    key: string
+  ): void {
+    if (!selectedImage) return
+    pushHistory(key)
+    setLayers((prev) =>
+      prev.map((layer) =>
+        layer.id === selectedImage.id && layer.kind === 'image'
           ? { ...layer, ...patch }
           : layer
       )
@@ -1628,12 +1851,15 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
 
     pushHistory()
     const { x, y } = mosaicWorkToSource({ ...workPoint, r: 0 }, rotation, flipH, flipV)
+    const tip = brushTool === 'free' ? brushTip : null
     const stroke: BrushStroke = {
       tool: brushTool,
       color: paintColor,
       size: paintSize,
       opacity: paintOpacity,
-      points: [{ x, y }, { x, y }]
+      points: [{ x, y }, { x, y }],
+      tip: tip?.src,
+      tipAspect: tip?.aspect
     }
 
     if (target) {
@@ -2000,6 +2226,10 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
   }
 
   async function renderCurrent(): Promise<{ blob: Blob; name: string }> {
+    await Promise.all(
+      layerImageSources.map((src) => loadImageSource(src).catch(() => null))
+    )
+
     const state = {
       crop,
       layers,
@@ -2007,7 +2237,8 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
       selectedLayerId: null,
       rotation,
       flipH,
-      flipV
+      flipV,
+      images: imageCacheMap()
     }
 
     if (gif && gifWorks) {
@@ -2924,7 +3155,123 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
                 </p>
               </section>
 
-              {selectedSticker ? (
+              <section className="editor-section">
+                <h5>自定义贴纸</h5>
+                <div className="editor-tools">
+                  <button
+                    className="editor-tool"
+                    type="button"
+                    onClick={() => stickerFileRef.current?.click()}
+                  >
+                    <Upload size={14} />
+                    导入图片
+                  </button>
+                  <button
+                    className="editor-tool"
+                    type="button"
+                    onClick={() => {
+                      setStickerPickerQuery('')
+                      setStickerPickerOpen(true)
+                    }}
+                  >
+                    <ImageIcon size={14} />
+                    从图库选择
+                  </button>
+                </div>
+                <input
+                  ref={stickerFileRef}
+                  type="file"
+                  accept="image/*"
+                  hidden
+                  onChange={(event) => {
+                    const file = event.target.files?.[0]
+                    if (file) void importStickerFile(file)
+                  }}
+                />
+                {customStickers.length === 0 ? (
+                  <p className="editor-note">
+                    导入带透明背景的 PNG / WebP，会同时存进自定义贴纸，下次直接点用；
+                    从图库选动图时只取第一帧。
+                  </p>
+                ) : (
+                  <div className="custom-sticker-grid">
+                    {customStickers.map((sticker) => (
+                      <div className="custom-sticker-tile" key={sticker.id}>
+                        <button
+                          className="custom-sticker-add"
+                          type="button"
+                          title={sticker.name}
+                          onClick={() =>
+                            addImageSticker(sticker.src, sticker.aspect, sticker.name)
+                          }
+                        >
+                          <img src={sticker.src} alt={sticker.name} draggable={false} />
+                        </button>
+                        <button
+                          className="custom-sticker-del"
+                          type="button"
+                          title="删除保存的贴纸"
+                          onClick={() => setCustomStickers(deleteCustomSticker(sticker.id))}
+                        >
+                          <X size={10} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              {selectedImage ? (
+                <section className="editor-section">
+                  <h5>选中的图片贴纸</h5>
+                  <label className="editor-slider">
+                    <span>
+                      大小 <b>{Math.round(selectedImage.size * 100)}%</b>
+                    </span>
+                    <input
+                      type="range"
+                      min={0.06}
+                      max={0.9}
+                      step={0.005}
+                      value={selectedImage.size}
+                      onChange={(event) =>
+                        updateImage(
+                          { size: Number(event.target.value) },
+                          `image-size-${selectedImage.id}`
+                        )
+                      }
+                    />
+                  </label>
+                  <label className="editor-slider">
+                    <span>
+                      旋转 <b>{Math.round(selectedImage.rotation)}°</b>
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={360}
+                      step={1}
+                      value={selectedImage.rotation}
+                      onChange={(event) =>
+                        updateImage(
+                          { rotation: Number(event.target.value) },
+                          `image-rotation-${selectedImage.id}`
+                        )
+                      }
+                    />
+                  </label>
+                  <p className="editor-note">
+                    {selectedImage.name} · 按原图比例 {selectedImage.aspect.toFixed(2)}
+                  </p>
+                  <button
+                    className="editor-link"
+                    type="button"
+                    onClick={() => removeLayer(selectedImage.id)}
+                  >
+                    删除这个贴纸
+                  </button>
+                </section>
+              ) : selectedSticker ? (
                 <section className="editor-section">
                   <h5>选中的贴纸</h5>
                   <label className="editor-slider">
@@ -3042,6 +3389,79 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
                   </button>
                 ))}
               </div>
+
+              <h6 className="editor-subhead">自定义笔刷</h6>
+              <div className="custom-brush-grid">
+                <button
+                  className={`custom-brush-tile ${brushTip ? '' : 'active'}`}
+                  type="button"
+                  title="普通圆头画笔"
+                  onClick={() => setBrushTip(null)}
+                >
+                  <span className="custom-brush-default">
+                    <Brush size={15} />
+                  </span>
+                </button>
+                {customBrushes.map((brush) => (
+                  <div className="custom-brush-wrap" key={brush.id}>
+                    <button
+                      className={`custom-brush-tile ${
+                        brushTip?.src === brush.tip ? 'active' : ''
+                      }`}
+                      type="button"
+                      title={brush.name}
+                      onClick={() => applyCustomBrush(brush)}
+                    >
+                      <img src={brush.tip} alt={brush.name} draggable={false} />
+                    </button>
+                    <button
+                      className="custom-brush-del"
+                      type="button"
+                      title="删除这个笔刷"
+                      onClick={() => {
+                        setCustomBrushes(deleteCustomBrush(brush.id))
+                        if (brushTip?.src === brush.tip) setBrushTip(null)
+                      }}
+                    >
+                      <X size={10} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+              <div className="editor-tools">
+                <button
+                  className="editor-tool"
+                  type="button"
+                  onClick={() => brushFileRef.current?.click()}
+                >
+                  <Upload size={14} />
+                  导入笔刷
+                </button>
+                <button
+                  className="editor-tool"
+                  type="button"
+                  onClick={saveCurrentBrush}
+                  disabled={!brushTip}
+                >
+                  <Save size={14} />
+                  保存当前笔刷
+                </button>
+              </div>
+              <input
+                ref={brushFileRef}
+                type="file"
+                accept="image/*"
+                hidden
+                onChange={(event) => {
+                  const file = event.target.files?.[0]
+                  if (file) void importBrushFile(file)
+                }}
+              />
+              <p className="editor-note">
+                {brushTip
+                  ? '当前使用自定义笔尖：保留笔尖原图颜色，粗细和不透明度仍然生效；直线、矩形等形状仍用圆头。'
+                  : '圆头画笔使用下面的颜色；导入 PNG / WebP 笔尖后，自由画笔会按笔尖盖章。'}
+              </p>
 
               <button className="editor-add" type="button" onClick={addBrushLayer}>
                 <Plus size={14} />
@@ -3198,12 +3618,7 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
                 <div className="layer-list">
                   {[...layers].reverse().map((layer) => {
                     const index = layers.findIndex((item) => item.id === layer.id)
-                    const Icon =
-                      layer.kind === 'text'
-                        ? Type
-                        : layer.kind === 'brush'
-                          ? Brush
-                          : STICKER_ICONS[layer.sticker]
+                    const Icon = layerIcon(layer)
                     return (
                       <div
                         className={`layer-row ${selectedLayerId === layer.id ? 'active' : ''}`}
@@ -3414,6 +3829,58 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
           )}
         </aside>
       </div>
+
+      {stickerPickerOpen && (
+        <div
+          className="editor-picker-backdrop"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setStickerPickerOpen(false)
+          }}
+        >
+          <div className="editor-picker">
+            <div className="editor-picker-head">
+              <div>
+                <h4>从图库选择贴纸</h4>
+                <p>选中后按原图比例加入画面；动图只取第一帧。</p>
+              </div>
+              <button
+                className="icon-button"
+                type="button"
+                onClick={() => setStickerPickerOpen(false)}
+                title="关闭"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <input
+              className="editor-picker-search"
+              type="search"
+              value={stickerPickerQuery}
+              onChange={(event) => setStickerPickerQuery(event.target.value)}
+              placeholder="搜索名称或标签"
+              autoFocus
+            />
+            {pickerAssets.length === 0 ? (
+              <p className="editor-note">没有找到可用的表情。</p>
+            ) : (
+              <div className="editor-picker-grid">
+                {pickerAssets.map((asset) => (
+                  <button
+                    className="editor-picker-item"
+                    key={asset.id}
+                    type="button"
+                    title={asset.name}
+                    onClick={() => void useLibrarySticker(asset)}
+                  >
+                    <Thumb id={asset.id} />
+                    <span>{asset.name}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {draftPrompt && (
         <div className="editor-confirm-backdrop">

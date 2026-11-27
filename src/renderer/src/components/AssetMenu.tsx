@@ -34,6 +34,7 @@ export default function AssetMenu({
   onRestore
 }: Props) {
   const toggleFavorite = useLibrary((state) => state.toggleFavorite)
+  const recordUsage = useLibrary((state) => state.recordUsage)
   const notify = useLibrary((state) => state.notify)
   const menuRef = useRef<HTMLDivElement>(null)
   const [busy, setBusy] = useState<'copy' | 'save' | 'share' | null>(null)
@@ -63,6 +64,7 @@ export default function AssetMenu({
     setBusy('copy')
     try {
       await copyImageToClipboard(await payloadFromAsset(asset))
+      if (!inTrash) void recordUsage(asset.id)
       notify(
         asset.type === 'animated'
           ? '已复制首帧；动图建议用「分享」或「另存为」'
@@ -82,6 +84,7 @@ export default function AssetMenu({
     try {
       const path = await savePayloadAs(await payloadFromAsset(asset))
       notify(savedMessage(path))
+      if (path && !inTrash) void recordUsage(asset.id)
     } catch {
       notify('保存失败，请重试')
     } finally {
@@ -95,6 +98,7 @@ export default function AssetMenu({
     setBusy('share')
     try {
       await sharePayload(await payloadFromAsset(asset))
+      if (!inTrash) void recordUsage(asset.id)
       notify(shareDoneMessage(asset.type === 'animated'))
     } catch {
       notify('分享失败，请重试')

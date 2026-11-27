@@ -48,6 +48,14 @@ export type StickerLayer = LayerBase & {
   strokeWidth: number
 }
 
+export type ImageLayer = LayerBase & {
+  kind: 'image'
+  src: string
+  aspect: number
+  size: number
+  name: string
+}
+
 export type MosaicStroke = {
   x: number
   y: number
@@ -73,6 +81,9 @@ export type BrushStroke = {
   size: number
   opacity: number
   points: BrushPoint[]
+  // 自定义笔刷的笔尖图片；不填表示普通圆头。
+  tip?: string
+  tipAspect?: number
 }
 
 export type BrushState = {
@@ -84,7 +95,7 @@ export type BrushLayer = LayerBase & {
   strokes: BrushStroke[]
 }
 
-export type Layer = TextLayer | StickerLayer | BrushLayer
+export type Layer = TextLayer | StickerLayer | ImageLayer | BrushLayer
 
 export type Rect = {
   x: number
@@ -109,6 +120,7 @@ export type EditorRenderState = {
   rotation: number
   flipH: boolean
   flipV: boolean
+  images?: Map<string, HTMLImageElement>
 }
 
 export type ExportPreset = 'wechat' | 'original'
@@ -611,6 +623,37 @@ function drawStickerLayer(
   ctx.restore()
 }
 
+function imageLayerBox(
+  layer: ImageLayer,
+  width: number,
+  height: number
+): { w: number; h: number } {
+  const side = Math.max(8, layer.size * Math.min(width, height))
+  const aspect = layer.aspect > 0 ? layer.aspect : 1
+  return aspect >= 1
+    ? { w: side, h: side / aspect }
+    : { w: side * aspect, h: side }
+}
+
+function drawImageLayer(
+  ctx: CanvasRenderingContext2D,
+  layer: ImageLayer,
+  width: number,
+  height: number,
+  images: Map<string, HTMLImageElement> | undefined
+): void {
+  const image = images?.get(layer.src)
+  if (!image) return
+
+  const { w, h } = imageLayerBox(layer, width, height)
+  ctx.save()
+  ctx.translate(layer.x * width, layer.y * height)
+  ctx.rotate((layer.rotation * Math.PI) / 180)
+  ctx.imageSmoothingQuality = 'high'
+  ctx.drawImage(image, -w / 2, -h / 2, w, h)
+  ctx.restore()
+}
+
 function drawLayerSelection(
   ctx: CanvasRenderingContext2D,
   layer: Layer,
@@ -637,6 +680,9 @@ function drawLayerSelection(
       box.width + (pad + bgPad) * 2,
       box.height + (pad + bgPad) * 2
     )
+  } else if (layer.kind === 'image') {
+    const { w, h } = imageLayerBox(layer, width, height)
+    ctx.strokeRect(-w / 2 - pad, -h / 2 - pad, w + pad * 2, h + pad * 2)
   } else {
     const side = Math.max(8, layer.size * Math.min(width, height))
     ctx.strokeRect(-side / 2 - pad, -side / 2 - pad, side + pad * 2, side + pad * 2)
@@ -653,6 +699,7 @@ export type LayerView = {
   flipH: boolean
   flipV: boolean
   frameIndex?: number
+  images?: Map<string, HTMLImageElement>
 }
 
 export function layerOnFrame(
@@ -679,6 +726,8 @@ export function drawLayers(
       drawTextLayer(ctx, layer, width, height)
     } else if (layer.kind === 'sticker') {
       drawStickerLayer(ctx, layer, width, height)
+    } else if (layer.kind === 'image') {
+      drawImageLayer(ctx, layer, width, height, view.images)
     } else {
       drawBrush(
         ctx.canvas,
@@ -688,7 +737,8 @@ export function drawLayers(
         view.workHeight,
         view.rotation,
         view.flipH,
-        view.flipV
+        view.flipV,
+        view.images
       )
     }
   }
@@ -808,6 +858,53 @@ function brushPointToTarget(
   }
 }
 
+function drawBrushTipStroke(
+  ctx: CanvasRenderingContext2D,
+  stroke: BrushStroke,
+  points: BrushPoint[],
+  image: HTMLImageElement,
+  minWork: number,
+  lineScale: number
+): void {
+  const size = Math.max(1, stroke.size * minWork * lineScale)
+  const aspect = stroke.tipAspect && stroke.tipAspect > 0 ? stroke.tipAspect : 1
+  const drawWidth = aspect >= 1 ? size : size * aspect
+  const drawHeight = aspect >= 1 ? size / aspect : size
+  const spacing = Math.max(1, Math.min(drawWidth, drawHeight) * 0.22)
+
+  const stamp = (x: number, y: number, angle: number): void => {
+    ctx.save()
+    ctx.translate(x, y)
+    ctx.rotate(angle)
+    ctx.drawImage(image, -drawWidth / 2, -drawHeight / 2, drawWidth, drawHeight)
+    ctx.restore()
+  }
+
+  if (points.length === 1) {
+    stamp(points[0].x, points[0].y, 0)
+    return
+  }
+
+  let carry = 0
+  for (let index = 1; index < points.length; index += 1) {
+    const from = points[index - 1]
+    const to = points[index]
+    const dx = to.x - from.x
+    const dy = to.y - from.y
+    const length = Math.hypot(dx, dy)
+    if (length < 0.001) continue
+
+    const angle = Math.atan2(dy, dx)
+    let distance = carry
+    while (distance <= length) {
+      const ratio = distance / length
+      stamp(from.x + dx * ratio, from.y + dy * ratio, angle)
+      distance += spacing
+    }
+    carry = distance - length
+  }
+}
+
 export function drawBrush(
   target: HTMLCanvasElement,
   brush: BrushState,
@@ -816,7 +913,8 @@ export function drawBrush(
   workHeight: number,
   rotation: number,
   flipH: boolean,
-  flipV: boolean
+  flipV: boolean,
+  images?: Map<string, HTMLImageElement>
 ): void {
   if (brush.strokes.length === 0) return
 
@@ -859,6 +957,14 @@ export function drawBrush(
     const points = stroke.points.map(mapPoint)
     const first = points[0]
     const last = points[points.length - 1]
+
+    if (stroke.tool === 'free' && stroke.tip) {
+      const image = images?.get(stroke.tip)
+      if (image) {
+        drawBrushTipStroke(ctx, stroke, points, image, minWork, lineScale)
+        continue
+      }
+    }
 
     if (stroke.tool === 'free' || stroke.tool === 'erase') {
       ctx.beginPath()
@@ -960,6 +1066,11 @@ export function hitTestLayer(
       ) {
         return layer.id
       }
+    } else if (layer.kind === 'image') {
+      const { w, h } = imageLayerBox(layer, width, height)
+      if (Math.abs(localX) <= w / 2 + pad && Math.abs(localY) <= h / 2 + pad) {
+        return layer.id
+      }
     } else {
       const half = Math.max(8, layer.size * Math.min(width, height)) / 2
       if (Math.abs(localX) <= half + pad && Math.abs(localY) <= half + pad) {
@@ -1006,7 +1117,8 @@ export function drawEditor(
     rotation: state.rotation,
     flipH: state.flipH,
     flipV: state.flipV,
-    frameIndex
+    frameIndex,
+    images: state.images
   })
 
   return { crop, width, height }
@@ -1131,7 +1243,8 @@ function drawExportFrame(
     rotation: state.rotation,
     flipH: state.flipH,
     flipV: state.flipV,
-    frameIndex
+    frameIndex,
+    images: state.images
   })
 
   return base

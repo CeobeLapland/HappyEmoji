@@ -7,7 +7,7 @@ import {
   type MouseEvent,
   type PointerEvent
 } from 'react'
-import { CircleUserRound, ClipboardPaste, ChevronLeft, ChevronRight, Compass, Copy, FilePlus2, FolderOpen, Grid3X3, Image as ImageIcon, LayoutGrid, Layers, Pencil, RotateCcw, Save, ScanText, Search, Settings, Share2, Sparkles, Star, Tag, Trash2, X } from 'lucide-react'
+import { CircleUserRound, ClipboardPaste, ChevronLeft, ChevronRight, Compass, Copy, FilePlus2, Film, FolderOpen, Grid3X3, Image as ImageIcon, LayoutGrid, Layers, Pencil, RotateCcw, Save, ScanText, Search, Settings, Share2, Sparkles, Star, Tag, Trash2, X } from 'lucide-react'
 import { App as CapacitorApp } from '@capacitor/app'
 import AssetGrid from './components/AssetGrid'
 import AssetMenu from './components/AssetMenu'
@@ -19,6 +19,9 @@ import PixelStudio from './components/PixelStudio'
 import ProfilePage from './components/ProfilePage'
 import SettingsPanel from './components/SettingsPanel'
 import SidebarCollections from './components/SidebarCollections'
+import SimilarAssets from './components/SimilarAssets'
+import SimilarFinder from './components/SimilarFinder'
+import VideoGifDialog from './components/VideoGifDialog'
 import { applyMetadataPatch, createBackup, createManifest } from './lib/backup'
 import { getOriginal } from './lib/db'
 import { ASSET_DRAG_TYPE, beginNativeAssetDrag, endNativeAssetDrag, hasDraggableAsset, hasFrameDrag, readDraggableAssetIds } from './lib/drag'
@@ -128,6 +131,7 @@ type DetailPanelProps = {
   onPixelEdit: (id: string, quick?: boolean, animated?: boolean) => void
   onDelete: (id: string) => void
   onRestore: (id: string) => void
+  onOpenAsset: (id: string) => void
 }
 
 function DetailPanel({
@@ -141,10 +145,12 @@ function DetailPanel({
   onEdit,
   onPixelEdit,
   onDelete,
-  onRestore
+  onRestore,
+  onOpenAsset
 }: DetailPanelProps) {
   const toggleFavorite = useLibrary((state) => state.toggleFavorite)
   const updateAsset = useLibrary((state) => state.updateAsset)
+  const recordUsage = useLibrary((state) => state.recordUsage)
   const renameAsset = useLibrary((state) => state.renameAsset)
   const deleteAssets = useLibrary((state) => state.deleteAssets)
   const addTag = useLibrary((state) => state.addTag)
@@ -277,6 +283,7 @@ function DetailPanel({
     setSendBusy('copy')
     try {
       await copyImageToClipboard(await payloadFromAsset(asset))
+      void recordUsage(asset.id)
       notify(
         asset.type === 'animated'
           ? '已复制首帧；动图建议用「分享」或「另存为」'
@@ -295,6 +302,7 @@ function DetailPanel({
     try {
       const path = await savePayloadAs(await payloadFromAsset(asset))
       notify(savedMessage(path))
+      if (path) void recordUsage(asset.id)
     } catch {
       notify('保存失败，请重试')
     } finally {
@@ -307,6 +315,7 @@ function DetailPanel({
     setSendBusy('share')
     try {
       await sharePayload(await payloadFromAsset(asset))
+      void recordUsage(asset.id)
       notify(shareDoneMessage(asset.type === 'animated'))
     } catch {
       notify('分享失败，请重试')
@@ -472,7 +481,15 @@ function DetailPanel({
         <dd>{asset.type === 'animated' ? '动图' : '静图'}</dd>
         <dt>{inTrash ? '删除于' : '入库'}</dt>
         <dd>{formatDate(asset.deletedAt ?? asset.createdAt)}</dd>
+        <dt>使用</dt>
+        <dd>
+          {asset.useCount
+            ? `${asset.useCount} 次${asset.lastUsedAt ? ` · 最近 ${formatDate(asset.lastUsedAt)}` : ''}`
+            : '还没用过'}
+        </dd>
       </dl>
+
+      {!inTrash && <SimilarAssets asset={asset} onOpen={onOpenAsset} />}
 
       {!inTrash && (
         <section className="detail-section">
@@ -821,6 +838,8 @@ export default function App() {
   const [pixelQuick, setPixelQuick] = useState(false)
   const [pixelAnimated, setPixelAnimated] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [similarOpen, setSimilarOpen] = useState(false)
+  const [videoGifOpen, setVideoGifOpen] = useState(false)
   const [newCanvasOpen, setNewCanvasOpen] = useState(false)
   const [collectionsOpen, setCollectionsOpen] = useState(false)
   const [autoCollectGallery, setAutoCollectGallery] = useState(readAutoCollectGallery)
@@ -1970,6 +1989,24 @@ export default function App() {
             <FilePlus2 size={14} />
             新建
           </button>
+          <button
+            className="filter-btn"
+            type="button"
+            onClick={() => setSimilarOpen(true)}
+            title="以图搜图 / 整理相似表情"
+          >
+            <Search size={14} />
+            找相似
+          </button>
+          <button
+            className="filter-btn"
+            type="button"
+            onClick={() => setVideoGifOpen(true)}
+            title="视频 / Motion Photo 转 GIF"
+          >
+            <Film size={14} />
+            视频
+          </button>
           {platform.capabilities.clipboardImage && (
             <button
               className="icon-button"
@@ -2366,6 +2403,7 @@ export default function App() {
           onPixelEdit={handlePixelEdit}
           onDelete={handleDelete}
           onRestore={handleRestore}
+          onOpenAsset={(id) => setSelectedId(id)}
         />
       ) : isMobile ? null : (
         <aside className="detail detail-placeholder">
@@ -2494,6 +2532,27 @@ export default function App() {
           autoCollectScreenshots={autoCollectScreenshots}
           onAutoCollectScreenshotsChange={handleAutoCollectScreenshotsChange}
           onScanGallery={() => scanRecentGallery(true)}
+        />
+      )}
+
+      {similarOpen && (
+        <SimilarFinder
+          onClose={() => setSimilarOpen(false)}
+          onOpenAsset={(id) => {
+            setSimilarOpen(false)
+            setView('library')
+            setSelectedId(id)
+          }}
+        />
+      )}
+
+      {videoGifOpen && (
+        <VideoGifDialog
+          onClose={() => setVideoGifOpen(false)}
+          onCreated={(id) => {
+            setVideoGifOpen(false)
+            handleSaved(id)
+          }}
         />
       )}
     </div>

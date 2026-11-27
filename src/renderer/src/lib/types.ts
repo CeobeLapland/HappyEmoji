@@ -22,6 +22,9 @@ export type Asset = {
   note: string
   ocrText?: string
   collectionIds: string[]
+  useCount?: number
+  lastUsedAt?: number
+  phash?: string
   deletedAt?: number
 }
 

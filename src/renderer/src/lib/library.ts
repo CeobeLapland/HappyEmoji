@@ -54,6 +54,7 @@ import {
 } from './image'
 import { recognizeAsset, tagCandidates } from './ocr'
 import { readTrashRetentionDays } from './prefs'
+import { computeAssetPhash, computeDHash } from './similar'
 import { assetStamp, tombstoneStamp } from './sync'
 import type { Asset, AssetConflict, Collection } from './types'
 import { decodeAnimatedWebp } from './webp'
@@ -127,6 +128,7 @@ async function importOne(file: PickedImage): Promise<ImportOutcome> {
 
   const original = new Blob([new Uint8Array(data)], { type: mime })
   const decoded = await makeThumbnail(original)
+  const phash = await computeDHash(decoded.thumb).catch(() => undefined)
   const now = Date.now()
 
   const asset: Asset = {
@@ -143,7 +145,8 @@ async function importOne(file: PickedImage): Promise<ImportOutcome> {
     favorite: false,
     tags: [],
     note: '',
-    collectionIds: []
+    collectionIds: [],
+    phash
   }
 
   await saveAsset(asset, original, decoded.thumb)
@@ -161,6 +164,7 @@ type LibraryState = {
   message: string | null
   batchProgress: { done: number; total: number } | null
   ocrProgress: { done: number; total: number } | null
+  phashProgress: { done: number; total: number } | null
   cloudSession: CloudSession | null
   cloudSyncing: boolean
   cloudError: string | null
@@ -181,6 +185,7 @@ type LibraryState = {
   trashAsset: (id: string) => Promise<void>
   restoreAsset: (id: string) => Promise<void>
   updateAsset: (id: string, patch: AssetPatch) => Promise<void>
+  recordUsage: (id: string) => Promise<void>
   renameAsset: (id: string, name: string) => Promise<void>
   restoreAssets: (ids: string[]) => Promise<void>
   deleteAssets: (ids: string[]) => Promise<void>
@@ -200,6 +205,7 @@ type LibraryState = {
   batchConvert: (ids: string[], options: BatchOptions) => Promise<void>
   ocrAsset: (id: string) => Promise<OcrResult | null>
   ocrAssets: (ids: string[], options?: { autoTag?: boolean }) => Promise<void>
+  ensurePhashes: () => Promise<void>
   batchRename: (ids: string[], prefix: string, suffix: string) => Promise<void>
   emptyTrash: () => Promise<void>
   exportLibrary: () => Promise<void>
@@ -223,6 +229,51 @@ export const useLibrary = create<LibraryState>((set, get) => {
 
   const fail = (): void => {
     set({ message: '操作失败，请重试' })
+  }
+
+  let phashTask: Promise<void> | null = null
+  const ensurePhashes = async (): Promise<void> => {
+    if (phashTask) return phashTask
+    phashTask = (async () => {
+      const all = await listAssets()
+      const missing = all.filter((asset) => !asset.phash)
+      if (missing.length === 0) return
+
+      set({ phashProgress: { done: 0, total: missing.length } })
+      let done = 0
+      for (const asset of missing) {
+        try {
+          const current = await getAsset(asset.id)
+          if (current && current.deletedAt === undefined && !current.phash) {
+            const phash = await computeAssetPhash(current)
+            if (phash) {
+              const updated: Asset = { ...current, phash }
+              await putAsset(updated)
+              set((state) => ({
+                assets: state.assets.map((item) =>
+                  item.id === current.id ? updated : item
+                )
+              }))
+            }
+          }
+        } catch {
+          // 单张失败跳过，下次再试
+        }
+        done += 1
+        if (done % 5 === 0) {
+          set({ phashProgress: { done, total: missing.length } })
+          await new Promise((resolve) => setTimeout(resolve, 0))
+        }
+      }
+      set({ phashProgress: null })
+    })()
+      .catch(() => {
+        set({ phashProgress: null })
+      })
+      .finally(() => {
+        phashTask = null
+      })
+    return phashTask
   }
 
   const runImport = async (files: PickedImage[]): Promise<void> => {
@@ -269,6 +320,7 @@ export const useLibrary = create<LibraryState>((set, get) => {
     message: null,
     batchProgress: null,
     ocrProgress: null,
+    phashProgress: null,
     cloudSession: readCloudSession(),
     cloudSyncing: false,
     cloudError: null,
@@ -291,6 +343,9 @@ export const useLibrary = create<LibraryState>((set, get) => {
         }
 
         set({ loading: false })
+        window.setTimeout(() => {
+          void ensurePhashes()
+        }, 1500)
       } catch {
         set({ loading: false, message: '图库读取失败，请重启应用再试' })
       }
@@ -298,7 +353,10 @@ export const useLibrary = create<LibraryState>((set, get) => {
 
     refreshLibrary: async () => {
       await refresh()
+      void ensurePhashes()
     },
+
+    ensurePhashes,
 
     cloudLogin: async (server, username, password) => {
       if (get().cloudSyncing) return
@@ -382,6 +440,7 @@ export const useLibrary = create<LibraryState>((set, get) => {
         saveLastCloudRev(session, result.revision)
         lastAutoSyncAt = Date.now()
         await refresh()
+        void ensurePhashes()
 
         const parts: string[] = []
         if (result.downloaded > 0) parts.push(`下载 ${result.downloaded} 张`)
@@ -564,6 +623,7 @@ export const useLibrary = create<LibraryState>((set, get) => {
       }
 
       const decoded = await makeThumbnail(blob)
+      const phash = await computeDHash(decoded.thumb).catch(() => undefined)
       const now = Date.now()
       const asset: Asset = {
         id: crypto.randomUUID(),
@@ -579,7 +639,8 @@ export const useLibrary = create<LibraryState>((set, get) => {
         favorite: false,
         tags: [],
         note: '',
-        collectionIds: []
+        collectionIds: [],
+        phash
       }
 
       await saveAsset(asset, blob, decoded.thumb)
@@ -640,6 +701,24 @@ export const useLibrary = create<LibraryState>((set, get) => {
         await refresh()
       } catch {
         fail()
+      }
+    },
+
+    recordUsage: async (id) => {
+      try {
+        const asset = await getAsset(id)
+        if (!asset || asset.deletedAt !== undefined) return
+        const updated: Asset = {
+          ...asset,
+          useCount: (asset.useCount ?? 0) + 1,
+          lastUsedAt: Date.now()
+        }
+        await putAsset(updated)
+        set((state) => ({
+          assets: state.assets.map((item) => (item.id === id ? updated : item))
+        }))
+      } catch {
+        // 使用记录失败不影响发送
       }
     },
 
@@ -913,6 +992,7 @@ export const useLibrary = create<LibraryState>((set, get) => {
               duplicate += 1
             } else {
               const decoded = await makeThumbnail(result.blob)
+              const phash = await computeDHash(decoded.thumb).catch(() => undefined)
               const suffix =
                 options.mode === 'wechat'
                   ? '微信'
@@ -933,7 +1013,8 @@ export const useLibrary = create<LibraryState>((set, get) => {
                 favorite: false,
                 tags: [],
                 note: '',
-                collectionIds: []
+                collectionIds: [],
+                phash
               }
               await saveAsset(next, result.blob, decoded.thumb)
               await deleteTombstone(hash)
@@ -1262,6 +1343,7 @@ export const useLibrary = create<LibraryState>((set, get) => {
           { saveConflicts: true }
         )
         await refresh()
+        void ensurePhashes()
 
         if (
           missing.length === 0 &&
@@ -1303,6 +1385,7 @@ export const useLibrary = create<LibraryState>((set, get) => {
         set({ message: '电脑收到备份，正在合并…' })
         const result = await restoreBackup(data)
         await refresh()
+        void ensurePhashes()
         const parts = [`新增 ${result.added} 张`]
         if (result.restored > 0) parts.push(`恢复 ${result.restored} 张`)
         parts.push(`跳过 ${result.skipped} 张重复`)
