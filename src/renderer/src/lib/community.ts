@@ -44,7 +44,14 @@ export type CommunityComment = {
   id: string
   content: string
   createdAt: number
+  parentId: string | null
+  replyToName: string | null
   author: CommunityAuthor
+}
+
+export type CommunityTag = {
+  tag: string
+  count: number
 }
 
 export type CommunityReportReason =
@@ -182,6 +189,29 @@ export async function fetchMyCommunityPosts(
   return Array.isArray(payload.items) ? payload.items : []
 }
 
+export async function fetchMyCommunityFavorites(
+  session: CloudSession
+): Promise<CommunityPost[]> {
+  const payload = await requestJson<{ ok: true; items: CommunityPost[] }>(
+    session.server,
+    '/api/my/favorites',
+    { token: session.token }
+  )
+  return Array.isArray(payload.items) ? payload.items : []
+}
+
+export async function fetchPopularCommunityTags(
+  session: CloudSession,
+  limit = 16
+): Promise<CommunityTag[]> {
+  const payload = await requestJson<{ ok: true; items: CommunityTag[] }>(
+    session.server,
+    `/api/tags/popular?limit=${Math.max(1, Math.min(30, limit))}`,
+    { token: session.token }
+  )
+  return Array.isArray(payload.items) ? payload.items : []
+}
+
 export async function fetchAdminCommunityPosts(
   session: CloudSession,
   params: {
@@ -282,7 +312,8 @@ export async function fetchCommunityComments(
 export async function addCommunityComment(
   session: CloudSession,
   postId: string,
-  content: string
+  content: string,
+  parentId?: string
 ): Promise<CommunityComment> {
   const payload = await requestJson<{ ok: true; comment: CommunityComment }>(
     session.server,
@@ -291,7 +322,7 @@ export async function addCommunityComment(
       method: 'POST',
       token: session.token,
       contentType: 'application/json',
-      body: JSON.stringify({ content })
+      body: JSON.stringify(parentId ? { content, parentId } : { content })
     }
   )
   return payload.comment

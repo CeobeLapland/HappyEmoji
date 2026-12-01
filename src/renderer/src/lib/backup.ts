@@ -1,6 +1,7 @@
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 import type { LanMetadataPatch, LanMetadataResult, LanTombstone } from '@shared/types'
 import {
+  clearLibrary,
   deleteTombstone,
   findByHash,
   getOriginal,
@@ -33,6 +34,11 @@ export type RestoreResult = {
   skipped: number
   failed: number
   collections: number
+}
+
+export type RestoreOptions = {
+  /** 先清空本地图库、回收站、草稿、墓碑与冲突副本，再用备份重建 */
+  replace?: boolean
 }
 
 const MIME_BY_FORMAT: Record<string, string> = {
@@ -233,7 +239,10 @@ export async function applyMetadataPatch(
   return { updated, collections, deleted, restored, conflicts }
 }
 
-export async function restoreBackup(data: Uint8Array): Promise<RestoreResult> {
+export async function restoreBackup(
+  data: Uint8Array,
+  options: RestoreOptions = {}
+): Promise<RestoreResult> {
   const files = unzipSync(data)
   const manifestBytes = files['manifest.json']
   if (!manifestBytes) throw new Error('备份缺少 manifest.json')
@@ -241,6 +250,16 @@ export async function restoreBackup(data: Uint8Array): Promise<RestoreResult> {
   const manifest = JSON.parse(strFromU8(manifestBytes)) as BackupManifest
   if (manifest.version !== 1 || !Array.isArray(manifest.assets)) {
     throw new Error('备份版本不支持')
+  }
+
+  if (options.replace) {
+    for (const meta of manifest.assets) {
+      const format = (meta?.format || 'png').toLowerCase()
+      if (!meta?.id || !meta.hash || !files[`images/${meta.id}.${format}`]) {
+        throw new Error('备份缺少图片文件，已取消替换，本地图库未改动')
+      }
+    }
+    await clearLibrary()
   }
 
   const existingCollections = await listCollections()

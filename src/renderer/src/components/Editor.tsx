@@ -93,6 +93,13 @@ import {
   type TextLayer
 } from '../lib/editor'
 import { decodeGif, GifTooLargeError, type DecodedGif } from '../lib/gif'
+import {
+  applyFrameCurve,
+  FRAME_CURVE_OPTIONS,
+  frameCurveLabel,
+  totalDelay,
+  type FrameCurve
+} from '../lib/frameCurve'
 import { FRAME_DRAG_TYPE } from '../lib/drag'
 import {
   deleteTextTemplate,
@@ -263,6 +270,9 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
   const [rangeStart, setRangeStart] = useState(1)
   const [rangeEnd, setRangeEnd] = useState(1)
   const [delayInput, setDelayInput] = useState('100')
+  const [frameCurve, setFrameCurve] = useState<FrameCurve>('equal')
+  const [curveStrength, setCurveStrength] = useState(0.6)
+  const [curveScope, setCurveScope] = useState<'all' | 'selection'>('all')
   const [playing, setPlaying] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [exportError, setExportError] = useState<string | null>(null)
@@ -673,6 +683,47 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
   const gifDuration = gif
     ? gif.frames.reduce((total, frame) => total + frame.delay, 0) / 1000
     : 0
+  const frameCurveIndices = useMemo(() => {
+    if (!gif) return []
+    if (curveScope === 'all') return gif.frames.map((_, index) => index)
+    return Array.from(
+      new Set(
+        frameSelection.filter((index) => index >= 0 && index < gif.frames.length)
+      )
+    ).sort((a, b) => a - b)
+  }, [gif, curveScope, frameSelection])
+  const frameCurveDelays = useMemo(
+    () =>
+      gif
+        ? applyFrameCurve(
+            gif.frames.map((frame) => frame.delay),
+            frameCurveIndices,
+            frameCurve,
+            curveStrength
+          )
+        : [],
+    [gif, frameCurveIndices, frameCurve, curveStrength]
+  )
+  const frameCurveTotal = totalDelay(frameCurveDelays)
+  const frameCurveFps =
+    frameCurveTotal > 0 ? (frameCurveDelays.length / frameCurveTotal) * 1000 : 0
+  const frameCurveChanged = Boolean(
+    gif && frameCurveDelays.some((delay, index) => delay !== gif.frames[index]?.delay)
+  )
+  const frameCurvePoints = useMemo(() => {
+    if (frameCurveDelays.length === 0) return ''
+    const max = Math.max(1, ...frameCurveDelays)
+    return frameCurveDelays
+      .map((delay, index) => {
+        const x =
+          frameCurveDelays.length === 1
+            ? 50
+            : (index / (frameCurveDelays.length - 1)) * 100
+        const y = 38 - (Math.max(0, delay) / max) * 34
+        return `${x.toFixed(2)},${y.toFixed(2)}`
+      })
+      .join(' ')
+  }, [frameCurveDelays])
   const selectedLayer = layers.find((layer) => layer.id === selectedLayerId) ?? null
   const selectedText = selectedLayer?.kind === 'text' ? selectedLayer : null
   const selectedSticker = selectedLayer?.kind === 'sticker' ? selectedLayer : null
@@ -1159,6 +1210,26 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
     if (!delay) return
     pushHistory()
     setGif({ ...gif, frames: gif.frames.map((frame) => ({ ...frame, delay })) })
+  }
+
+  function applyCurveToTimeline(): void {
+    if (!gif || frameCurveIndices.length < 2) return
+    if (!frameCurveChanged) {
+      notify('帧时长没有变化')
+      return
+    }
+    pushHistory()
+    setPlaying(false)
+    setGif({
+      ...gif,
+      frames: gif.frames.map((frame, index) => ({
+        ...frame,
+        delay: frameCurveDelays[index] ?? frame.delay
+      }))
+    })
+    notify(
+      `已把「${frameCurveLabel(frameCurve)}」应用到 ${frameCurveIndices.length} 帧`
+    )
   }
 
   function setLayerFrames(id: string, frames?: number[]): void {
@@ -2639,6 +2710,105 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
                       >
                         应用到全部帧
                       </button>
+                    </div>
+
+                    <div className="frame-curve">
+                      <div className="frame-curve-head">
+                        <span>帧节奏曲线</span>
+                        <div className="editor-options">
+                          <button
+                            className={curveScope === 'all' ? 'active' : ''}
+                            type="button"
+                            onClick={() => setCurveScope('all')}
+                          >
+                            全部帧
+                          </button>
+                          <button
+                            className={curveScope === 'selection' ? 'active' : ''}
+                            type="button"
+                            disabled={frameSelection.length < 2}
+                            onClick={() => setCurveScope('selection')}
+                          >
+                            多选帧
+                            {frameSelection.length > 1 ? ` (${frameSelection.length})` : ''}
+                          </button>
+                        </div>
+                      </div>
+                      <div className="frame-curve-presets">
+                        {FRAME_CURVE_OPTIONS.map((option) => (
+                          <button
+                            className={`frame-curve-preset ${
+                              frameCurve === option.id ? 'active' : ''
+                            }`}
+                            key={option.id}
+                            type="button"
+                            title={option.hint}
+                            onClick={() => setFrameCurve(option.id)}
+                          >
+                            {option.label}
+                          </button>
+                        ))}
+                      </div>
+                      {frameCurve !== 'equal' && (
+                        <label className="editor-slider">
+                          <span>
+                            曲线强度 <b>{Math.round(curveStrength * 100)}%</b>
+                          </span>
+                          <input
+                            type="range"
+                            min={0}
+                            max={1}
+                            step={0.05}
+                            value={curveStrength}
+                            onChange={(event) =>
+                              setCurveStrength(Number(event.target.value))
+                            }
+                          />
+                        </label>
+                      )}
+                      <div className="frame-curve-chart-wrap">
+                        <svg
+                          className="frame-curve-chart"
+                          viewBox="0 0 100 40"
+                          preserveAspectRatio="none"
+                          role="img"
+                          aria-label="帧时长曲线预览"
+                        >
+                          <line
+                            className="frame-curve-axis"
+                            x1="0"
+                            y1="38"
+                            x2="100"
+                            y2="38"
+                          />
+                          <polyline
+                            className="frame-curve-line"
+                            points={frameCurvePoints}
+                          />
+                        </svg>
+                        <span className="frame-curve-total">
+                          {frameCurveTotal > 0
+                            ? `${(frameCurveTotal / 1000).toFixed(1)} 秒 · 平均 ${frameCurveFps.toFixed(1)} FPS`
+                            : '—'}
+                        </span>
+                      </div>
+                      <div className="frame-curve-foot">
+                        <span>
+                          {curveScope === 'selection' && frameCurveIndices.length < 2
+                            ? '先在时间轴上多选至少 2 帧'
+                            : `作用 ${frameCurveIndices.length} 帧`}
+                        </span>
+                        <button
+                          className="editor-link"
+                          type="button"
+                          disabled={
+                            frameCurveIndices.length < 2 || !frameCurveChanged
+                          }
+                          onClick={applyCurveToTimeline}
+                        >
+                          应用曲线
+                        </button>
+                      </div>
                     </div>
 
                     <div className="editor-options">

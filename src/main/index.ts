@@ -15,9 +15,15 @@ import {
 import { createHash } from 'crypto'
 import { existsSync, mkdirSync, writeFileSync } from 'fs'
 import { basename, join } from 'path'
-import { mkdir, readFile, rm, writeFile } from 'fs/promises'
+import { mkdir, readdir, readFile, rm, unlink, writeFile } from 'fs/promises'
 import { pathToFileURL } from 'url'
-import type { AppSettings, HotkeyResult, PickedImage, TraySyncState } from '../shared/types'
+import type {
+  AppSettings,
+  AutoBackupResult,
+  HotkeyResult,
+  PickedImage,
+  TraySyncState
+} from '../shared/types'
 import { completeLanExport, getLanInfo, shutdownLanServer, startLanServer, stopLanServer } from './lan'
 import { recognizeImage, shutdownOcr } from './ocr'
 import { readMainSettings, updateMainSettings } from './settings'
@@ -276,6 +282,7 @@ function currentAppSettings(): AppSettings {
     clipboardHotkey: activeHotkey || settings.clipboardHotkey,
     dataDir: app.getPath('userData'),
     picturesDir: app.getPath('pictures'),
+    autoBackupDir: autoBackupDir(),
     closeToTray: settings.closeToTray,
     autoStart: loginItemEnabled(),
     autoStartAvailable: !process.env['ELECTRON_RENDERER_URL']
@@ -285,6 +292,58 @@ function currentAppSettings(): AppSettings {
 function preferredSaveDir(fallback: string): string {
   const dir = readMainSettings().defaultSaveDir
   return dir && existsSync(dir) ? dir : fallback
+}
+
+const AUTO_BACKUP_FOLDER = 'HappyEmoji 自动备份'
+
+function autoBackupDir(): string {
+  return join(preferredSaveDir(app.getPath('documents')), AUTO_BACKUP_FOLDER)
+}
+
+function safeBackupFileName(fileName: string): string {
+  const name =
+    basename(fileName)
+      .replace(/[\\/:*?"<>|]/g, '_')
+      .slice(0, 80) || 'HappyEmoji-自动备份.zip'
+  return name.toLowerCase().endsWith('.zip') ? name : `${name}.zip`
+}
+
+async function autoBackupLibrary(
+  _event: unknown,
+  data: Uint8Array,
+  fileName: string,
+  keep: number
+): Promise<AutoBackupResult> {
+  const dir = autoBackupDir()
+  await mkdir(dir, { recursive: true })
+  const target = join(dir, safeBackupFileName(fileName))
+  await writeFile(target, Buffer.from(data))
+
+  const retention = Math.max(1, Math.min(30, Math.round(Number(keep)) || 5))
+  const entries = await readdir(dir, { withFileTypes: true })
+  const backups = entries
+    .filter(
+      (entry) =>
+        entry.isFile() &&
+        entry.name.startsWith('HappyEmoji-自动备份-') &&
+        entry.name.endsWith('.zip')
+    )
+    .map((entry) => entry.name)
+    .sort()
+
+  let removed = 0
+  while (backups.length > retention) {
+    const name = backups.shift()
+    if (!name) break
+    try {
+      await unlink(join(dir, name))
+      removed += 1
+    } catch {
+      // 单个旧文件删不掉不影响本次备份
+    }
+  }
+
+  return { path: target, removed }
 }
 
 async function chooseSaveDir(): Promise<AppSettings | null> {
@@ -593,6 +652,7 @@ app.whenReady().then(() => {
   ipcMain.handle('ocr:recognize', (_event, data: Uint8Array) => recognizeImage(data))
   ipcMain.handle('dialog:save-library', saveLibrary)
   ipcMain.handle('dialog:open-library', openLibrary)
+  ipcMain.handle('backup:auto-save', autoBackupLibrary)
   ipcMain.handle('dialog:save-image', saveImage)
   ipcMain.handle('clipboard:copy-image', copyImage)
   ipcMain.handle('clipboard:copy-file', copyImageFile)
@@ -641,7 +701,13 @@ app.whenReady().then(() => {
   ipcMain.handle('settings:set-hotkey', (_event, accelerator: unknown) =>
     setClipboardHotkey(accelerator)
   )
-  ipcMain.handle('settings:open-dir', async (_event, kind: 'data' | 'save') => {
+  ipcMain.handle('settings:open-dir', async (_event, kind: 'data' | 'save' | 'auto-backup') => {
+    if (kind === 'auto-backup') {
+      const dir = autoBackupDir()
+      await mkdir(dir, { recursive: true })
+      const error = await shell.openPath(dir)
+      return !error
+    }
     const settings = readMainSettings()
     const dir = kind === 'save' ? settings.defaultSaveDir : app.getPath('userData')
     if (!dir) return false

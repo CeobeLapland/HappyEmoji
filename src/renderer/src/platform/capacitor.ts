@@ -77,6 +77,7 @@ export const capacitorPlatform: Platform = {
     dragOut: false,
     clipboardWatch: false,
     folderSettings: false,
+    autoBackup: false,
     saveToAlbum: true,
     systemShare: true,
     receiveShare: true,
@@ -158,6 +159,10 @@ export const capacitorPlatform: Platform = {
     } catch {
       return null
     }
+  },
+
+  async autoBackupLibrary() {
+    throw new Error('当前环境不支持自动备份')
   },
 
   async getSettings() {

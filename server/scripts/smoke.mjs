@@ -181,6 +181,27 @@ async function main() {
   assert(liked.status === 200 && liked.body.liked === true, '社区点赞失败')
   const favorited = await request(`/api/posts/${postId}/favorite`, { method: 'POST' }, token)
   assert(favorited.status === 200 && favorited.body.favorited === true, '社区收藏失败')
+  const favorites = await request('/api/my/favorites', {}, token)
+  assert(
+    favorites.status === 200 && favorites.body.items.some((item) => item.id === postId),
+    '我的收藏缺少刚收藏的帖子'
+  )
+  const taggedFeed = await request('/api/feed?tag=社区', {}, token)
+  assert(
+    taggedFeed.status === 200 && taggedFeed.body.items.some((item) => item.id === postId),
+    '标签筛选缺少刚发布的帖子'
+  )
+  const otherTagFeed = await request('/api/feed?tag=不存在的标签', {}, token)
+  assert(
+    !otherTagFeed.body.items.some((item) => item.id === postId),
+    '标签筛选未生效'
+  )
+  const popularTags = await request('/api/tags/popular', {}, token)
+  assert(
+    popularTags.status === 200 &&
+      popularTags.body.items.some((item) => item.tag === 'smoke' && item.count >= 1),
+    '热门标签缺少 smoke'
+  )
   const commented = await request(
     `/api/posts/${postId}/comments`,
     { method: 'POST', body: JSON.stringify({ content: '冒烟评论' }) },
@@ -188,6 +209,28 @@ async function main() {
   )
   assert(commented.status === 200 && commented.body?.ok, '社区评论失败')
   const commentId = commented.body.comment.id
+  const replied = await request(
+    `/api/posts/${postId}/comments`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ content: '冒烟回复', parentId: commentId })
+    },
+    token
+  )
+  assert(replied.status === 200 && replied.body?.ok, '回复评论失败')
+  const replyId = replied.body.comment.id
+  assert(replied.body.comment.parentId === commentId, '回复 parentId 不正确')
+  assert(
+    typeof replied.body.comment.replyToName === 'string' &&
+      replied.body.comment.replyToName.length > 0,
+    '回复缺少 replyToName'
+  )
+  const threadedComments = await request(`/api/posts/${postId}/comments`, {}, token)
+  const replyRow = threadedComments.body.items.find((item) => item.id === replyId)
+  assert(
+    replyRow && replyRow.parentId === commentId && replyRow.replyToName,
+    '评论列表未返回回复关系'
+  )
 
   const packageResponse = await fetch(`${base}/api/posts/${postId}/package`, {
     headers: { Authorization: `Bearer ${token}` }
@@ -537,7 +580,7 @@ async function main() {
       token
     )
     assert(
-      deletedGuestComment.status === 200 && deletedGuestComment.body.commentCount === 1,
+      deletedGuestComment.status === 200 && deletedGuestComment.body.commentCount === 2,
       '删除分享页评论失败'
     )
     const deletedComment = await request(
@@ -553,6 +596,10 @@ async function main() {
     assert(
       !commentsAfter.body.items.some((item) => item.id === commentId),
       '删除后评论仍存在'
+    )
+    assert(
+      !commentsAfter.body.items.some((item) => item.id === replyId),
+      '删除父评论后回复仍存在'
     )
   } else {
     const adminList = await request('/api/admin/posts', {}, token)
@@ -629,6 +676,9 @@ async function main() {
           'restore',
           'community-publish',
           'community-feed',
+          'community-favorites',
+          'community-tags',
+          'community-replies',
           'community-interactions',
           'community-package',
           'community-single',

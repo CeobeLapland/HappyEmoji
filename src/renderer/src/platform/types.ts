@@ -1,5 +1,6 @@
 import type {
   AppSettings,
+  AutoBackupResult,
   HotkeyResult,
   LanBackup,
   LanExportRequest,
@@ -36,6 +37,8 @@ export type PlatformCapabilities = {
   clipboardWatch: boolean
   /** 默认保存位置、数据目录等桌面设置 */
   folderSettings: boolean
+  /** 定时把整库写入自动备份文件夹 */
+  autoBackup: boolean
   /** 保存到系统相册 */
   saveToAlbum: boolean
   /** 系统分享面板 */
@@ -66,6 +69,11 @@ export interface Platform {
   shareFile: (data: Uint8Array, fileName: string, mime: string) => Promise<void>
   saveLibrary: (data: Uint8Array, fileName: string) => Promise<boolean>
   openLibrary: () => Promise<Uint8Array | null>
+  autoBackupLibrary: (
+    data: Uint8Array,
+    fileName: string,
+    keep: number
+  ) => Promise<AutoBackupResult>
 
   getSettings: () => Promise<AppSettings | null>
   setCloseToTray: (enabled: boolean) => Promise<AppSettings | null>
@@ -76,7 +84,7 @@ export interface Platform {
   setClipboardHotkey: (hotkey: string) => Promise<HotkeyResult | null>
   chooseSaveDir: () => Promise<AppSettings | null>
   resetSaveDir: () => Promise<AppSettings | null>
-  openSettingsDir: (kind: 'data' | 'save') => Promise<boolean>
+  openSettingsDir: (kind: 'data' | 'save' | 'auto-backup') => Promise<boolean>
   readClipboardImage: () => Promise<PickedImage | null>
   onClipboardImage: (callback: (image: PickedImage) => void) => () => void
   onClipboardEmpty: (callback: () => void) => () => void

@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 import type {
   AppSettings,
+  AutoBackupResult,
   HotkeyResult,
   LanBackup,
   LanExportRequest,
@@ -18,6 +19,12 @@ const api = {
     ipcRenderer.invoke('dialog:save-library', data, fileName),
   openLibrary: (): Promise<Uint8Array | null> =>
     ipcRenderer.invoke('dialog:open-library'),
+  autoBackupLibrary: (
+    data: Uint8Array,
+    fileName: string,
+    keep: number
+  ): Promise<AutoBackupResult> =>
+    ipcRenderer.invoke('backup:auto-save', data, fileName, keep),
   saveImage: (data: Uint8Array, fileName: string, mime: string): Promise<string | null> =>
     ipcRenderer.invoke('dialog:save-image', data, fileName, mime),
   copyImage: (data: Uint8Array, mime: string): Promise<void> =>

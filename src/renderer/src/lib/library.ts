@@ -5,6 +5,7 @@ import { applyMetadataPatch, backupFileName, createBackup, restoreBackup } from 
 import {
   CloudError,
   clearCloudSession,
+  clearCollectionDeletions,
   cloudTokenNeedsRefresh,
   forgetCollectionDeletion,
   loginAccount,
@@ -14,6 +15,7 @@ import {
   registerAccount,
   registerCloudDevice,
   rememberCollectionDeletion,
+  resetCloudSyncState,
   saveCloudSession,
   saveLastCloudRev,
   saveLastCloudSync,
@@ -209,7 +211,7 @@ type LibraryState = {
   batchRename: (ids: string[], prefix: string, suffix: string) => Promise<void>
   emptyTrash: () => Promise<void>
   exportLibrary: () => Promise<void>
-  importLibrary: () => Promise<void>
+  importLibrary: (mode?: 'merge' | 'replace') => Promise<void>
   sendLibraryToLan: (url: string, pin: string) => Promise<void>
   receiveLibraryFromLan: (url: string, pin: string) => Promise<void>
   importLanBackup: (data: Uint8Array) => Promise<void>
@@ -1179,21 +1181,40 @@ export const useLibrary = create<LibraryState>((set, get) => {
       }
     },
 
-    importLibrary: async () => {
+    importLibrary: async (mode = 'merge') => {
       try {
+        const replace = mode === 'replace'
+        if (replace && get().cloudSyncing) {
+          set({ message: '云端同步进行中，稍后再替换整库' })
+          return
+        }
         const data = await platform.openLibrary()
         if (!data) return
-        set({ message: '正在导入备份…' })
-        const result = await restoreBackup(data)
+        set({ message: replace ? '正在替换整库…' : '正在导入备份…' })
+        if (replace) {
+          const session = get().cloudSession
+          if (session) resetCloudSyncState(session)
+          clearCollectionDeletions()
+        }
+        const result = await restoreBackup(data, { replace })
         await refresh()
-        const parts = [`新增 ${result.added} 张`]
+        const parts = [`${replace ? '恢复' : '新增'} ${result.added} 张`]
         if (result.restored > 0) parts.push(`恢复 ${result.restored} 张`)
-        parts.push(`跳过 ${result.skipped} 张重复`)
+        if (result.skipped > 0) parts.push(`跳过 ${result.skipped} 张重复`)
         if (result.failed > 0) parts.push(`失败 ${result.failed} 张`)
         if (result.collections > 0) parts.push(`新建 ${result.collections} 个合集`)
-        set({ message: `导入完成：${parts.join('，')}` })
-      } catch {
-        set({ message: '导入失败，备份可能已损坏' })
+        set({
+          message: `${replace ? '替换完成' : '导入完成'}：${parts.join('，')}`
+        })
+      } catch (error) {
+        set({
+          message:
+            error instanceof Error && error.message
+              ? `${mode === 'replace' ? '替换失败' : '导入失败'}：${error.message}`
+              : mode === 'replace'
+                ? '替换失败，备份可能已损坏；本地图库可能已被清空'
+                : '导入失败，备份可能已损坏'
+        })
       }
     },
 

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
   Check,
@@ -15,6 +15,7 @@ import {
   Search,
   Shield,
   Star,
+  Tag,
   Trash2,
   X
 } from 'lucide-react'
@@ -34,7 +35,9 @@ import {
   fetchCommunityFeed,
   fetchCommunityItem,
   fetchCommunityPost,
+  fetchMyCommunityFavorites,
   fetchMyCommunityPosts,
+  fetchPopularCommunityTags,
   reportCommunityComment,
   reportCommunityPost,
   resolveAdminReport,
@@ -49,7 +52,8 @@ import {
   type CommunityPostDetail,
   type CommunityReport,
   type CommunityReportReason,
-  type CommunityAdminStats
+  type CommunityAdminStats,
+  type CommunityTag
 } from '../lib/community'
 import { getThumb } from '../lib/db'
 import { useLibrary } from '../lib/library'
@@ -127,8 +131,10 @@ export default function CommunityPage({ onOpenProfile }: Props) {
   const [query, setQuery] = useState('')
   const [activeQuery, setActiveQuery] = useState('')
   const [feedTab, setFeedTab] = useState<
-    'latest' | 'popular' | 'mine' | 'admin' | 'reports'
+    'latest' | 'popular' | 'favorites' | 'mine' | 'admin' | 'reports'
   >('latest')
+  const [activeTag, setActiveTag] = useState('')
+  const [popularTags, setPopularTags] = useState<CommunityTag[]>([])
   const [coverUrls, setCoverUrls] = useState<Record<string, string>>({})
   const isAdmin = cloudSession?.user.role === 'admin'
 
@@ -158,6 +164,8 @@ export default function CommunityPage({ onOpenProfile }: Props) {
   const [loadingPost, setLoadingPost] = useState(false)
   const [comments, setComments] = useState<CommunityComment[]>([])
   const [commentText, setCommentText] = useState('')
+  const [replyTo, setReplyTo] = useState<{ id: string; name: string } | null>(null)
+  const commentInputRef = useRef<HTMLInputElement>(null)
   const [commentBusy, setCommentBusy] = useState(false)
   const [referencing, setReferencing] = useState(false)
   const [importing, setImporting] = useState(false)
@@ -198,14 +206,58 @@ export default function CommunityPage({ onOpenProfile }: Props) {
     .slice(0, 40)
   const selectedAssetCount = publishAssetHashes.length
 
+  const commentThreads = useMemo(() => {
+    const byId = new Map(comments.map((comment) => [comment.id, comment]))
+    const rootOf = (comment: CommunityComment): CommunityComment => {
+      let current = comment
+      const seen = new Set<string>([comment.id])
+      while (current.parentId) {
+        const parent = byId.get(current.parentId)
+        if (!parent || seen.has(parent.id)) break
+        seen.add(parent.id)
+        current = parent
+      }
+      return current
+    }
+    const roots: CommunityComment[] = []
+    const replies = new Map<string, CommunityComment[]>()
+    for (const comment of comments) {
+      const root = rootOf(comment)
+      if (root.id === comment.id) {
+        roots.push(comment)
+      } else {
+        const list = replies.get(root.id) ?? []
+        list.push(comment)
+        replies.set(root.id, list)
+      }
+    }
+    return { roots, replies }
+  }, [comments])
+
+  async function loadPopularTags(): Promise<void> {
+    const session = cloudSession
+    if (!session) {
+      setPopularTags([])
+      return
+    }
+    try {
+      setPopularTags(await fetchPopularCommunityTags(session))
+    } catch {
+      // 热门标签失败不影响 Feed
+    }
+  }
+
   useEffect(() => {
     if (!cloudSession) {
       setFeed([])
       setNextBefore(null)
       setNextOffset(null)
+      setPopularTags([])
+      setActiveTag('')
       return
     }
     void loadFeed(true)
+    void loadPopularTags()
     return () => {
       for (const url of coverUrlsRef.current.values()) URL.revokeObjectURL(url)
       coverUrlsRef.current.clear()
@@ -228,7 +280,8 @@ export default function CommunityPage({ onOpenProfile }: Props) {
     reset: boolean,
     keyword = activeQuery,
     tab = feedTab,
-    adminFilter: 'all' | 'published' | 'pending' | 'hidden' = adminStatus
+    adminFilter: 'all' | 'published' | 'pending' | 'hidden' = adminStatus,
+    tag = activeTag
   ): Promise<void> {
     if (tab === 'reports') return
     const session = cloudSession
@@ -244,17 +297,21 @@ export default function CommunityPage({ onOpenProfile }: Props) {
       let items: CommunityPost[]
       let next: number | null
       let nextOffsetValue: number | null = null
-      if (tab === 'mine') {
-        items = await fetchMyCommunityPosts(session)
+      if (tab === 'mine' || tab === 'favorites') {
+        items =
+          tab === 'mine'
+            ? await fetchMyCommunityPosts(session)
+            : await fetchMyCommunityFavorites(session)
         if (keyword) {
           const value = keyword.toLowerCase()
           items = items.filter(
             (item) =>
               item.title.toLowerCase().includes(value) ||
               item.description.toLowerCase().includes(value) ||
-              item.tags.some((tag) => tag.toLowerCase().includes(value))
+              item.tags.some((tagValue) => tagValue.toLowerCase().includes(value))
           )
         }
+        if (tag) items = items.filter((item) => item.tags.includes(tag))
         next = null
       } else if (tab === 'admin') {
         const result = await fetchAdminCommunityPosts(session, {
@@ -263,11 +320,14 @@ export default function CommunityPage({ onOpenProfile }: Props) {
           before: reset ? undefined : nextBefore ?? undefined,
           limit: 20
         })
-        items = result.items
+        items = tag
+          ? result.items.filter((item) => item.tags.includes(tag))
+          : result.items
         next = result.nextBefore
       } else {
         const result = await fetchCommunityFeed(session, {
           q: keyword,
+          tag: tag || undefined,
           before: tab === 'latest' ? (reset ? undefined : nextBefore ?? undefined) : undefined,
           offset: tab === 'popular' ? (reset ? undefined : nextOffset ?? undefined) : undefined,
           limit: 12,
@@ -299,7 +359,7 @@ export default function CommunityPage({ onOpenProfile }: Props) {
   }
 
   function chooseFeedTab(
-    tab: 'latest' | 'popular' | 'mine' | 'admin' | 'reports'
+    tab: 'latest' | 'popular' | 'favorites' | 'mine' | 'admin' | 'reports'
   ): void {
     setFeedTab(tab)
     setError('')
@@ -308,6 +368,24 @@ export default function CommunityPage({ onOpenProfile }: Props) {
       return
     }
     void loadFeed(true, activeQuery, tab)
+  }
+
+  function browseTag(tag: string): void {
+    const value = tag.trim()
+    if (!value) return
+    if (selectedPostId) closePost()
+    setActiveTag(value)
+    setQuery('')
+    setActiveQuery('')
+    setFeedTab('latest')
+    setError('')
+    void loadFeed(true, '', 'latest', adminStatus, value)
+  }
+
+  function clearTag(): void {
+    setActiveTag('')
+    if (feedTab === 'reports') return
+    void loadFeed(true, activeQuery, feedTab, adminStatus, '')
   }
 
   async function loadReports(reset: boolean): Promise<void> {
@@ -500,6 +578,7 @@ export default function CommunityPage({ onOpenProfile }: Props) {
     setPost(null)
     setComments([])
     setCommentText('')
+    setReplyTo(null)
     setConfirmDelete(false)
     setEditOpen(false)
     setStatusBusy(false)
@@ -544,6 +623,7 @@ export default function CommunityPage({ onOpenProfile }: Props) {
     clearPostImages()
     setComments([])
     setCommentText('')
+    setReplyTo(null)
     setConfirmDelete(false)
     setEditOpen(false)
     setStatusBusy(false)
@@ -587,15 +667,17 @@ export default function CommunityPage({ onOpenProfile }: Props) {
       }
       setPost(next)
       setFeed((current) =>
-        current.map((item) =>
-          item.id === post.id
-            ? {
-                ...item,
-                favorited: result.favorited,
-                favoriteCount: result.favoriteCount
-              }
-            : item
-        )
+        feedTab === 'favorites' && !result.favorited
+          ? current.filter((item) => item.id !== post.id)
+          : current.map((item) =>
+              item.id === post.id
+                ? {
+                    ...item,
+                    favorited: result.favorited,
+                    favoriteCount: result.favoriteCount
+                  }
+                : item
+            )
       )
     } catch (favoriteError) {
       notify(favoriteError instanceof Error ? favoriteError.message : '收藏失败')
@@ -610,9 +692,15 @@ export default function CommunityPage({ onOpenProfile }: Props) {
     if (!session || !post || !content || commentBusy) return
     setCommentBusy(true)
     try {
-      const comment = await addCommunityComment(session, post.id, content)
+      const comment = await addCommunityComment(
+        session,
+        post.id,
+        content,
+        replyTo?.id
+      )
       setComments((current) => [...current, comment])
       setCommentText('')
+      setReplyTo(null)
       setPost((current) =>
         current ? { ...current, commentCount: current.commentCount + 1 } : current
       )
@@ -628,6 +716,63 @@ export default function CommunityPage({ onOpenProfile }: Props) {
     } finally {
       setCommentBusy(false)
     }
+  }
+
+  function startReply(comment: CommunityComment): void {
+    setReplyTo({ id: comment.id, name: comment.author.displayName })
+    window.requestAnimationFrame(() => commentInputRef.current?.focus())
+  }
+
+  function renderComment(comment: CommunityComment, isReply = false) {
+    return (
+      <div
+        className={`community-comment ${isReply ? 'is-reply' : ''}`}
+        key={comment.id}
+      >
+        <div className="community-comment-meta">
+          <strong>{comment.author.displayName}</strong>
+          {comment.replyToName && (
+            <span className="community-reply-label">回复 @{comment.replyToName}</span>
+          )}
+          <span className="community-comment-time">
+            {formatWhen(comment.createdAt)}
+          </span>
+          <button
+            className="community-comment-reply"
+            type="button"
+            title="回复这条评论"
+            onClick={() => startReply(comment)}
+          >
+            <MessageCircle size={12} />
+            回复
+          </button>
+          {comment.author.id !== cloudSession?.user.id && (
+            <button
+              className="community-comment-delete"
+              type="button"
+              title="举报评论"
+              onClick={() =>
+                openReport('comment', comment.id, comment.content.slice(0, 40))
+              }
+            >
+              <Flag size={13} />
+            </button>
+          )}
+          {isAdmin && (
+            <button
+              className="community-comment-delete"
+              type="button"
+              title="删除评论（含回复）"
+              disabled={commentDeleting === comment.id}
+              onClick={() => void removeComment(comment.id)}
+            >
+              <Trash2 size={13} />
+            </button>
+          )}
+        </div>
+        <p>{comment.content}</p>
+      </div>
+    )
   }
 
   async function importPost(): Promise<void> {
@@ -768,7 +913,25 @@ export default function CommunityPage({ onOpenProfile }: Props) {
     setCommentDeleting(commentId)
     try {
       const commentCount = await deleteCommunityComment(session, commentId)
-      setComments((current) => current.filter((comment) => comment.id !== commentId))
+      const remove = new Set([commentId])
+      let changed = true
+      while (changed) {
+        changed = false
+        for (const comment of comments) {
+          if (
+            comment.parentId &&
+            remove.has(comment.parentId) &&
+            !remove.has(comment.id)
+          ) {
+            remove.add(comment.id)
+            changed = true
+          }
+        }
+      }
+      setComments((current) =>
+        current.filter((comment) => !remove.has(comment.id))
+      )
+      if (replyTo && remove.has(replyTo.id)) setReplyTo(null)
       setPost((current) => (current ? { ...current, commentCount } : current))
       setFeed((current) =>
         current.map((item) => (item.id === post.id ? { ...item, commentCount } : item))
@@ -882,6 +1045,7 @@ export default function CommunityPage({ onOpenProfile }: Props) {
             : '图片已发布到社区'
       )
       await loadFeed(true, activeQuery, feedTab === 'reports' ? 'latest' : feedTab)
+      void loadPopularTags()
       void openPost(created.id)
     } catch (publishError) {
       notify(publishError instanceof Error ? publishError.message : '发布失败')
@@ -1097,7 +1261,22 @@ export default function CommunityPage({ onOpenProfile }: Props) {
               {post.tags.length > 0 && (
                 <div className="community-tags">
                   {post.tags.map((tag) => (
-                    <span key={tag}>{tag}</span>
+                    <span
+                      className="community-tag"
+                      key={tag}
+                      role="button"
+                      tabIndex={0}
+                      title={`查看标签「${tag}」`}
+                      onClick={() => browseTag(tag)}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter' || event.key === ' ') {
+                          event.preventDefault()
+                          browseTag(tag)
+                        }
+                      }}
+                    >
+                      {tag}
+                    </span>
                   ))}
                 </div>
               )}
@@ -1126,46 +1305,28 @@ export default function CommunityPage({ onOpenProfile }: Props) {
                 <p className="community-empty-line">还没有评论，来说两句吧。</p>
               ) : (
                 <div className="community-comment-list">
-                  {comments.map((comment) => (
-                    <div className="community-comment" key={comment.id}>
-                      <div className="community-comment-meta">
-                        <strong>{comment.author.displayName}</strong>
-                        <span>{formatWhen(comment.createdAt)}</span>
-                        {comment.author.id !== cloudSession.user.id && (
-                          <button
-                            className="community-comment-delete"
-                            type="button"
-                            title="举报评论"
-                            onClick={() =>
-                              openReport(
-                                'comment',
-                                comment.id,
-                                comment.content.slice(0, 40)
-                              )
-                            }
-                          >
-                            <Flag size={13} />
-                          </button>
-                        )}
-                        {isAdmin && (
-                          <button
-                            className="community-comment-delete"
-                            type="button"
-                            title="删除评论"
-                            disabled={commentDeleting === comment.id}
-                            onClick={() => void removeComment(comment.id)}
-                          >
-                            <Trash2 size={13} />
-                          </button>
-                        )}
-                      </div>
-                      <p>{comment.content}</p>
+                  {commentThreads.roots.map((root) => (
+                    <div className="community-comment-thread" key={root.id}>
+                      {renderComment(root)}
+                      {(commentThreads.replies.get(root.id) ?? []).map((reply) =>
+                        renderComment(reply, true)
+                      )}
                     </div>
                   ))}
                 </div>
               )}
               <div className="community-comment-form">
+                {replyTo && (
+                  <div className="community-reply-hint">
+                    <span>回复 @{replyTo.name}</span>
+                    <button type="button" onClick={() => setReplyTo(null)}>
+                      <X size={12} />
+                      取消
+                    </button>
+                  </div>
+                )}
                 <input
+                  ref={commentInputRef}
                   value={commentText}
                   onChange={(event) => setCommentText(event.target.value)}
                   onKeyDown={(event) => {
@@ -1175,7 +1336,7 @@ export default function CommunityPage({ onOpenProfile }: Props) {
                     }
                   }}
                   maxLength={500}
-                  placeholder="写一条评论…"
+                  placeholder={replyTo ? `回复 ${replyTo.name}…` : '写一条评论…'}
                   aria-label="社区评论"
                 />
                 <button
@@ -1261,6 +1422,14 @@ export default function CommunityPage({ onOpenProfile }: Props) {
           热门
         </button>
         <button
+          className={feedTab === 'favorites' ? 'active' : ''}
+          type="button"
+          onClick={() => chooseFeedTab('favorites')}
+        >
+          <Star size={13} />
+          我的收藏
+        </button>
+        <button
           className={feedTab === 'mine' ? 'active' : ''}
           type="button"
           onClick={() => chooseFeedTab('mine')}
@@ -1288,6 +1457,36 @@ export default function CommunityPage({ onOpenProfile }: Props) {
           </button>
         )}
       </div>
+
+      {popularTags.length > 0 && feedTab !== 'admin' && feedTab !== 'reports' && (
+        <div className="community-tag-strip">
+          <Tag size={14} />
+          <span>热门标签</span>
+          {popularTags.map((item) => (
+            <button
+              className={`community-tag-chip ${
+                activeTag === item.tag ? 'active' : ''
+              }`}
+              key={item.tag}
+              type="button"
+              onClick={() => browseTag(item.tag)}
+            >
+              {item.tag}
+              <em>{item.count}</em>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {activeTag && feedTab !== 'admin' && feedTab !== 'reports' && (
+        <div className="community-active-tag">
+          正在看「{activeTag}」相关帖子
+          <button type="button" onClick={clearTag}>
+            <X size={12} />
+            清除标签
+          </button>
+        </div>
+      )}
 
       {feedTab === 'admin' && (
         <div className="community-admin-bar">
@@ -1427,24 +1626,32 @@ export default function CommunityPage({ onOpenProfile }: Props) {
             <Compass size={24} />
           </div>
           <h2>
-            {activeQuery
-              ? '没有找到相关帖子'
-              : feedTab === 'mine'
-                ? '你还没有发布过帖子'
-                : feedTab === 'admin'
-                  ? '还没有可管理的帖子'
-                  : feedTab === 'popular'
-                    ? '还没有热门帖子'
-                    : '社区还没有内容'}
+            {activeTag
+              ? '这个标签下还没有帖子'
+              : activeQuery
+                ? '没有找到相关帖子'
+                : feedTab === 'favorites'
+                  ? '你还没有收藏过帖子'
+                  : feedTab === 'mine'
+                    ? '你还没有发布过帖子'
+                    : feedTab === 'admin'
+                      ? '还没有可管理的帖子'
+                      : feedTab === 'popular'
+                        ? '还没有热门帖子'
+                        : '社区还没有内容'}
           </h2>
           <p>
-            {activeQuery
-              ? '换个关键词，或者清除搜索再试。'
-              : feedTab === 'mine'
-                ? '点右上角「发布内容」，可以发布一个合集、一张或多张表情。'
-                : feedTab === 'admin'
-                  ? '这里会列出全部帖子（包括已隐藏的），可以编辑、隐藏或删除。'
-                  : '在「图库」里整理一个合集或选中一张表情，然后点右上角「发布内容」分享出来。'}
+            {activeTag
+              ? '换个标签，或者点上面的「清除标签」看看其他内容。'
+              : activeQuery
+                ? '换个关键词，或者清除搜索再试。'
+                : feedTab === 'favorites'
+                  ? '在帖子详情点收藏，之后就能在这里快速找到。'
+                  : feedTab === 'mine'
+                    ? '点右上角「发布内容」，可以发布一个合集、一张或多张表情。'
+                    : feedTab === 'admin'
+                      ? '这里会列出全部帖子（包括已隐藏的），可以编辑、隐藏或删除。'
+                      : '在「图库」里整理一个合集或选中一张表情，然后点右上角「发布内容」分享出来。'}
           </p>
         </div>
       ) : (
@@ -1483,7 +1690,26 @@ export default function CommunityPage({ onOpenProfile }: Props) {
                   {item.tags.length > 0 && (
                     <div className="community-tags">
                       {item.tags.slice(0, 4).map((tag) => (
-                        <span key={tag}>{tag}</span>
+                        <span
+                          className="community-tag"
+                          key={tag}
+                          role="button"
+                          tabIndex={0}
+                          title={`查看标签「${tag}」`}
+                          onClick={(event) => {
+                            event.stopPropagation()
+                            browseTag(tag)
+                          }}
+                          onKeyDown={(event) => {
+                            if (event.key === 'Enter' || event.key === ' ') {
+                              event.preventDefault()
+                              event.stopPropagation()
+                              browseTag(tag)
+                            }
+                          }}
+                        >
+                          {tag}
+                        </span>
                       ))}
                     </div>
                   )}

@@ -100,6 +100,24 @@ export function getDb(): Promise<IDBPDatabase<HappyDB>> {
   return dbPromise
 }
 
+export async function clearLibrary(): Promise<void> {
+  const db = await getDb()
+  const tx = db.transaction(
+    ['assets', 'blobs', 'collections', 'drafts', 'pixelDrafts', 'tombstones', 'conflicts'],
+    'readwrite'
+  )
+  await Promise.all([
+    tx.objectStore('assets').clear(),
+    tx.objectStore('blobs').clear(),
+    tx.objectStore('collections').clear(),
+    tx.objectStore('drafts').clear(),
+    tx.objectStore('pixelDrafts').clear(),
+    tx.objectStore('tombstones').clear(),
+    tx.objectStore('conflicts').clear()
+  ])
+  await tx.done
+}
+
 export async function listAssets(): Promise<Asset[]> {
   const db = await getDb()
   const all = await db.getAllFromIndex('assets', 'by-created')

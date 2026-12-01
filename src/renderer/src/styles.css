@@ -1988,6 +1988,111 @@ button {
   padding: 0;
 }
 
+.frame-curve {
+  margin: 0 0 10px;
+  padding: 9px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--surface) 72%, transparent);
+}
+
+.frame-curve-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  color: var(--ink);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.frame-curve-head .editor-options {
+  margin: 0;
+}
+
+.frame-curve-head .editor-options button {
+  padding: 2px 7px;
+  font-size: 10px;
+}
+
+.frame-curve-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 8px;
+}
+
+.frame-curve-preset {
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--muted);
+  font: inherit;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.frame-curve-preset:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.frame-curve-preset.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.frame-curve .editor-slider {
+  margin-bottom: 8px;
+}
+
+.frame-curve-chart {
+  display: block;
+  width: 100%;
+  height: 46px;
+  color: var(--accent);
+}
+
+.frame-curve-axis {
+  stroke: var(--line);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+.frame-curve-line {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.frame-curve-total {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.frame-curve-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.frame-curve-foot .editor-link {
+  padding: 0;
+}
+
 .frame-range-row {
   display: flex;
   align-items: center;
@@ -4651,6 +4756,86 @@ body {
   font-size: 9.5px;
 }
 
+.community-tags .community-tag {
+  cursor: pointer;
+}
+
+.community-tags .community-tag:hover,
+.community-tags .community-tag:focus-visible {
+  border-color: var(--accent);
+  color: var(--accent);
+  outline: none;
+}
+
+.community-tag-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 10px 0 2px;
+  color: var(--muted);
+  font-size: 10.5px;
+}
+
+.community-tag-strip > span {
+  margin-right: 2px;
+}
+
+.community-tag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--muted);
+  font: inherit;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.community-tag-chip em {
+  font-style: normal;
+  opacity: 0.65;
+}
+
+.community-tag-chip:hover,
+.community-tag-chip.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.community-active-tag {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0 2px;
+  color: var(--muted);
+  font-size: 10.5px;
+}
+
+.community-active-tag button {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--muted);
+  font: inherit;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.community-active-tag button:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 .community-card-stats {
   display: flex;
   gap: 12px;
@@ -4957,6 +5142,7 @@ body {
 .community-comment-meta {
   display: flex;
   align-items: baseline;
+  flex-wrap: wrap;
   gap: 10px;
 }
 
@@ -4964,10 +5150,41 @@ body {
   font-size: 11.5px;
 }
 
-.community-comment-meta span {
+.community-comment-meta .community-comment-time {
   margin-left: auto;
   color: var(--muted);
   font-size: 9.5px;
+}
+
+.community-reply-label {
+  color: var(--accent);
+  font-size: 9.5px;
+}
+
+.community-comment-reply {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 6px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 9.5px;
+  cursor: pointer;
+}
+
+.community-comment-reply:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.community-comment.is-reply {
+  margin-left: 18px;
+  padding: 6px 0 6px 10px;
+  border-top: 0;
+  border-left: 2px solid var(--line);
 }
 
 .community-comment-delete {
@@ -5009,8 +5226,35 @@ body {
 
 .community-comment-form {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   margin-top: 14px;
+}
+
+.community-reply-hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-basis: 100%;
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 10.5px;
+}
+
+.community-reply-hint button {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-size: 10px;
+  cursor: pointer;
 }
 
 .community-comment-form input {

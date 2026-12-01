@@ -183,7 +183,8 @@ const postCreateSchema = z.object({
 })
 
 const commentCreateSchema = z.object({
-  content: z.string().trim().min(1).max(500)
+  content: z.string().trim().min(1).max(500),
+  parentId: z.string().trim().min(1).max(80).optional()
 })
 
 const guestCommentSchema = z.object({
@@ -322,6 +323,8 @@ function publicComments(postId: string): {
   content: string
   createdAt: number
   authorName: string
+  parentId: string | null
+  replyToName: string | null
 }[] {
   const rows = db
     .prepare(
@@ -333,12 +336,39 @@ function publicComments(postId: string): {
     )
     .all(postId) as (CommentRow & { display_name: string | null })[]
 
+  const authorById = new Map(
+    rows.map((row) => [
+      row.id,
+      row.display_name || row.author_name || '匿名用户'
+    ])
+  )
+
   return rows.map((row) => ({
     id: row.id,
     content: row.content,
     createdAt: Number(row.created_at),
-    authorName: row.display_name || row.author_name || '匿名用户'
+    authorName: row.display_name || row.author_name || '匿名用户',
+    parentId: row.parent_id ?? null,
+    replyToName: row.parent_id ? (authorById.get(row.parent_id) ?? null) : null
   }))
+}
+
+function commentThreadIds(rootId: string, onlyVisible = false): string[] {
+  const ids: string[] = []
+  let frontier = [rootId]
+  while (frontier.length > 0) {
+    ids.push(...frontier)
+    const placeholders = frontier.map(() => '?').join(',')
+    const rows = db
+      .prepare(
+        `SELECT id FROM comments WHERE parent_id IN (${placeholders})${
+          onlyVisible ? " AND status = 'visible'" : ''
+        }`
+      )
+      .all(...frontier) as { id: string }[]
+    frontier = rows.map((row) => row.id)
+  }
+  return ids
 }
 
 function requireAdmin(request: FastifyRequest, reply: FastifyReply): UserRow | null {
@@ -1008,6 +1038,29 @@ function registerCommunityRoutes(app: FastifyInstance): void {
     return { ok: true, items, nextBefore, nextOffset }
   })
 
+  app.get('/api/tags/popular', async (request, reply) => {
+    const payload = requireUser(request, reply)
+    if (!payload) return
+    const limit = Math.min(
+      Math.max(Number((request.query as { limit?: string }).limit) || 16, 1),
+      30
+    )
+    const rows = db
+      .prepare("SELECT tags FROM posts WHERE status = 'published'")
+      .all() as { tags: string }[]
+    const counts = new Map<string, number>()
+    for (const row of rows) {
+      for (const tag of parseStringArray(row.tags)) {
+        counts.set(tag, (counts.get(tag) ?? 0) + 1)
+      }
+    }
+    const items = Array.from(counts.entries())
+      .map(([tag, count]) => ({ tag, count }))
+      .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag))
+      .slice(0, limit)
+    return { ok: true, items }
+  })
+
   app.get('/api/posts/:id', async (request, reply) => {
     const payload = requireUser(request, reply)
     if (!payload) return
@@ -1214,6 +1267,12 @@ function registerCommunityRoutes(app: FastifyInstance): void {
          ORDER BY c.created_at ASC`
       )
       .all(post.id) as (CommentRow & { display_name: string | null })[]
+    const authorById = new Map(
+      rows.map((row) => [
+        row.id,
+        row.display_name || row.author_name || '匿名用户'
+      ])
+    )
 
     return {
       ok: true,
@@ -1221,6 +1280,8 @@ function registerCommunityRoutes(app: FastifyInstance): void {
         id: row.id,
         content: row.content,
         createdAt: Number(row.created_at),
+        parentId: row.parent_id ?? null,
+        replyToName: row.parent_id ? (authorById.get(row.parent_id) ?? null) : null,
         author: {
           id: row.user_id,
           displayName: row.display_name || row.author_name || '匿名用户'
@@ -1241,12 +1302,25 @@ function registerCommunityRoutes(app: FastifyInstance): void {
     const body = parseZod(commentCreateSchema, request.body, reply)
     if (!body) return
 
+    const parentId = body.parentId ?? null
+    let replyToName: string | null = null
+    if (parentId) {
+      const parent = db
+        .prepare('SELECT * FROM comments WHERE id = ? AND post_id = ?')
+        .get(parentId, post.id) as CommentRow | undefined
+      if (!parent || parent.status !== 'visible') {
+        return reply.code(400).send({ ok: false, error: '回复的评论不存在或已删除' })
+      }
+      const parentUser = getUser(parent.user_id)
+      replyToName = parentUser?.display_name || parent.author_name || '匿名用户'
+    }
+
     const id = randomUUID()
     const now = Date.now()
     db.prepare(
-      `INSERT INTO comments (id, post_id, user_id, author_name, content, status, created_at)
-       VALUES (?, ?, ?, ?, ?, 'visible', ?)`
-    ).run(id, post.id, user.id, user.display_name, body.content, now)
+      `INSERT INTO comments (id, post_id, user_id, author_name, content, status, parent_id, created_at)
+       VALUES (?, ?, ?, ?, ?, 'visible', ?, ?)`
+    ).run(id, post.id, user.id, user.display_name, body.content, parentId, now)
     db.prepare('UPDATE posts SET comment_count = comment_count + 1 WHERE id = ?').run(post.id)
 
     return {
@@ -1255,6 +1329,8 @@ function registerCommunityRoutes(app: FastifyInstance): void {
         id,
         content: body.content,
         createdAt: now,
+        parentId,
+        replyToName,
         author: { id: user.id, displayName: user.display_name }
       }
     }
@@ -1333,6 +1409,20 @@ function registerCommunityRoutes(app: FastifyInstance): void {
     if (!payload) return
     const rows = db
       .prepare('SELECT * FROM posts WHERE user_id = ? ORDER BY created_at DESC')
+      .all(payload.uid) as PostRow[]
+    return { ok: true, items: rows.map((row) => postSummary(row, payload.uid)) }
+  })
+
+  app.get('/api/my/favorites', async (request, reply) => {
+    const payload = requireUser(request, reply)
+    if (!payload) return
+    const rows = db
+      .prepare(
+        `SELECT p.* FROM post_favorites f
+         JOIN posts p ON p.id = f.post_id
+         WHERE f.user_id = ? AND p.status = 'published'
+         ORDER BY f.created_at DESC LIMIT 200`
+      )
       .all(payload.uid) as PostRow[]
     return { ok: true, items: rows.map((row) => postSummary(row, payload.uid)) }
   })
@@ -1515,10 +1605,18 @@ function registerCommunityRoutes(app: FastifyInstance): void {
       .get(commentId) as CommentRow | undefined
     if (!comment) return reply.code(404).send({ ok: false, error: '评论不存在' })
 
-    db.prepare('DELETE FROM comments WHERE id = ?').run(comment.id)
+    const ids = commentThreadIds(comment.id)
+    const placeholders = ids.map(() => '?').join(',')
+    const visible = db
+      .prepare(
+        `SELECT COUNT(*) AS count FROM comments WHERE id IN (${placeholders}) AND status = 'visible'`
+      )
+      .get(...ids) as { count: number }
+    const remove = db.prepare('DELETE FROM comments WHERE id = ?')
+    for (const id of ids) remove.run(id)
     db.prepare(
-      'UPDATE posts SET comment_count = MAX(comment_count - 1, 0) WHERE id = ?'
-    ).run(comment.post_id)
+      'UPDATE posts SET comment_count = MAX(comment_count - ?, 0) WHERE id = ?'
+    ).run(Number(visible?.count ?? 0), comment.post_id)
     const row = db
       .prepare('SELECT comment_count FROM posts WHERE id = ?')
       .get(comment.post_id) as { comment_count: number } | undefined
@@ -1630,10 +1728,12 @@ function registerCommunityRoutes(app: FastifyInstance): void {
           .prepare('SELECT * FROM comments WHERE id = ?')
           .get(report.target_id) as CommentRow | undefined
         if (comment && comment.status === 'visible') {
-          db.prepare("UPDATE comments SET status = 'hidden' WHERE id = ?").run(comment.id)
+          const ids = commentThreadIds(comment.id, true)
+          const hide = db.prepare("UPDATE comments SET status = 'hidden' WHERE id = ?")
+          for (const id of ids) hide.run(id)
           db.prepare(
-            'UPDATE posts SET comment_count = MAX(comment_count - 1, 0) WHERE id = ?'
-          ).run(comment.post_id)
+            'UPDATE posts SET comment_count = MAX(comment_count - ?, 0) WHERE id = ?'
+          ).run(ids.length, comment.post_id)
         }
       }
       db.prepare(
@@ -1722,7 +1822,11 @@ function registerCommunityRoutes(app: FastifyInstance): void {
                 comment.authorName
               )}</strong><span>${escapeHtml(
                 new Date(comment.createdAt).toLocaleString('zh-CN')
-              )}</span></div><p>${escapeHtml(comment.content)}</p></div>`
+              )}</span></div><p>${
+                comment.replyToName
+                  ? `<span class="reply-to">回复 @${escapeHtml(comment.replyToName)}</span>`
+                  : ''
+              }${escapeHtml(comment.content)}</p></div>`
           )
           .join('')
       : '<p class="comment-empty">还没有评论，来抢沙发。</p>'
@@ -1758,6 +1862,7 @@ ${imageUrl ? `<meta property="og:image" content="${escapeHtml(imageUrl)}" />` : 
   .comment-meta { display: flex; justify-content: space-between; gap: 10px; margin-bottom: 4px; color: #8d8578; font-size: 12px; }
   .comment-meta strong { color: #5b544a; }
   .comment p { margin: 0; line-height: 1.6; font-size: 13.5px; white-space: pre-wrap; word-break: break-word; }
+  .reply-to { color: #c45c4a; margin-right: 4px; }
   .comment-empty { color: #a39c8f; font-size: 13px; }
   .comment-form { display: grid; gap: 8px; margin-top: 16px; }
   .comment-form input, .comment-form textarea { width: 100%; padding: 9px 11px; border: 1px solid #e3dccf; border-radius: 9px; background: #fffdf8; color: #2f2a24; font: inherit; }

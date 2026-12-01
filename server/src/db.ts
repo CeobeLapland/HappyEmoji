@@ -83,6 +83,7 @@ export type CommentRow = {
   author_name: string
   content: string
   status: string
+  parent_id: string | null
   created_at: number
 }
 
@@ -245,6 +246,7 @@ db.exec(`
     author_name TEXT NOT NULL DEFAULT '',
     content TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'visible',
+    parent_id TEXT,
     created_at INTEGER NOT NULL
   );
 
@@ -288,6 +290,9 @@ if (!postColumns.some((column) => column.name === 'import_count')) {
 const commentColumns = db.prepare('PRAGMA table_info(comments)').all() as { name: string }[]
 if (!commentColumns.some((column) => column.name === 'author_name')) {
   db.exec("ALTER TABLE comments ADD COLUMN author_name TEXT NOT NULL DEFAULT ''")
+}
+if (!commentColumns.some((column) => column.name === 'parent_id')) {
+  db.exec('ALTER TABLE comments ADD COLUMN parent_id TEXT')
 }
 
 export function getRevision(userId: string): number {

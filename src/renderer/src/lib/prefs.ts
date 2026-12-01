@@ -178,3 +178,48 @@ export function readLanPin(): string {
 export function saveLanPin(value: string): void {
   window.localStorage.setItem(LAN_PIN_KEY, value)
 }
+
+const AUTO_BACKUP_KEY = 'happyemoji:auto-backup'
+const AUTO_BACKUP_KEEP_DEFAULT = 5
+
+export type AutoBackupPrefs = {
+  enabled: boolean
+  keep: number
+  lastAt: number
+  lastPath: string
+  error: string
+}
+
+function defaultAutoBackupPrefs(): AutoBackupPrefs {
+  return { enabled: false, keep: AUTO_BACKUP_KEEP_DEFAULT, lastAt: 0, lastPath: '', error: '' }
+}
+
+export function readAutoBackupPrefs(): AutoBackupPrefs {
+  try {
+    const raw = window.localStorage.getItem(AUTO_BACKUP_KEY)
+    if (!raw) return defaultAutoBackupPrefs()
+    const parsed = JSON.parse(raw) as Partial<AutoBackupPrefs>
+    const keep = Math.round(Number(parsed.keep))
+    return {
+      enabled: Boolean(parsed.enabled),
+      keep: Number.isFinite(keep)
+        ? Math.max(2, Math.min(20, keep))
+        : AUTO_BACKUP_KEEP_DEFAULT,
+      lastAt: Number(parsed.lastAt) || 0,
+      lastPath: typeof parsed.lastPath === 'string' ? parsed.lastPath : '',
+      error: typeof parsed.error === 'string' ? parsed.error : ''
+    }
+  } catch {
+    return defaultAutoBackupPrefs()
+  }
+}
+
+export function saveAutoBackupPrefs(patch: Partial<AutoBackupPrefs>): AutoBackupPrefs {
+  const next = { ...readAutoBackupPrefs(), ...patch }
+  try {
+    window.localStorage.setItem(AUTO_BACKUP_KEY, JSON.stringify(next))
+  } catch {
+    // 本地存储写满时不阻塞设置保存，自动备份状态只在本次会话生效。
+  }
+  return next
+}

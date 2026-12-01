@@ -1,14 +1,16 @@
 import { useEffect, useState } from 'react'
-import { Database, Download, FolderOpen, Upload, X } from 'lucide-react'
+import { Database, Download, FolderOpen, X } from 'lucide-react'
 import type { AppSettings, LanInfo } from '../../../shared/types'
 import type { ExportPreset } from '../lib/editor'
 import { useLibrary } from '../lib/library'
 import { platform } from '../platform'
+import { runAutoBackup } from '../lib/autoBackup'
 import {
   ACCENT_PRESETS,
   applyAppearance,
   formatHotkey,
   readAccentColor,
+  readAutoBackupPrefs,
   readAutoDraft,
   readDefaultExportPreset,
   readLanAddress,
@@ -16,12 +18,14 @@ import {
   readThemeMode,
   readTrashRetentionDays,
   saveAccentColor,
+  saveAutoBackupPrefs,
   saveAutoDraft,
   saveDefaultExportPreset,
   saveLanAddress,
   saveLanPin,
   saveThemeMode,
   saveTrashRetentionDays,
+  type AutoBackupPrefs,
   type ThemeMode
 } from '../lib/prefs'
 
@@ -83,9 +87,11 @@ export default function SettingsPanel({
   const purgeExpiredTrash = useLibrary((state) => state.purgeExpiredTrash)
   const notify = useLibrary((state) => state.notify)
 
-  const [busy, setBusy] = useState<'export' | 'import' | null>(null)
+  const [busy, setBusy] = useState<'export' | 'import' | 'replace' | 'auto' | null>(null)
   const [dirBusy, setDirBusy] = useState(false)
   const [settings, setSettings] = useState<AppSettings | null>(null)
+  const [replaceConfirm, setReplaceConfirm] = useState(false)
+  const [autoBackup, setAutoBackup] = useState<AutoBackupPrefs>(readAutoBackupPrefs)
   const [hotkeyRecording, setHotkeyRecording] = useState(false)
   const [hotkeyBusy, setHotkeyBusy] = useState(false)
   const [trashRetention, setTrashRetention] = useState(readTrashRetentionDays)
@@ -223,9 +229,17 @@ export default function SettingsPanel({
     }
   }
 
-  async function handleOpenDir(kind: 'data' | 'save'): Promise<void> {
+  async function handleOpenDir(kind: 'data' | 'save' | 'auto-backup'): Promise<void> {
     const opened = await platform.openSettingsDir(kind)
-    if (!opened) notify(kind === 'data' ? '打开数据目录失败' : '先选择默认保存位置')
+    if (!opened) {
+      notify(
+        kind === 'data'
+          ? '打开数据目录失败'
+          : kind === 'auto-backup'
+            ? '打开自动备份目录失败'
+            : '先选择默认保存位置'
+      )
+    }
   }
 
   async function toggleCloseToTray(): Promise<void> {
@@ -375,11 +389,48 @@ export default function SettingsPanel({
     }
   }
 
-  async function handleImport() {
+  async function handleImport(mode: 'merge' | 'replace') {
     if (busy) return
-    setBusy('import')
+    setBusy(mode === 'replace' ? 'replace' : 'import')
     try {
-      await importLibrary()
+      await importLibrary(mode)
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  function toggleAutoBackup(): void {
+    const next = saveAutoBackupPrefs({ enabled: !autoBackup.enabled })
+    setAutoBackup(next)
+    if (next.enabled) void handleAutoBackupNow()
+    else notify('已关闭自动备份，已有备份文件不会删除')
+  }
+
+  function chooseAutoBackupKeep(value: number): void {
+    setAutoBackup(saveAutoBackupPrefs({ keep: value }))
+  }
+
+  async function handleAutoBackupNow(): Promise<void> {
+    if (busy) return
+    setBusy('auto')
+    try {
+      const result = await runAutoBackup(true)
+      setAutoBackup(readAutoBackupPrefs())
+      if (result.ok) {
+        notify(
+          result.removed
+            ? `已自动备份整库，并清理 ${result.removed} 份旧备份`
+            : '已自动备份整库'
+        )
+      } else if (result.reason === 'empty') {
+        notify('当前图库还没有表情，无需备份')
+      } else if (result.reason === 'unsupported') {
+        notify('当前环境不支持自动备份')
+      } else if (result.reason === 'running') {
+        notify('正在备份，稍后再试')
+      } else {
+        notify(result.error ? `自动备份失败：${result.error}` : '自动备份失败')
+      }
     } finally {
       setBusy(null)
     }
@@ -938,18 +989,88 @@ export default function SettingsPanel({
           <div className="settings-row">
             <div>
               <strong>导入整库</strong>
-              <p>从备份 zip 合并到当前库，重复图片会跳过，合集按名称合并。</p>
+              <p>合并会按 hash 去重、合集按名称合并；替换会先清空当前图库再用备份重建。</p>
             </div>
-            <button
-              className="settings-btn"
-              type="button"
-              onClick={() => void handleImport()}
-              disabled={busy !== null}
-            >
-              <Upload size={14} />
-              {busy === 'import' ? '导入中…' : '导入'}
-            </button>
+            <div className="settings-segment">
+              <button
+                type="button"
+                onClick={() => void handleImport('merge')}
+                disabled={busy !== null}
+              >
+                {busy === 'import' ? '导入中…' : '合并导入'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setReplaceConfirm(true)}
+                disabled={busy !== null}
+              >
+                {busy === 'replace' ? '替换中…' : '替换导入'}
+              </button>
+            </div>
           </div>
+          {platform.capabilities.autoBackup && (
+            <>
+              <div className="settings-row">
+                <div>
+                  <strong>自动备份</strong>
+                  <p>
+                    每天首次打开或回到应用时，把整库导出到默认保存位置下的「HappyEmoji
+                    自动备份」文件夹；只保留最近几份。
+                  </p>
+                  <span className="settings-path">
+                    {autoBackup.lastAt
+                      ? `上次 ${new Date(autoBackup.lastAt).toLocaleString('zh-CN')}`
+                      : '还没有自动备份'}
+                    {settings?.autoBackupDir ? ` · ${settings.autoBackupDir}` : ''}
+                  </span>
+                  {autoBackup.error && (
+                    <p className="settings-note">上次失败：{autoBackup.error}</p>
+                  )}
+                </div>
+                <div className="settings-segment">
+                  <button
+                    className={autoBackup.enabled ? 'active' : ''}
+                    type="button"
+                    aria-pressed={autoBackup.enabled}
+                    onClick={toggleAutoBackup}
+                  >
+                    {autoBackup.enabled ? '已开启' : '已关闭'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy !== null}
+                    onClick={() => void handleAutoBackupNow()}
+                  >
+                    {busy === 'auto' ? '备份中…' : '立即备份'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleOpenDir('auto-backup')}
+                  >
+                    打开
+                  </button>
+                </div>
+              </div>
+              <div className="settings-row">
+                <div>
+                  <strong>自动备份保留份数</strong>
+                  <p>超过份数后自动删除最早的自动备份，手动导出的 zip 不受影响。</p>
+                </div>
+                <div className="settings-segment">
+                  {[3, 5, 10].map((value) => (
+                    <button
+                      className={autoBackup.keep === value ? 'active' : ''}
+                      key={value}
+                      type="button"
+                      onClick={() => chooseAutoBackupKeep(value)}
+                    >
+                      {value} 份
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </>
+          )}
           <p className="settings-note">
             当前库 {assets.length} 张 · 原图约 {formatBytes(libraryBytes)}；回收站 {trash.length}{' '}
             张 · 约 {formatBytes(trashBytes)}。备份不含回收站，包含原图与缩略图。
@@ -976,6 +1097,43 @@ export default function SettingsPanel({
           </div>
         </section>
       </div>
+
+      {replaceConfirm && (
+        <div
+          className="editor-confirm-backdrop"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setReplaceConfirm(false)
+          }}
+        >
+          <div className="editor-confirm">
+            <h4>替换整库？</h4>
+            <p>
+              当前图库、回收站、编辑草稿、删除墓碑与冲突副本都会被清空，再用备份内容重建。操作不可撤销。
+              已登录云端时，下次同步仍可能把云端内容重新拉回本地。
+            </p>
+            <div className="editor-confirm-actions">
+              <button
+                className="editor-tool"
+                type="button"
+                onClick={() => setReplaceConfirm(false)}
+              >
+                取消
+              </button>
+              <button
+                className="primary"
+                type="button"
+                disabled={busy !== null}
+                onClick={() => {
+                  setReplaceConfirm(false)
+                  void handleImport('replace')
+                }}
+              >
+                替换并导入
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

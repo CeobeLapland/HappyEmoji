@@ -12,6 +12,7 @@ const webPlatform: Platform = {
     dragOut: false,
     clipboardWatch: false,
     folderSettings: false,
+    autoBackup: false,
     saveToAlbum: false,
     systemShare: false,
     receiveShare: false,
@@ -34,6 +35,9 @@ const webPlatform: Platform = {
   },
   saveLibrary: async () => false,
   openLibrary: async () => null,
+  autoBackupLibrary: async () => {
+    throw new Error('当前环境不支持自动备份')
+  },
   getSettings: async () => null,
   setCloseToTray: async () => null,
   setAutoStart: async () => null,

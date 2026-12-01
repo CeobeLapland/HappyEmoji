@@ -23,6 +23,7 @@ import SimilarAssets from './components/SimilarAssets'
 import SimilarFinder from './components/SimilarFinder'
 import VideoGifDialog from './components/VideoGifDialog'
 import { applyMetadataPatch, createBackup, createManifest } from './lib/backup'
+import { maybeAutoBackup } from './lib/autoBackup'
 import { getOriginal } from './lib/db'
 import { ASSET_DRAG_TYPE, beginNativeAssetDrag, endNativeAssetDrag, hasDraggableAsset, hasFrameDrag, readDraggableAssetIds } from './lib/drag'
 import {
@@ -51,7 +52,7 @@ import {
   saveGalleryScanAt,
   saveShowCardName
 } from './lib/prefs'
-import { matchesSearchTokens, tokenizeQuery } from './lib/search'
+import { matchesSearchFilters, matchesSearchTokens, parseSearchQuery } from './lib/search'
 import { tagCandidates } from './lib/ocr'
 import {
   copyImageToClipboard,
@@ -874,6 +875,23 @@ export default function App() {
   }, [load, maybeAutoSync])
 
   useEffect(() => {
+    if (!platform.capabilities.autoBackup) return
+    const startup = window.setTimeout(() => {
+      void maybeAutoBackup()
+    }, 8000)
+    const timer = window.setInterval(
+      () => {
+        void maybeAutoBackup()
+      },
+      30 * 60 * 1000
+    )
+    return () => {
+      window.clearTimeout(startup)
+      window.clearInterval(timer)
+    }
+  }, [])
+
+  useEffect(() => {
     if (!platform.capabilities.tray) return
     platform.setTrayState({
       loggedIn: Boolean(cloudSession),
@@ -947,9 +965,13 @@ export default function App() {
   useEffect(() => {
     const handleFocus = () => {
       void maybeAutoSync()
+      void maybeAutoBackup()
     }
     const handleVisibility = () => {
-      if (document.visibilityState === 'visible') void maybeAutoSync()
+      if (document.visibilityState === 'visible') {
+        void maybeAutoSync()
+        void maybeAutoBackup()
+      }
     }
     window.addEventListener('focus', handleFocus)
     document.addEventListener('visibilitychange', handleVisibility)
@@ -1204,7 +1226,7 @@ export default function App() {
   }, [selectMode, selectedIds, assets])
 
   const filtered = useMemo(() => {
-    const tokens = tokenizeQuery(query)
+    const parsed = parseSearchQuery(query)
     const items = all.filter((asset) => {
       if (view === 'library' && favoriteOnly && !asset.favorite) return false
       if (
@@ -1221,7 +1243,8 @@ export default function App() {
       ) {
         return false
       }
-      return matchesSearchTokens(asset, tokens)
+      if (!matchesSearchFilters(asset, parsed.filters)) return false
+      return matchesSearchTokens(asset, parsed.tokens)
     })
 
     return sortAssets(items, sort)
@@ -1946,8 +1969,8 @@ export default function App() {
                     setSearchHistory(rememberSearch(query))
                   }
                 }}
-                placeholder="搜名称、标签、备注、图中文字；支持空格分词与拼音"
-                title="支持多个关键词（空格分隔）、拼音全拼与首字母，例如 wuyu 或 wy"
+                placeholder="搜名称、标签、备注；支持 tag:猫 size:>500k fav:"
+                title="支持空格分词、拼音，以及 tag:猫、fav:、gif:、size:>500k、before:2026-01 这样的语法"
               />
             </div>
             {searchFocused && !query.trim() && searchHistory.length > 0 && (

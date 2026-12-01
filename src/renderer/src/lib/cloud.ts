@@ -153,6 +153,11 @@ export function saveLastCloudRev(session: CloudSession, revision: number): void 
   window.localStorage.setItem(lastRevKey(session), String(Math.floor(revision)))
 }
 
+export function resetCloudSyncState(session: CloudSession): void {
+  window.localStorage.removeItem(lastSyncKey(session))
+  window.localStorage.removeItem(lastRevKey(session))
+}
+
 export function readCollectionDeletions(): CollectionDeletion[] {
   try {
     const raw = window.localStorage.getItem(COLLECTION_DELETIONS_KEY)
@@ -186,6 +191,10 @@ export function forgetCollectionDeletion(name: string): void {
   if (!value) return
   const list = readCollectionDeletions().filter((item) => item.name !== value)
   window.localStorage.setItem(COLLECTION_DELETIONS_KEY, JSON.stringify(list))
+}
+
+export function clearCollectionDeletions(): void {
+  window.localStorage.removeItem(COLLECTION_DELETIONS_KEY)
 }
 
 export function cloudDeviceId(): string {

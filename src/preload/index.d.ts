@@ -1,5 +1,6 @@
 import type {
   AppSettings,
+  AutoBackupResult,
   HotkeyResult,
   LanBackup,
   LanExportRequest,
@@ -16,6 +17,11 @@ declare global {
       ocrImage: (data: Uint8Array) => Promise<OcrResult>
       saveLibrary: (data: Uint8Array, fileName: string) => Promise<boolean>
       openLibrary: () => Promise<Uint8Array | null>
+      autoBackupLibrary: (
+        data: Uint8Array,
+        fileName: string,
+        keep: number
+      ) => Promise<AutoBackupResult>
       saveImage: (data: Uint8Array, fileName: string, mime: string) => Promise<string | null>
       copyImage: (data: Uint8Array, mime: string) => Promise<void>
       copyFile: (data: Uint8Array, fileName: string, mime: string) => Promise<void>
@@ -34,7 +40,7 @@ declare global {
       chooseSaveDir: () => Promise<AppSettings | null>
       resetSaveDir: () => Promise<AppSettings>
       setClipboardHotkey: (accelerator: string) => Promise<HotkeyResult>
-      openSettingsDir: (kind: 'data' | 'save') => Promise<boolean>
+      openSettingsDir: (kind: 'data' | 'save' | 'auto-backup') => Promise<boolean>
       startLanServer: () => Promise<LanInfo>
       stopLanServer: () => Promise<void>
       getLanInfo: () => Promise<LanInfo | null>

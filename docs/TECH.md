@@ -166,6 +166,8 @@ favorite, useCount?, lastUsedAt?, phash?, deletedAt?
 - 帧时间轴支持 Ctrl 多选、Shift 连选、拖动排序、复制、删除、左右移动与逐帧时长。帧结构变化时同步重映射所有 `frames`：复制会把原帧标注带到副本，删除会移除指向该帧的标注，移动/拖动排序会交换序号；找不到归属的逐帧标注会被丢弃。
 - 帧拖动使用自定义 MIME `application/x-happyemoji-frame`，根节点识别后不触发导入覆盖层；拖动排序同样进入撤销历史，快照包含 `gif`、`frameIndex` 与 `frameSelection`。
 - 撤销/重做快照同时保存 `layers`、`mosaic`、`gif`、`frameIndex` 与 `frameSelection`，所以帧增删、排序、时长和标注范围调整都能整体回退；草稿仍只持久化图层与马赛克（含帧序号），不保存帧结构。
+- 帧节奏曲线抽到 `lib/frameCurve.ts` 纯函数：按帧在区间中的位置 `t` 生成权重，强度 `s` 在匀速与目标曲线之间混合；匀速权重全 1，慢起 `1 - s*t`，慢收 `1 - s*(1-t)`，两头慢 `1 - s*(1-2|t-0.5|)`，中间慢 `1 + s*(1-2|t-0.5|)`。
+- 应用时只取全部帧或多选帧，把这些帧当前 `delay` 的总和按权重重新分配，单帧夹到最低 20ms，未选帧保持原时长；预览用 SVG 折线画出全部帧的最终时长并显示总时长/平均 FPS。应用走 `pushHistory()` + `setGif()`，和现有单帧时长编辑共用撤销/重做与草稿链路。
 - GIF 编码用 `gifenc`：逐帧量化成 256/128/64/32 色，`rgba4444 + oneBitAlpha` 保留 1 位透明；透明色调到调色板第 0 位，配合背景索引 0 避免 disposal 2 时出现底色。
 - 微信规格先按 1:1 裁成 240×240，再从少到多尝试降色与隔帧采样（合并被跳过帧的 delay，保持总时长），直到 ≤500KB；原图规格按裁剪尺寸直接编码 GIF。
 - 导出结果通过 `blob.type=image/gif` 识别为动图资产，缩略图仍是首帧；复制图片只取首帧，分享/另存保留动画。
@@ -214,17 +216,32 @@ favorite, useCount?, lastUsedAt?, phash?, deletedAt?
 
 - 用 `fflate` 打包 zip：`manifest.json` + `images/<id>.<format>` + `thumbs/<id>.webp`。
 - 备份只包含正常库，回收站里的资产不导出。
-- 导入是合并模式：按 hash 跳过重复；合集按名称合并，名称不存在时用备份里的 id 新建。
-- 资产落库时如果 id 冲突会重新生成，`collectionIds` 会按合集映射表重写。
+- 导出始终是手动动作；桌面端另有自动备份（见下一节）。
+- 导入分两种模式：
+  - 合并：按 hash 跳过重复；合集按名称合并，名称不存在时用备份里的 id 新建。
+  - 替换：解压并校验 manifest 后，先确认每张资产在 zip 里都有对应的 `images/` 文件，缺失就直接报错、本地图库不动；通过后用 `clearLibrary()` 在一个 IndexedDB 事务里清空 `assets`、`blobs`、`collections`、`drafts`、`pixelDrafts`、`tombstones`、`conflicts`，再走同一套恢复逻辑。
+- 资产落库时如果 id 冲突会重新生成，`collectionIds` 会按合集映射表重写；替换模式清空后 id 不再冲突。
+- 替换模式还会重置当前云端会话的 `lastSyncRev` / `lastSyncAt` 与合集删除记录，避免旧增量游标或旧删除记录影响恢复后的第一次云同步；它只替换本地库，不会删除云端数据，所以已登录时云端内容仍可能在下一次同步被拉回。
 - 备份和恢复都在渲染进程内存里完成，超大库时内存占用会翻倍，P0 接受。
+
+### 自动备份（桌面端）
+
+- `lib/autoBackup.ts` 从 localStorage `happyemoji:auto-backup` 读取开关、保留份数、上次时间/路径与错误信息；默认关闭、保留 5 份。
+- `maybeAutoBackup` 在 App 启动 8 秒后、窗口重新聚焦/页面可见时，以及每 30 分钟轮询时触发；距上次成功不足 24 小时直接跳过，空图库也跳过。
+- 触发后用现有 `createBackup()` 在渲染层生成 zip，再经 `window.happy.autoBackupLibrary` IPC 交给主进程；主进程写到 `defaultSaveDir`（未设置时用系统文档目录）下的 `HappyEmoji 自动备份`，文件名 `HappyEmoji-自动备份-YYYYMMDD-HHmmss.zip`。
+- 主进程只清理以 `HappyEmoji-自动备份-` 开头的 zip，按文件名时间排序保留最近 `keep` 份；手动导出的备份不受影响。设置里「立即备份」用 force 跳过 24 小时间隔与开关判断，仍然跳过空库。
+- 成功后写回 `lastAt` / `lastPath`，失败写 `error` 并在设置面板显示；自动触发不弹 Toast，手动触发才提示结果。
 
 ### 搜索
 
 P0 在内存里对元数据做包含匹配，字段为名称、标签、备注、识别文字。数据量上来后再加索引或分词；先保证简单可靠。
 
-- 搜索词按空格拆成多个 token，全部命中才算匹配；token 可跨名称、标签、备注组合命中。
+- 搜索词按空格拆成多个 token，全部命中才算匹配；token 可跨名称、标签、备注、识别文字组合命中。
 - 纯英文/数字 token 额外匹配 `pinyin-pro` 生成的全拼与首字母，全拼允许按顺序跳字（如 `wuy` 命中「无语」）。
-- 搜索索引按资产 id 缓存，签名由名称、标签、备注组成；任一字段变化后下次搜索自动重建。拼音只在需要时懒计算，中文查询不触发。
+- 前缀语法由 `lib/search.ts` 的 `parseSearchQuery` 在分词阶段解析，返回 `{ tokens, filters }`：`tag:` 取标签子串（可多个，全部命中）、`fav:`/`gif:` 取布尔值（空值或 `1/true/yes/on` 为真，`0/false/no/off` 为假）、`size:` 解析体积比较、`before:` 解析入库日期上界。识别成功的 token 不再参与文本匹配，识别失败的原样落回 token，避免 `tag:` 这类输入变成无法搜索的死词。
+- `size` 支持 `> < >= <= =` 与 `b/k/kb/m/mb` 单位，缺省按字节；`before` 支持 `YYYY`、`YYYY-MM`、`YYYY-MM-DD`，按本地时间当天零点，且会校验年月日真实存在（`2026-02-30` 落回文本搜索）。
+- `matchesSearchFilters` 只读资产元数据（`tags`、`favorite`、`format`、`bytes`、`createdAt`），在 `filtered` 里先于 `matchesSearchTokens` 执行；过滤器与收藏/合集/标签面板筛选可叠加，数千张时仍是一次线性扫描，不额外读库。
+- 搜索索引按资产 id 缓存，签名由名称、标签、备注、识别文字组成；任一字段变化后下次搜索自动重建。拼音只在需要时懒计算，中文查询不触发。
 - 搜索历史最多 8 条，存 localStorage，回车或失焦记录，不参与匹配。
 
 ### 列表虚拟化与排序
@@ -255,7 +272,7 @@ P0 在内存里对元数据做包含匹配，字段为名称、标签、备注�
 
 - 默认保存位置与全局热键存 `userData/settings.json`（`src/main/settings.ts`），启动时读取；渲染层通过 `settings:*` IPC 读取与修改。
 - 全局热键先在主进程尝试注册新组合，成功后才注销旧组合并写盘；冲突时保留旧值并返回错误，启动时注册失败会回退默认组合。
-- 「默认保存位置」只作用于 `dialog.showSaveDialog` 的 `defaultPath`（另存为与整库备份），不改变 IndexedDB 图库位置；设置页展示 `app.getPath('userData')` 并可用 `shell.openPath` 打开。
+- 「默认保存位置」只作用于 `dialog.showSaveDialog` 的 `defaultPath`（另存为与整库备份）和自动备份目录，不改变 IndexedDB 图库位置；设置页展示 `app.getPath('userData')` 并可用 `shell.openPath` 打开。自动备份目录是默认保存位置（或系统文档）下的 `HappyEmoji 自动备份`，由主进程返回给设置页展示并可直接打开。
 
 ## 平台边界
 
@@ -267,7 +284,7 @@ P0 在内存里对元数据做包含匹配，字段为名称、标签、备注�
 | 微信/QQ 收图 | 拖拽/截图/剪贴板 | 长按「保存到手机」→ 自写 `RecentGalleryPlugin` 扫 `Pictures/WeiXin`、`Pictures/QQ` 等目录；表情包无保存入口，可选扫截图目录 |
 | 剪贴板 | Electron clipboard | 不支持写位图剪贴板，入口隐藏；改为系统分享 |
 | 本地库 | IndexedDB | IndexedDB（WebView，`https://localhost`） |
-| 整库备份 | 导出 zip | zip 写入缓存后走系统分享；导入用系统文件选择器 |
+| 整库备份 | 导出 zip；桌面端自动备份到本地文件夹 | zip 写入缓存后走系统分享；导入用系统文件选择器；自动备份仅桌面 |
 | 发送图片 | 复制图片、复制文件、另存为 | 系统分享（保留原文件）、保存到相册（MediaStore） |
 | 保存到相册 | 另存为 | 自写 `HappyGalleryPlugin`，`Pictures/HappyEmoji` |
 | 全局热键/剪贴板监听 | 有 | 无，入口隐藏 |
@@ -290,7 +307,7 @@ P0 在内存里对元数据做包含匹配，字段为名称、标签、备注�
 - 账号：用户名 + 密码；密码用 `scrypt` 加盐哈希，token 用 HMAC-SHA256 自签 JWT（7 天），`requireUser` 统一校验 `Authorization: Bearer`。
 - 同步：`GET /api/sync/manifest?since=` 拉修订号之后的资产与墓碑，并始终返回完整合集小表与全量 active hash 索引；`PUT /api/sync/blobs/:hash` 收原始字节并重算 SHA-256 校验；`GET /api/sync/blobs/:hash` 按用户鉴权读取；`POST /api/sync/metadata` 合并资产、合集与墓碑；`POST /api/sync/delete` 单独提交墓碑。
 - 数据模型与客户端对齐：`assets` 带 `tags`、`collection_ids` JSON 文本、`updated_at`、`deleted_at`、`rev`；`tombstones` 记录未在资产表中的删除 hash；`user_state.revision` 是用户级单调修订号，每次写入 +1。墓碑在永久删除后仍保留，恢复时清掉。
-- `server/scripts/smoke.mjs` 做本地冒烟：注册 → 上传 blob → 提交资料 → 拉清单 → 冲突检测 → 下载 → 删除 → 恢复 → 增量清单（since + hash 索引）→ `sync/delete` → 社区合集发布/Feed/点赞收藏评论/导入包/单张发布 → 帖子编辑 → 公开分享页/分享页评论 → 浏览导入统计/热门分页 → 封面上传与缓存头 → 错误 token → 跨账号隔离 → 管理员隐藏/恢复/评论删除 → 举报处理/待审/审核通过 → 管理统计（非管理员校验 403）；`SMOKE_USERNAME` 可指定账号配合 `ADMIN_USERNAMES` 跑管理员链路。输出 PASS 与 revision。
+- `server/scripts/smoke.mjs` 做本地冒烟：注册 → 上传 blob → 提交资料 → 拉清单 → 冲突检测 → 下载 → 删除 → 恢复 → 增量清单（since + hash 索引）→ `sync/delete` → 社区合集发布/Feed/我的收藏/标签筛选/热门标签/点赞收藏评论回复/导入包/单张发布 → 帖子编辑 → 公开分享页/分享页评论 → 浏览导入统计/热门分页 → 封面上传与缓存头 → 错误 token → 跨账号隔离 → 管理员隐藏/恢复/评论级联删除 → 举报处理/待审/审核通过 → 管理统计（非管理员校验 403）；`SMOKE_USERNAME` 可指定账号配合 `ADMIN_USERNAMES` 跑管理员链路。输出 PASS 与 revision。
 - 客户端已接入：`lib/cloud.ts` 负责地址、token 会话、注册/登录、manifest/blob/metadata 请求与设备登记；`lib/cloudSync.ts` 负责拉清单、下载缺失图片、上传本地新增、合并资料与墓碑。独立「我的」个人页（`components/ProfilePage.tsx`）支持注册、登录、退出与立即同步；设置面板只保留应用偏好。
 - 自动同步：`maybeAutoSync()` 在 App 启动、窗口重新获得焦点、Android `resume`/页面可见时触发静默同步，间隔至少 5 分钟；「我的」页有开关（默认开启）。静默同步没有变化时不弹提示，失败信息会留在同步卡片里。
 - token：客户端解析 JWT 的 `exp`，剩余不足 48 小时时先调 `/api/auth/refresh` 换新 token；刷新失败继续用旧 token，真正 401 时清会话并提示重新登录。
@@ -302,15 +319,17 @@ P0 在内存里对元数据做包含匹配，字段为名称、标签、备注�
 
 ### 社区（本地版）
 
-- 表：`posts`、`post_items`、`post_likes`、`post_favorites`、`comments`、`post_views`、`reports`、`app_settings`；发布时把用户 `blobs/` 里的原图复制到 `post-blobs/<postId>/`，帖子不依赖用户后续删除。封面缩略图存为 `post-blobs/<postId>/cover.webp`。`posts` 带 `view_count`、`import_count`，`comments` 带 `author_name` 以支持分享页匿名评论。
-- API：`POST /api/posts` 支持按 `collectionId` 发布合集，或按 `assetHashes` 发布单张/多选；`GET /api/feed` 支持搜索、标签、`before` 游标分页和 `sort=popular`（`点赞 + 收藏×2 + 评论×3 + 导入×4`，用 `offset` 分页）；另有详情、封面/图片、点赞/收藏、评论、删除自己的帖子、`GET /api/my/posts`、`GET /api/posts/:id/package`、`PUT /api/posts/:id/cover`、帖子/评论举报。
+- 表：`posts`、`post_items`、`post_likes`、`post_favorites`、`comments`、`post_views`、`reports`、`app_settings`；发布时把用户 `blobs/` 里的原图复制到 `post-blobs/<postId>/`，帖子不依赖用户后续删除。封面缩略图存为 `post-blobs/<postId>/cover.webp`。`posts` 带 `view_count`、`import_count`，`comments` 带 `author_name` 以支持分享页匿名评论，并带可空 `parent_id` 表示回复。
+- API：`POST /api/posts` 支持按 `collectionId` 发布合集，或按 `assetHashes` 发布单张/多选；`GET /api/feed` 支持搜索、`tag` 标签筛选、`before` 游标分页和 `sort=popular`（`点赞 + 收藏×2 + 评论×3 + 导入×4`，用 `offset` 分页）；另有详情、封面/图片、点赞/收藏、评论/回复、删除自己的帖子、`GET /api/my/posts`、`GET /api/my/favorites`、`GET /api/tags/popular`、`GET /api/posts/:id/package`、`PUT /api/posts/:id/cover`、帖子/评论举报。
+- 评论回复：`POST /api/posts/:id/comments` 接受可选 `parentId`，服务端校验父评论属于同一帖子且可见；返回 `parentId` 与 `replyToName`。列表接口同样返回这两个字段，客户端按 `parentId` 建树，所有回复归到最近的根评论下显示一层缩进。管理员删除评论时用 `commentThreadIds` 递归收集子孙并一起删除，评论数只按其中可见条数扣减；举报隐藏父评论时同样递归隐藏可见回复。
+- 我的收藏与标签：`GET /api/my/favorites` 按 `post_favorites.created_at DESC` 关联公开帖子，最多 200 条；`GET /api/tags/popular` 扫描已公开帖子的 `tags` JSON 并计数排序。客户端 Feed 新增「我的收藏」页签、热门标签条与可点击标签，点标签统一回到「最新」并用 `tag` 参数筛选；本地「我的发布/我的收藏」在客户端按标签过滤。
 - 导入包：服务端用 `fflate` 生成兼容整库备份的 zip（`manifest.json` + `images/`）；客户端直接调用现有 `restoreBackup`，按 hash 去重。多图帖子按标题建成合集，单图帖子导入为未分类图片。
-- 客户端：`lib/community.ts` 封装社区 API；`components/CommunityPage.tsx` 提供 Feed、搜索、最新/热门/我的发布、发布合集或单张/多选、详情、点赞收藏评论举报、删除和导入。桌面侧边栏与手机底部导航都有「社区」入口。发布成功后客户端取封面 item 对应的本地缩略图并上传为帖子封面。
+- 客户端：`lib/community.ts` 封装社区 API；`components/CommunityPage.tsx` 提供 Feed、搜索、最新/热门/我的收藏/我的发布、热门标签与标签筛选、发布合集或单张/多选、详情、点赞收藏评论回复举报、删除和导入。桌面侧边栏与手机底部导航都有「社区」入口。发布成功后客户端取封面 item 对应的本地缩略图并上传为帖子封面。
 - 角色：`users.role` 为 `user/admin`。空库第一个注册用户自动成为 `admin`；`ADMIN_USERNAMES`（逗号分隔、不区分大小写）中的用户名在注册、登录与 `/api/me` 读取时自动提升。`requireAdmin()` 在服务端校验，客户端只按 `cloudSession.user.role` 显示入口，不能作为权限依据。
 - 管理 API：`PATCH /api/posts/:id`（作者或管理员改标题/描述/标签）、`GET /api/admin/posts?q=&status=&before=&limit=`（含待审与隐藏帖）、`POST /api/admin/posts/:id/status`（`published`/`pending`/`hidden`）、`GET /api/admin/stats`（用户/资产/帖子/评论/举报/存储）、`GET /api/admin/reports?status=`、`POST /api/admin/reports/:id/resolve`（忽略或隐藏）、`GET/POST /api/admin/settings`（`post_review`）、`DELETE /api/admin/comments/:id`（删除评论并递减 `comment_count`）；已有 `DELETE /api/posts/:id` 同时允许作者与管理员。隐藏只影响公开可见性，管理员与作者仍可读取详情与导入包。
 - 公开分享：`GET /share/:id` 生成自包含 HTML（内联样式、标题/作者/日期/标签/图片网格、OG meta、评论区），`GET /share/:id/image/:itemId` 直接输出图片流，`GET/POST /share/:id/comments` 提供匿名评论（10 分钟 20 条/IP）。所有这些只允许 `status='published'`，隐藏或删除后返回 404。用户文本经 `escapeHtml()` 转义；分享页不需要 token。设置 `CDN_BASE_URL` 后分享页图片与 OG 图使用该前缀；图片缓存头为公开 1 小时，登录态帖子图 1 天。
-- 客户端管理入口：社区页签为「最新 / 热门 / 我的发布 / 管理 / 举报」，仅 `role === 'admin'` 显示后两个；管理员列表可按公开/待审/已隐藏筛选，并可切换“新帖先审后发”；详情栏按身份显示分享链接、编辑、通过审核/拒绝、隐藏/恢复、删除；评论的删除按钮仅管理员可见。详情与 Feed 卡片显示浏览/导入数。
-- 限制：除公开分享页、分享页评论与分享图片外，社区接口都要求登录；帖子是发布时的快照，编辑只改标题/描述/标签，图库后续修改不会同步；不做举报申诉、通知与审核日志。
+- 客户端管理入口：社区页签为「最新 / 热门 / 我的收藏 / 我的发布 / 管理 / 举报」，仅 `role === 'admin'` 显示后两个；管理员列表可按公开/待审/已隐藏筛选，并可切换“新帖先审后发”；详情栏按身份显示分享链接、编辑、通过审核/拒绝、隐藏/恢复、删除；评论的删除按钮仅管理员可见。详情与 Feed 卡片显示浏览/导入数。
+- 限制：除公开分享页、分享页评论与分享图片外，社区接口都要求登录；帖子是发布时的快照，编辑只改标题/描述/标签，图库后续修改不会同步；我的收藏只列公开帖子且最多 200 条；评论 parent_id 支持多层但 App 只展示一层缩进；不做举报申诉、通知与审核日志。
 
 ### 平台适配层
 
@@ -342,6 +361,9 @@ P0 在内存里对元数据做包含匹配，字段为名称、标签、备注�
 - 动图复制到剪贴板只保留首帧，界面引导改用「分享」或「另存为」。
 - GIF 编码浏览器不原生提供，需要 `gifenc` 一类库；逐帧差异化编辑已完成，帧结构暂不写入草稿。
 - 自定义贴纸与笔尖存成 data URL（贴纸 320px / 笔刷 128px），库在 localStorage，受约 5MB 配额限制；贴纸上限 24、笔刷上限 20，清应用数据或换机会丢，需要重新导入。
+- 替换导入会清空整库与冲突/草稿数据，属于不可撤销操作；代码先校验备份图片完整性，但恢复中途失败仍可能留下部分数据，UI 用二次确认提醒。
+- 自动备份只在应用进程存活时检查，完全退出期间不会备份；只保留固定前缀的自动备份文件，备份到网盘/远端尚未实现。
+- 帧节奏曲线只改每帧时长，不改帧内容或帧顺序；单帧最低 20ms，总时长极短时会略增；2 帧时「两头慢/中间慢」会退化成接近匀速；目前没有自由贝塞尔控制点。
 - OCR 已在桌面端落地：主进程 `src/main/ocr.ts` 用 tesseract.js worker_threads，模型 `resources/tessdata/chi_sim+eng.traineddata.gz` 来自 tessdata_fast（Apache-2.0），随安装包分发，渲染层把图片铺白、限到 1600px 后经 IPC 识别；首次加载模型需要几秒，之后复用 worker。Android 尚未接入。
 - IndexedDB 存几千个 Blob 没问题；列表已虚拟化，缩略图只随可见卡片挂载。
 - 编辑器撤销快照只在内存里，关闭或刷新后不保留；文字输入按 900ms 合并，一次撤销可能回退整段输入。
@@ -370,6 +392,25 @@ $env:HAPPY_DEBUG_PORT='9222'; npm run preview
 然后用 `http://127.0.0.1:9222/json` 拿页面目标，可以用脚本注入数据、截图或检查真实 Electron 环境。2026-10-28 已验证生产模式 `file://` 下 `IndexedDB`、`crypto.subtle`、Canvas 缩略图均可用，暂不需要自定义协议。
 
 ## 决策记录
+
+### 2026-12-01
+
+- 替换导入复用同一套 `restoreBackup`，只加 `{ replace: true }`：先解压校验、逐张确认图片存在，再清空 IndexedDB 的七个对象仓库并恢复。这样不会出现两套恢复逻辑，也能在备份不完整时保证本地库不被清空。
+- 替换时重置当前账号的 `lastSyncRev` / `lastSyncAt` 与合集删除记录：恢复后的库可能来自另一台设备，旧增量游标会漏掉云端变更，旧合集删除记录会错误过滤恢复出来的合集。
+- 自动备份放在渲染层组装 zip、主进程写盘和清理旧文件：zip 生成已经复用 `createBackup`，主进程只负责选目录、写文件和按前缀保留最近 N 份，避免把 fflate 与 IndexedDB 逻辑搬进主进程。
+- 自动备份频率定为 24 小时内最多一次，在启动、窗口聚焦/页面可见和 30 分钟轮询时检查；不做系统级定时任务，因为应用完全退出时本地库也不可用，开机自启 + 托盘常驻已能覆盖日常使用。
+- 自动备份只清理 `HappyEmoji-自动备份-*.zip`，手动导出的 `HappyEmoji-备份-*.zip` 永不自动删除，避免误删用户主动保存的归档。
+- 自动备份设置存 localStorage（开关、保留份数、上次时间/路径、错误），和外观/编辑器偏好保持一致；主进程只返回自动备份目录并在设置里展示。
+- 我的收藏直接复用 `post_favorites`，不新建收藏表：只加 `GET /api/my/favorites`，按收藏时间倒序关联公开帖子，最多 200 条；隐藏帖子不出现，取消收藏后客户端立即从列表移除。
+- 评论回复用可空 `comments.parent_id`，不做单独回复表；列表返回 `parentId` 与 `replyToName`，客户端按 parent 链归到根评论下显示一层缩进。管理员删除或举报隐藏父评论时用 `commentThreadIds` 递归处理子孙，并按可见条数更新 `comment_count`，避免留下孤儿回复或计数错误。
+- 热门标签不建标签表，直接扫描公开帖子的 `tags` JSON 计数排序；Feed 的 `tag` 参数本来就有，本次只补客户端标签点击、筛选状态和热门标签条。这样标签改名/删除会跟随帖子内容自然变化，不需要额外同步。
+- 标签筛选统一回到「最新」页签，避免热门分页的 offset 与标签过滤叠在一起导致跳页；「我的发布/我的收藏」在客户端过滤标签，管理页不展示标签条。
+- 帧节奏曲线用「五种预设 + 强度」而不是自由贝塞尔控制点：需要的是让 GIF 有明显快慢节奏，预设已经覆盖匀速、慢起、慢收、两头慢、中间慢，UI 和状态都更简单；自由控制点留作后续。
+- 曲线按权重重新分配选中帧的总时长，而不是直接改每帧毫秒数：这样 500ms 的 5 帧套慢起后仍在 500ms 左右，不会因为选错曲线把整段拉长；单帧最低 20ms 只在极短总时长时才会导致总时长略增。
+- 曲线逻辑抽成不依赖 DOM 的纯函数，并用 Node 类型剥离直接跑了权重、全部帧、子集、单帧和最低时长用例；编辑器只负责预览与提交。
+- 搜索语法在现有 `tokenizeQuery` 之后、文本匹配之前加一层前缀解析，不建查询语言也不改索引：`tag:`/`fav:`/`gif:`/`size:`/`before:` 命中后转成 `filters`，由 `matchesSearchFilters` 读元数据判断，剩余 token 仍走原来的包含 + 拼音匹配。这样零额外 IO，上千张时也比逐项点筛选面板快。
+- 语法解析失败一律落回普通 token（如 `size:abc`、`before:2026-02-30`），不做报错弹窗；前缀值不支持下划线之外的空格，`tag:` 值含空格时只能匹配第一个词。
+- 搜索输入框 placeholder 与 title 直接列出语法示例，不另做帮助弹层；搜索历史原样保存查询串，语法可以和历史一起复用。
 
 ### 2026-11-27
 

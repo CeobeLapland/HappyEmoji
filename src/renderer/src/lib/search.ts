@@ -83,6 +83,152 @@ export function tokenizeQuery(query: string): string[] {
   return normalized.split(' ').filter((token) => token.length > 0)
 }
 
+export type SearchSizeOperator = '>' | '<' | '>=' | '<=' | '='
+
+export type SearchFilters = {
+  tags: string[]
+  favorite?: boolean
+  gif?: boolean
+  size?: { op: SearchSizeOperator; bytes: number }
+  before?: number
+}
+
+export type ParsedSearchQuery = {
+  tokens: string[]
+  filters: SearchFilters
+}
+
+function parseFlag(value: string): boolean | null {
+  if (!value || ['1', 'true', 'yes', 'on'].includes(value)) return true
+  if (['0', 'false', 'no', 'off'].includes(value)) return false
+  return null
+}
+
+function sizeUnit(value: string | undefined): number {
+  if (!value) return 1
+  const unit = value.toLowerCase()
+  if (unit === 'k' || unit === 'kb') return 1024
+  if (unit === 'm' || unit === 'mb') return 1024 * 1024
+  return 1
+}
+
+function parseSize(value: string): { op: SearchSizeOperator; bytes: number } | null {
+  const match = /^(>=|<=|>|<|=)?(\d+(?:\.\d+)?)(b|k|kb|m|mb)?$/i.exec(
+    value.trim()
+  )
+  if (!match) return null
+  const amount = Number(match[2])
+  if (!Number.isFinite(amount) || amount < 0) return null
+  return {
+    op: (match[1] as SearchSizeOperator | undefined) ?? '=',
+    bytes: Math.round(amount * sizeUnit(match[3]))
+  }
+}
+
+function parseBefore(value: string): number | null {
+  const match = /^(\d{4})(?:-(\d{1,2}))?(?:-(\d{1,2}))?$/.exec(value.trim())
+  if (!match) return null
+  const year = Number(match[1])
+  const month = match[2] ? Number(match[2]) - 1 : 0
+  const day = match[3] ? Number(match[3]) : 1
+  const date = new Date(year, month, day)
+  if (
+    Number.isNaN(date.getTime()) ||
+    date.getFullYear() !== year ||
+    date.getMonth() !== month ||
+    date.getDate() !== day
+  ) {
+    return null
+  }
+  return date.getTime()
+}
+
+export function parseSearchQuery(query: string): ParsedSearchQuery {
+  const filters: SearchFilters = { tags: [] }
+  const tokens: string[] = []
+
+  for (const token of tokenizeQuery(query)) {
+    if (token.startsWith('tag:') && token.length > 4) {
+      filters.tags.push(token.slice(4))
+      continue
+    }
+
+    if (token.startsWith('fav:')) {
+      const flag = parseFlag(token.slice(4))
+      if (flag !== null) {
+        filters.favorite = flag
+        continue
+      }
+    }
+
+    if (token.startsWith('gif:')) {
+      const flag = parseFlag(token.slice(4))
+      if (flag !== null) {
+        filters.gif = flag
+        continue
+      }
+    }
+
+    if (token.startsWith('size:')) {
+      const size = parseSize(token.slice(5))
+      if (size) {
+        filters.size = size
+        continue
+      }
+    }
+
+    if (token.startsWith('before:')) {
+      const before = parseBefore(token.slice(7))
+      if (before !== null) {
+        filters.before = before
+        continue
+      }
+    }
+
+    tokens.push(token)
+  }
+
+  return { tokens, filters }
+}
+
+export function matchesSearchFilters(asset: Asset, filters: SearchFilters): boolean {
+  if (filters.tags.length > 0) {
+    const tags = (asset.tags ?? []).map(normalize)
+    if (
+      !filters.tags.every((target) =>
+        tags.some((tag) => tag.includes(normalize(target)))
+      )
+    ) {
+      return false
+    }
+  }
+
+  if (filters.favorite !== undefined && Boolean(asset.favorite) !== filters.favorite) {
+    return false
+  }
+
+  if (filters.gif !== undefined) {
+    const isGif = (asset.format || '').toLowerCase() === 'gif'
+    if (isGif !== filters.gif) return false
+  }
+
+  if (filters.size) {
+    const bytes = Number(asset.bytes) || 0
+    const { op, bytes: target } = filters.size
+    if (op === '>' && !(bytes > target)) return false
+    if (op === '<' && !(bytes < target)) return false
+    if (op === '>=' && !(bytes >= target)) return false
+    if (op === '<=' && !(bytes <= target)) return false
+    if (op === '=' && bytes !== target) return false
+  }
+
+  if (filters.before !== undefined && Number(asset.createdAt) >= filters.before) {
+    return false
+  }
+
+  return true
+}
+
 export function matchesSearchTokens(asset: Asset, tokens: string[]): boolean {
   if (tokens.length === 0) return true
 

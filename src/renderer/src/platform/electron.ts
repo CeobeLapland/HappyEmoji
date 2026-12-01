@@ -11,6 +11,7 @@ export const electronPlatform: Platform = {
     dragOut: true,
     clipboardWatch: true,
     folderSettings: true,
+    autoBackup: true,
     saveToAlbum: false,
     systemShare: false,
     receiveShare: false,
@@ -28,6 +29,8 @@ export const electronPlatform: Platform = {
   shareFile: (data, fileName, mime) => bridge.copyFile(data, fileName, mime),
   saveLibrary: (data, fileName) => bridge.saveLibrary(data, fileName),
   openLibrary: () => bridge.openLibrary(),
+  autoBackupLibrary: (data, fileName, keep) =>
+    bridge.autoBackupLibrary(data, fileName, keep),
 
   getSettings: () => bridge.getSettings(),
   setCloseToTray: (enabled) => bridge.setCloseToTray(enabled),
