@@ -28,9 +28,18 @@ interface RecentGalleryPlugin {
   read: (options: { id: number; name: string }) => Promise<{ name: string; data: string }>
 }
 
+interface OcrPlugin {
+  recognize: (options: { data: string }) => Promise<{
+    text: string
+    confidence: number
+    durationMs: number
+  }>
+}
+
 const ReceiveShare = registerPlugin<ReceiveSharePlugin>('ReceiveShare')
 const HappyGallery = registerPlugin<GalleryPlugin>('HappyGallery')
 const RecentGallery = registerPlugin<RecentGalleryPlugin>('RecentGallery')
+const Ocr = registerPlugin<OcrPlugin>('Ocr')
 
 function encodeBase64(bytes: Uint8Array): string {
   let binary = ''
@@ -84,7 +93,7 @@ export const capacitorPlatform: Platform = {
     galleryScan: true,
     lanServer: false,
     lanSend: true,
-    ocr: false,
+    ocr: true,
     tray: false
   },
 
@@ -99,8 +108,13 @@ export const capacitorPlatform: Platform = {
     }
   },
 
-  async ocrImage() {
-    throw new Error('Android 端暂未接入文字识别')
+  async ocrImage(data) {
+    const result = await Ocr.recognize({ data: encodeBase64(data) })
+    return {
+      text: String(result.text ?? ''),
+      confidence: Math.round(Number(result.confidence) || 0),
+      durationMs: Number(result.durationMs) || 0
+    }
   },
 
   async saveImage(data, fileName, mime) {
