@@ -16,6 +16,7 @@ import {
   readLanAddress,
   readLanPin,
   readThemeMode,
+  readTrashLimitMb,
   readTrashRetentionDays,
   saveAccentColor,
   saveAutoBackupPrefs,
@@ -24,6 +25,7 @@ import {
   saveLanAddress,
   saveLanPin,
   saveThemeMode,
+  saveTrashLimitMb,
   saveTrashRetentionDays,
   type AutoBackupPrefs,
   type ThemeMode
@@ -85,6 +87,7 @@ export default function SettingsPanel({
   const sendLibraryToLan = useLibrary((state) => state.sendLibraryToLan)
   const receiveLibraryFromLan = useLibrary((state) => state.receiveLibraryFromLan)
   const purgeExpiredTrash = useLibrary((state) => state.purgeExpiredTrash)
+  const purgeTrashOverLimit = useLibrary((state) => state.purgeTrashOverLimit)
   const notify = useLibrary((state) => state.notify)
 
   const [busy, setBusy] = useState<'export' | 'import' | 'replace' | 'auto' | null>(null)
@@ -95,6 +98,7 @@ export default function SettingsPanel({
   const [hotkeyRecording, setHotkeyRecording] = useState(false)
   const [hotkeyBusy, setHotkeyBusy] = useState(false)
   const [trashRetention, setTrashRetention] = useState(readTrashRetentionDays)
+  const [trashLimit, setTrashLimit] = useState(readTrashLimitMb)
   const [clipboardWatch, setClipboardWatch] = useState(
     () => window.localStorage.getItem('happyemoji:clipboard-watch') === '1'
   )
@@ -452,6 +456,12 @@ export default function SettingsPanel({
     setTrashRetention(days)
     saveTrashRetentionDays(days)
     if (days > 0) void purgeExpiredTrash(days)
+  }
+
+  function chooseTrashLimit(limitMb: number): void {
+    setTrashLimit(limitMb)
+    saveTrashLimitMb(limitMb)
+    if (limitMb > 0) void purgeTrashOverLimit(limitMb)
   }
 
   return (
@@ -884,6 +894,32 @@ export default function SettingsPanel({
               >
                 清理
               </button>
+            </div>
+          </div>
+          <div className="settings-row">
+            <div>
+              <strong>回收站容量上限</strong>
+              <p>
+                超过上限时从最早删除的表情开始永久删除；关闭则不按容量清理。当前回收站{' '}
+                {trash.length} 张 · {formatBytes(trashBytes)}。
+              </p>
+            </div>
+            <div className="settings-segment">
+              {[
+                { value: 0, label: '关闭' },
+                { value: 200, label: '200MB' },
+                { value: 500, label: '500MB' },
+                { value: 1024, label: '1GB' }
+              ].map((option) => (
+                <button
+                  className={trashLimit === option.value ? 'active' : ''}
+                  key={option.value}
+                  type="button"
+                  onClick={() => chooseTrashLimit(option.value)}
+                >
+                  {option.label}
+                </button>
+              ))}
             </div>
           </div>
           {platform.capabilities.folderSettings && (

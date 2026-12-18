@@ -7,13 +7,14 @@ import {
   type MouseEvent,
   type PointerEvent
 } from 'react'
-import { CircleUserRound, ClipboardPaste, ChevronLeft, ChevronRight, Compass, Copy, FilePlus2, Film, FolderOpen, Grid3X3, Image as ImageIcon, LayoutGrid, Layers, Pencil, RotateCcw, Save, ScanText, Search, Settings, Share2, Sparkles, Star, Tag, Trash2, X } from 'lucide-react'
+import { CircleUserRound, ClipboardPaste, ChevronLeft, ChevronRight, Compass, Copy, FilePlus2, Film, FolderOpen, Grid3X3, Image as ImageIcon, LayoutGrid, Layers, Pencil, RotateCcw, Save, ScanText, Search, Settings, Share2, Sparkles, Star, Tag, Trash2, X, Activity } from 'lucide-react'
 import { App as CapacitorApp } from '@capacitor/app'
 import AssetGrid from './components/AssetGrid'
 import AssetMenu from './components/AssetMenu'
 import BatchBar from './components/BatchBar'
 import CommunityPage from './components/CommunityPage'
 import Editor from './components/Editor'
+import HealthPanel from './components/HealthPanel'
 import NewCanvasDialog from './components/NewCanvasDialog'
 import PixelStudio from './components/PixelStudio'
 import ProfilePage from './components/ProfilePage'
@@ -840,6 +841,7 @@ export default function App() {
   const [pixelAnimated, setPixelAnimated] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [similarOpen, setSimilarOpen] = useState(false)
+  const [healthOpen, setHealthOpen] = useState(false)
   const [videoGifOpen, setVideoGifOpen] = useState(false)
   const [newCanvasOpen, setNewCanvasOpen] = useState(false)
   const [collectionsOpen, setCollectionsOpen] = useState(false)
@@ -2024,6 +2026,15 @@ export default function App() {
           <button
             className="filter-btn"
             type="button"
+            onClick={() => setHealthOpen(true)}
+            title="检查不是 1:1、超过 500KB、GIF 超 3 秒、无标签等问题"
+          >
+            <Activity size={14} />
+            体检
+          </button>
+          <button
+            className="filter-btn"
+            type="button"
             onClick={() => setVideoGifOpen(true)}
             title="视频 / Motion Photo 转 GIF"
           >
@@ -2568,6 +2579,8 @@ export default function App() {
           }}
         />
       )}
+
+      {healthOpen && <HealthPanel onClose={() => setHealthOpen(false)} />}
 
       {videoGifOpen && (
         <VideoGifDialog

@@ -1,13 +1,18 @@
 import { isMobile } from '../platform'
 import { getOriginal } from './db'
 import { decodeGif, encodeGif, type GifFrame } from './gif'
+import { outlineCanvas, outlineSequence } from './outline'
 
-export type BatchMode = 'wechat' | 'resize'
+export type BatchMode = 'wechat' | 'resize' | 'outline'
 
 export type BatchOptions = {
   mode: BatchMode
   maxSide: number
   trashOriginal?: boolean
+  outlineColor?: string
+  outlineWidth?: number
+  outlineTrim?: boolean
+  trimGifMs?: number
 }
 
 export type BatchImageResult = {
@@ -103,6 +108,21 @@ export async function renderBatchImage(
 
     if (options.mode === 'wechat') return await encodeWechat(canvas)
 
+    if (options.mode === 'outline') {
+      const outlined = outlineCanvas(canvas, {
+        color: options.outlineColor ?? '#ffffff',
+        widthRatio: options.outlineWidth ?? 0.04,
+        trim: options.outlineTrim ?? true
+      })
+      const png = await canvasToBlob(outlined, 'image/png')
+      return {
+        blob: png,
+        mime: 'image/png',
+        width: outlined.width,
+        height: outlined.height
+      }
+    }
+
     const png = await canvasToBlob(canvas, 'image/png')
     return { blob: png, mime: 'image/png', width: outW, height: outH }
   } finally {
@@ -149,6 +169,28 @@ function scaleFrame(
   return { canvas, delay: frame.delay }
 }
 
+function trimFramesByDuration(frames: GifFrame[], maxMs: number): GifFrame[] {
+  if (maxMs <= 0) return frames
+
+  const trimmed: GifFrame[] = []
+  let total = 0
+
+  for (const frame of frames) {
+    if (total >= maxMs) break
+    const remaining = maxMs - total
+    if (frame.delay <= remaining) {
+      trimmed.push(frame)
+      total += frame.delay
+    } else {
+      trimmed.push({ canvas: frame.canvas, delay: Math.max(20, remaining) })
+      total += remaining
+      break
+    }
+  }
+
+  return trimmed.length > 0 ? trimmed : frames.slice(0, 1)
+}
+
 export async function renderBatchAnimatedImage(
   assetId: string,
   options: BatchOptions
@@ -159,18 +201,44 @@ export async function renderBatchAnimatedImage(
   const decoded = await decodeGif(original, GIF_LIMITS)
   if (!decoded || decoded.frames.length === 0) throw new Error('无法解码动图')
 
-  const frames = decoded.frames.map((frame) =>
+  let frames = options.trimGifMs
+    ? trimFramesByDuration(decoded.frames, options.trimGifMs)
+    : decoded.frames
+
+  if (options.mode === 'outline') {
+    const outlined = outlineSequence(
+      frames.map((frame) => frame.canvas),
+      {
+        color: options.outlineColor ?? '#ffffff',
+        widthRatio: options.outlineWidth ?? 0.04,
+        trim: options.outlineTrim ?? true
+      }
+    )
+    frames = outlined.map((canvas, index) => ({
+      canvas,
+      delay: frames[index]?.delay ?? 100
+    }))
+    const blob = await encodeGif(frames)
+    return {
+      blob,
+      mime: 'image/gif',
+      width: frames[0].canvas.width,
+      height: frames[0].canvas.height
+    }
+  }
+
+  const scaled = frames.map((frame) =>
     scaleFrame(frame, options.mode, options.maxSide)
   )
   const blob = await encodeGif(
-    frames,
+    scaled,
     options.mode === 'wechat' ? WECHAT_MAX_BYTES : undefined
   )
 
   return {
     blob,
     mime: 'image/gif',
-    width: frames[0].canvas.width,
-    height: frames[0].canvas.height
+    width: scaled[0].canvas.width,
+    height: scaled[0].canvas.height
   }
 }

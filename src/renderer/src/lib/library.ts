@@ -55,7 +55,7 @@ import {
   sha256Hex
 } from './image'
 import { recognizeAsset, tagCandidates } from './ocr'
-import { readTrashRetentionDays } from './prefs'
+import { readTrashLimitMb, readTrashRetentionDays } from './prefs'
 import { computeAssetPhash, computeDHash } from './similar'
 import { assetStamp, tombstoneStamp } from './sync'
 import type { Asset, AssetConflict, Collection } from './types'
@@ -202,6 +202,7 @@ type LibraryState = {
   renameTag: (oldTag: string, newTag: string) => Promise<void>
   deleteTag: (tag: string) => Promise<void>
   purgeExpiredTrash: (days: number) => Promise<number>
+  purgeTrashOverLimit: (limitMb: number) => Promise<number>
   batchSetFavorite: (ids: string[], favorite: boolean) => Promise<void>
   batchTrash: (ids: string[]) => Promise<void>
   batchConvert: (ids: string[], options: BatchOptions) => Promise<void>
@@ -342,6 +343,11 @@ export const useLibrary = create<LibraryState>((set, get) => {
             await refresh()
             set({ message: `已自动清理回收站 ${expired.length} 张超过 ${days} 天的表情` })
           }
+        }
+
+        const limitMb = readTrashLimitMb()
+        if (limitMb > 0) {
+          await get().purgeTrashOverLimit(limitMb)
         }
 
         set({ loading: false })
@@ -940,6 +946,39 @@ export const useLibrary = create<LibraryState>((set, get) => {
       }
     },
 
+    purgeTrashOverLimit: async (limitMb) => {
+      if (limitMb <= 0) return 0
+      const limitBytes = limitMb * 1024 * 1024
+      const items = get()
+        .trash.filter((asset) => asset.deletedAt !== undefined)
+        .sort((a, b) => (a.deletedAt ?? 0) - (b.deletedAt ?? 0))
+      let total = items.reduce(
+        (sum, asset) => sum + (Number(asset.bytes) || 0),
+        0
+      )
+      if (total <= limitBytes) return 0
+
+      const ids: string[] = []
+      for (const asset of items) {
+        if (total <= limitBytes) break
+        ids.push(asset.id)
+        total -= Number(asset.bytes) || 0
+      }
+      if (ids.length === 0) return 0
+
+      try {
+        await deleteAssetsPermanently(ids)
+        await refresh()
+        set({
+          message: `回收站超过 ${limitMb}MB，已清理最早删除的 ${ids.length} 张表情`
+        })
+        return ids.length
+      } catch {
+        fail()
+        return 0
+      }
+    },
+
     batchSetFavorite: async (ids, favorite) => {
       if (ids.length === 0) return
       try {
@@ -998,7 +1037,9 @@ export const useLibrary = create<LibraryState>((set, get) => {
               const suffix =
                 options.mode === 'wechat'
                   ? '微信'
-                  : String(Math.max(result.width, result.height))
+                  : options.mode === 'outline'
+                    ? '描边'
+                    : String(Math.max(result.width, result.height))
               const now = Date.now()
               const animated = result.mime === 'image/gif'
               const next: Asset = {

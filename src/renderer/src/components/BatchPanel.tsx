@@ -22,6 +22,9 @@ export default function BatchPanel({ ids, onClose, onDone }: Props) {
   const [mode, setMode] = useState<BatchMode>('wechat')
   const [maxSide, setMaxSide] = useState('512')
   const [trashOriginal, setTrashOriginal] = useState(false)
+  const [outlineColor, setOutlineColor] = useState('#ffffff')
+  const [outlineWidth, setOutlineWidth] = useState(4)
+  const [outlineTrim, setOutlineTrim] = useState(true)
   const [autoTag, setAutoTag] = useState(true)
   const [prefix, setPrefix] = useState('')
   const [suffix, setSuffix] = useState('')
@@ -45,7 +48,14 @@ export default function BatchPanel({ ids, onClose, onDone }: Props) {
     if (busy || selected.length === 0) return
     const side = Math.max(32, Math.min(2048, Number.parseInt(maxSide, 10) || 512))
     setMaxSide(String(side))
-    await batchConvert(ids, { mode, maxSide: side, trashOriginal })
+    await batchConvert(ids, {
+      mode,
+      maxSide: side,
+      trashOriginal,
+      outlineColor,
+      outlineWidth: outlineWidth / 100,
+      outlineTrim
+    })
     onDone()
   }
 
@@ -110,6 +120,15 @@ export default function BatchPanel({ ids, onClose, onDone }: Props) {
               <strong>缩放到最长边</strong>
               <span>保持比例，静图 PNG / 动图 GIF</span>
             </button>
+            <button
+              className={`${mode === 'outline' ? 'active' : ''} wide`}
+              type="button"
+              onClick={() => setMode('outline')}
+              disabled={busy}
+            >
+              <strong>描边 / 裁透明边</strong>
+              <span>按透明区域加白/黑/彩描边，裁掉透明边距</span>
+            </button>
           </div>
 
           {mode === 'resize' && (
@@ -125,6 +144,58 @@ export default function BatchPanel({ ids, onClose, onDone }: Props) {
               />
               px
             </label>
+          )}
+
+          {mode === 'outline' && (
+            <>
+              <div className="batch-swatches">
+                {['#ffffff', '#000000', '#ffd43b', '#ff5a3c', '#3b82f6'].map(
+                  (color) => (
+                    <button
+                      key={color}
+                      className={`batch-swatch ${outlineColor === color ? 'active' : ''}`}
+                      type="button"
+                      style={{ background: color }}
+                      onClick={() => setOutlineColor(color)}
+                      title={color}
+                      disabled={busy}
+                    />
+                  )
+                )}
+                <input
+                  className="batch-color"
+                  type="color"
+                  value={outlineColor}
+                  onChange={(event) => setOutlineColor(event.target.value)}
+                  disabled={busy}
+                  title="自定义描边颜色"
+                />
+              </div>
+              <label className="batch-field">
+                描边宽度
+                <input
+                  type="range"
+                  min={1}
+                  max={15}
+                  step={1}
+                  value={outlineWidth}
+                  onChange={(event) =>
+                    setOutlineWidth(Number(event.target.value) || 1)
+                  }
+                  disabled={busy}
+                />
+                {outlineWidth}%
+              </label>
+              <label className="batch-check">
+                <input
+                  type="checkbox"
+                  checked={outlineTrim}
+                  onChange={(event) => setOutlineTrim(event.target.checked)}
+                  disabled={busy}
+                />
+                同时裁掉透明边
+              </label>
+            </>
           )}
 
           <label className="batch-check">
@@ -149,8 +220,10 @@ export default function BatchPanel({ ids, onClose, onDone }: Props) {
               : `开始转换 ${selected.length} 张`}
           </button>
           <p className="settings-note">
-            每次处理生成新表情包，原图默认保留；静图输出 PNG，动图按 GIF 重新编码。微信规格超
-            500KB 时静图自动转 JPEG（透明背景会丢），动图会自动降色或降帧；动图受帧数与像素上限限制。
+            {mode === 'outline'
+              ? '描边按透明区域向外扩展，保留透明背景；动图逐帧处理并共用同一裁剪框，避免画面抖动。每次处理生成新表情包，原图默认保留。'
+              : `每次处理生成新表情包，原图默认保留；静图输出 PNG，动图按 GIF 重新编码。微信规格超
+            500KB 时静图自动转 JPEG（透明背景会丢），动图会自动降色或降帧；动图受帧数与像素上限限制。`}
           </p>
         </section>
 

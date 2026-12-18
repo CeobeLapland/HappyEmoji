@@ -81,6 +81,7 @@ import {
   type BrushTool,
   type CropHandleName,
   type EditorDraftState,
+  type ExportPolish,
   type ExportPreset,
   type ImageLayer,
   type Layer,
@@ -95,6 +96,7 @@ import {
 import { decodeGif, GifTooLargeError, type DecodedGif } from '../lib/gif'
 import {
   applyFrameCurve,
+  DEFAULT_CUSTOM_POINTS,
   FRAME_CURVE_OPTIONS,
   frameCurveLabel,
   totalDelay,
@@ -272,6 +274,12 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
   const [delayInput, setDelayInput] = useState('100')
   const [frameCurve, setFrameCurve] = useState<FrameCurve>('equal')
   const [curveStrength, setCurveStrength] = useState(0.6)
+  const [curvePoints, setCurvePoints] = useState<number[]>(() => [
+    ...DEFAULT_CUSTOM_POINTS
+  ])
+  const [draggingCurveHandle, setDraggingCurveHandle] = useState<number | null>(
+    null
+  )
   const [curveScope, setCurveScope] = useState<'all' | 'selection'>('all')
   const [playing, setPlaying] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -302,6 +310,10 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
   const [paintOpacity, setPaintOpacity] = useState(1)
   const [eyedropper, setEyedropper] = useState(false)
   const [preset, setPreset] = useState<ExportPreset>(() => readDefaultExportPreset())
+  const [outlineOn, setOutlineOn] = useState(false)
+  const [outlineColor, setOutlineColor] = useState('#ffffff')
+  const [outlineWidth, setOutlineWidth] = useState(4)
+  const [trimOn, setTrimOn] = useState(false)
   const autoDraft = useMemo(() => readAutoDraft(), [])
   const [saving, setSaving] = useState(false)
   const [sending, setSending] = useState<'copy' | 'save' | 'share' | null>(null)
@@ -353,6 +365,7 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
   const mosaicLastRef = useRef<{ x: number; y: number } | null>(null)
   const brushDragRef = useRef<{ layerId: string; strokeIndex: number } | null>(null)
   const frameDragRef = useRef<number | null>(null)
+  const curveChartRef = useRef<HTMLDivElement>(null)
   const gesturePointersRef = useRef(new Map<number, { x: number; y: number }>())
   const pinchRef = useRef<{
     startDistance: number
@@ -699,10 +712,12 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
             gif.frames.map((frame) => frame.delay),
             frameCurveIndices,
             frameCurve,
-            curveStrength
+            curveStrength,
+            20,
+            curvePoints
           )
         : [],
-    [gif, frameCurveIndices, frameCurve, curveStrength]
+    [gif, frameCurveIndices, frameCurve, curveStrength, curvePoints]
   )
   const frameCurveTotal = totalDelay(frameCurveDelays)
   const frameCurveFps =
@@ -711,6 +726,18 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
     gif && frameCurveDelays.some((delay, index) => delay !== gif.frames[index]?.delay)
   )
   const frameCurvePoints = useMemo(() => {
+    if (frameCurve === 'custom') {
+      return curvePoints
+        .map((point, index) => {
+          const x =
+            curvePoints.length === 1
+              ? 50
+              : (index / (curvePoints.length - 1)) * 100
+          const y = 38 - Math.min(1, Math.max(0, point)) * 34
+          return `${x.toFixed(2)},${y.toFixed(2)}`
+        })
+        .join(' ')
+    }
     if (frameCurveDelays.length === 0) return ''
     const max = Math.max(1, ...frameCurveDelays)
     return frameCurveDelays
@@ -723,7 +750,7 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
         return `${x.toFixed(2)},${y.toFixed(2)}`
       })
       .join(' ')
-  }, [frameCurveDelays])
+  }, [frameCurve, curvePoints, frameCurveDelays])
   const selectedLayer = layers.find((layer) => layer.id === selectedLayerId) ?? null
   const selectedText = selectedLayer?.kind === 'text' ? selectedLayer : null
   const selectedSticker = selectedLayer?.kind === 'sticker' ? selectedLayer : null
@@ -1210,6 +1237,19 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
     if (!delay) return
     pushHistory()
     setGif({ ...gif, frames: gif.frames.map((frame) => ({ ...frame, delay })) })
+  }
+
+  function updateCurveHandle(index: number, clientY: number): void {
+    const box = curveChartRef.current
+    if (!box) return
+    const rect = box.getBoundingClientRect()
+    if (rect.height <= 0) return
+    const fraction = (clientY - rect.top) / rect.height
+    // 图表有效高度是 34/40，从 38 到 4；换算回 0–1 的控制点值。
+    const value = Math.min(1, Math.max(0, (0.95 - fraction) / 0.85))
+    setCurvePoints((prev) =>
+      prev.map((point, pointIndex) => (pointIndex === index ? value : point))
+    )
   }
 
   function applyCurveToTimeline(): void {
@@ -2312,18 +2352,29 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
       images: imageCacheMap()
     }
 
+    const polish: ExportPolish | undefined =
+      outlineOn || trimOn
+        ? {
+            outline: outlineOn
+              ? { color: outlineColor, widthRatio: outlineWidth / 100 }
+              : undefined,
+            trim: trimOn
+          }
+        : undefined
+
     if (gif && gifWorks) {
       const result = await renderAnimatedExport(
         gifWorks,
         gif.frames.map((frame) => frame.delay),
         state,
-        preset
+        preset,
+        polish
       )
       return { blob: result.blob, name: `${title.trim() || asset.name}_编辑` }
     }
 
     if (!work) throw new Error('画面还没准备好')
-    const result = await renderExport(work, state, preset)
+    const result = await renderExport(work, state, preset, polish)
     return { blob: result.blob, name: `${title.trim() || asset.name}_编辑` }
   }
 
@@ -2749,7 +2800,12 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
                           </button>
                         ))}
                       </div>
-                      {frameCurve !== 'equal' && (
+                      {frameCurve === 'custom' && (
+                        <p className="frame-curve-hint">
+                          拖动圆点调整节奏：上移表示该处停留更久，下移表示更快。
+                        </p>
+                      )}
+                      {frameCurve !== 'equal' && frameCurve !== 'custom' && (
                         <label className="editor-slider">
                           <span>
                             曲线强度 <b>{Math.round(curveStrength * 100)}%</b>
@@ -2767,25 +2823,93 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
                         </label>
                       )}
                       <div className="frame-curve-chart-wrap">
-                        <svg
-                          className="frame-curve-chart"
-                          viewBox="0 0 100 40"
-                          preserveAspectRatio="none"
-                          role="img"
-                          aria-label="帧时长曲线预览"
-                        >
-                          <line
-                            className="frame-curve-axis"
-                            x1="0"
-                            y1="38"
-                            x2="100"
-                            y2="38"
-                          />
-                          <polyline
-                            className="frame-curve-line"
-                            points={frameCurvePoints}
-                          />
-                        </svg>
+                        <div className="frame-curve-chart-box" ref={curveChartRef}>
+                          <svg
+                            className="frame-curve-chart"
+                            viewBox="0 0 100 40"
+                            preserveAspectRatio="none"
+                            role="img"
+                            aria-label="帧时长曲线预览"
+                          >
+                            <line
+                              className="frame-curve-axis"
+                              x1="0"
+                              y1="38"
+                              x2="100"
+                              y2="38"
+                            />
+                            <polyline
+                              className="frame-curve-line"
+                              points={frameCurvePoints}
+                            />
+                          </svg>
+                          {frameCurve === 'custom' &&
+                            curvePoints.map((point, index) => {
+                              const x =
+                                curvePoints.length === 1
+                                  ? 50
+                                  : (index / (curvePoints.length - 1)) * 100
+                              const y = 38 - Math.min(1, Math.max(0, point)) * 34
+                              return (
+                                <span
+                                  key={index}
+                                  className={`frame-curve-handle ${
+                                    draggingCurveHandle === index ? 'active' : ''
+                                  }`}
+                                  style={{
+                                    left: `${x}%`,
+                                    top: `${(y / 40) * 100}%`
+                                  }}
+                                  role="slider"
+                                  aria-label={`节奏控制点 ${index + 1}`}
+                                  aria-valuemin={0}
+                                  aria-valuemax={1}
+                                  aria-valuenow={Number(point.toFixed(2))}
+                                  onPointerDown={(event) => {
+                                    event.preventDefault()
+                                    event.currentTarget.setPointerCapture(
+                                      event.pointerId
+                                    )
+                                    setDraggingCurveHandle(index)
+                                  }}
+                                  onPointerMove={(event) => {
+                                    if (!event.currentTarget.hasPointerCapture(event.pointerId)) {
+                                      return
+                                    }
+                                    updateCurveHandle(index, event.clientY)
+                                  }}
+                                  onPointerUp={(event) => {
+                                    if (draggingCurveHandle === index) {
+                                      setDraggingCurveHandle(null)
+                                    }
+                                    if (
+                                      event.currentTarget.hasPointerCapture(
+                                        event.pointerId
+                                      )
+                                    ) {
+                                      event.currentTarget.releasePointerCapture(
+                                        event.pointerId
+                                      )
+                                    }
+                                  }}
+                                  onPointerCancel={(event) => {
+                                    if (draggingCurveHandle === index) {
+                                      setDraggingCurveHandle(null)
+                                    }
+                                    if (
+                                      event.currentTarget.hasPointerCapture(
+                                        event.pointerId
+                                      )
+                                    ) {
+                                      event.currentTarget.releasePointerCapture(
+                                        event.pointerId
+                                      )
+                                    }
+                                  }}
+                                />
+                              )
+                            })}
+                        </div>
                         <span className="frame-curve-total">
                           {frameCurveTotal > 0
                             ? `${(frameCurveTotal / 1000).toFixed(1)} 秒 · 平均 ${frameCurveFps.toFixed(1)} FPS`
@@ -3940,6 +4064,65 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
                     : gif
                       ? `保持当前裁剪 ${cropInfo.width}×${cropInfo.height} · GIF 动图`
                       : `保持当前裁剪 ${cropInfo.width}×${cropInfo.height} · PNG`}
+                </p>
+                <h5>描边与裁边</h5>
+                <label className="editor-check">
+                  <input
+                    type="checkbox"
+                    checked={outlineOn}
+                    onChange={(event) => setOutlineOn(event.target.checked)}
+                  />
+                  加描边
+                </label>
+                {outlineOn && (
+                  <>
+                    <div className="editor-swatches">
+                      {['#ffffff', '#000000', '#ffd43b', '#ff5a3c', '#3b82f6'].map(
+                        (color) => (
+                          <button
+                            key={color}
+                            className={`editor-swatch ${outlineColor === color ? 'active' : ''}`}
+                            type="button"
+                            style={{ background: color }}
+                            onClick={() => setOutlineColor(color)}
+                            title={color}
+                          />
+                        )
+                      )}
+                      <input
+                        className="editor-color"
+                        type="color"
+                        value={outlineColor}
+                        onChange={(event) => setOutlineColor(event.target.value)}
+                        title="自定义描边颜色"
+                      />
+                    </div>
+                    <label className="editor-range">
+                      <span>宽度</span>
+                      <input
+                        type="range"
+                        min={1}
+                        max={15}
+                        step={1}
+                        value={outlineWidth}
+                        onChange={(event) =>
+                          setOutlineWidth(Number(event.target.value) || 1)
+                        }
+                      />
+                      <em>{outlineWidth}%</em>
+                    </label>
+                  </>
+                )}
+                <label className="editor-check">
+                  <input
+                    type="checkbox"
+                    checked={trimOn}
+                    onChange={(event) => setTrimOn(event.target.checked)}
+                  />
+                  裁掉透明边
+                </label>
+                <p className="editor-note">
+                  只在导出、复制或保存时应用，画布预览不变；描边按透明区域向外扩展，裁边只去掉透明边距。
                 </p>
                 {exportError && <div className="editor-error">{exportError}</div>}
                 <button

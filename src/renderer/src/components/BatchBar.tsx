@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
-import { Film, Type } from 'lucide-react'
+import { Film, LayoutGrid, Type } from 'lucide-react'
 import { useLibrary } from '../lib/library'
 import BatchPanel from './BatchPanel'
+import CollageDialog from './CollageDialog'
 import EmojiSetDialog from './EmojiSetDialog'
 import GifMakerDialog from './GifMakerDialog'
 
@@ -39,6 +40,7 @@ export default function BatchBar({
   const [batchOpen, setBatchOpen] = useState(false)
   const [gifOpen, setGifOpen] = useState(false)
   const [setOpen, setSetOpen] = useState(false)
+  const [collageOpen, setCollageOpen] = useState(false)
 
   useEffect(() => {
     if (!confirmDelete) return
@@ -144,6 +146,16 @@ export default function BatchBar({
               >
                 <Type size={12} />
                 制作套图
+              </button>
+              <button
+                className="batch-btn"
+                type="button"
+                onClick={() => setCollageOpen(true)}
+                disabled={none}
+                title="把选中图片拼成 N×N 九宫格"
+              >
+                <LayoutGrid size={12} />
+                拼图
               </button>
             </>
           )}
@@ -276,6 +288,17 @@ export default function BatchBar({
           onClose={() => setSetOpen(false)}
           onCreated={(id) => {
             setSetOpen(false)
+            onCreatedAsset(id)
+          }}
+        />
+      )}
+
+      {collageOpen && !inTrash && (
+        <CollageDialog
+          ids={selectedIds}
+          onClose={() => setCollageOpen(false)}
+          onCreated={(id) => {
+            setCollageOpen(false)
             onCreatedAsset(id)
           }}
         />

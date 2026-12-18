@@ -1,4 +1,5 @@
 import { encodeGif } from './gif'
+import { outlineCanvas, outlineSequence } from './outline'
 
 export type TextAlign = 'left' | 'center' | 'right'
 
@@ -124,6 +125,14 @@ export type EditorRenderState = {
 }
 
 export type ExportPreset = 'wechat' | 'original'
+
+export type ExportPolish = {
+  outline?: {
+    color: string
+    widthRatio: number
+  }
+  trim?: boolean
+}
 
 export type AspectMode = 'free' | 'original' | 'square' | '4:3' | '16:9'
 
@@ -1211,6 +1220,32 @@ function resizeSquare(source: HTMLCanvasElement, size: number): HTMLCanvasElemen
   return canvas
 }
 
+function fitSquareContain(source: HTMLCanvasElement, size: number): HTMLCanvasElement {
+  const canvas = document.createElement('canvas')
+  canvas.width = size
+  canvas.height = size
+  const ctx = canvas.getContext('2d')
+  if (!ctx) throw new Error('无法创建画布')
+  const scale = Math.min(size / source.width, size / source.height)
+  const width = Math.max(1, Math.round(source.width * scale))
+  const height = Math.max(1, Math.round(source.height * scale))
+  ctx.imageSmoothingQuality = 'high'
+  ctx.drawImage(source, (size - width) / 2, (size - height) / 2, width, height)
+  return canvas
+}
+
+function applyPolish(
+  source: HTMLCanvasElement,
+  polish: ExportPolish | undefined
+): HTMLCanvasElement {
+  if (!polish || (!polish.outline && !polish.trim)) return source
+  return outlineCanvas(source, {
+    color: polish.outline?.color ?? '#ffffff',
+    widthRatio: polish.outline?.widthRatio ?? 0,
+    trim: polish.trim ?? false
+  })
+}
+
 function drawExportFrame(
   work: HTMLCanvasElement,
   state: EditorRenderState,
@@ -1253,7 +1288,8 @@ function drawExportFrame(
 export async function renderExport(
   work: HTMLCanvasElement,
   state: EditorRenderState,
-  preset: ExportPreset
+  preset: ExportPreset,
+  polish?: ExportPolish
 ): Promise<ExportResult> {
   const crop =
     preset === 'wechat'
@@ -1261,7 +1297,14 @@ export async function renderExport(
       : clampCrop(state.crop, work.width, work.height)
 
   const base = drawExportFrame(work, state, crop)
-  const out = preset === 'wechat' ? resizeSquare(base, 240) : base
+  const hasPolish = Boolean(polish && (polish.outline || polish.trim))
+  const polished = applyPolish(base, polish)
+  const out =
+    preset === 'wechat'
+      ? hasPolish
+        ? fitSquareContain(polished, 240)
+        : resizeSquare(base, 240)
+      : polished
   const png = await canvasToBlob(out, 'image/png')
 
   if (preset === 'original' || png.size <= WECHAT_MAX_BYTES) {
@@ -1296,7 +1339,8 @@ export async function renderAnimatedExport(
   workFrames: HTMLCanvasElement[],
   delays: number[],
   state: EditorRenderState,
-  preset: ExportPreset
+  preset: ExportPreset,
+  polish?: ExportPolish
 ): Promise<ExportResult> {
   const first = workFrames[0]
   if (!first) throw new Error('没有可导出的动图帧')
@@ -1306,13 +1350,36 @@ export async function renderAnimatedExport(
       ? squareCrop(state.crop, first.width, first.height)
       : clampCrop(state.crop, first.width, first.height)
 
-  const frames = workFrames.map((work, index) => {
+  const baseFrames = workFrames.map((work, index) => {
     const base = drawExportFrame(work, state, crop, index)
     return {
-      canvas: preset === 'wechat' ? resizeSquare(base, 240) : base,
+      canvas: base,
       delay: Math.max(20, delays[index] ?? 100)
     }
   })
+
+  let frames = baseFrames
+  if (polish && (polish.outline || polish.trim)) {
+    const outlined = outlineSequence(
+      baseFrames.map((frame) => frame.canvas),
+      {
+        color: polish.outline?.color ?? '#ffffff',
+        widthRatio: polish.outline?.widthRatio ?? 0,
+        trim: polish.trim ?? false
+      }
+    )
+    frames = outlined.map((canvas, index) => ({
+      canvas,
+      delay: baseFrames[index].delay
+    }))
+  }
+
+  if (preset === 'wechat') {
+    frames = frames.map((frame) => ({
+      canvas: fitSquareContain(frame.canvas, 240),
+      delay: frame.delay
+    }))
+  }
 
   const blob = await encodeGif(
     frames,

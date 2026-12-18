@@ -42,6 +42,19 @@ function createCanvas(width: number, height: number): HTMLCanvasElement {
   return canvas
 }
 
+export async function gifDurationMs(blob: Blob): Promise<number | null> {
+  const buffer = await blob.arrayBuffer()
+  const parsed = parseGIF(buffer)
+  let total = 0
+
+  for (const frame of parsed.frames) {
+    if (!('gce' in frame) || !frame.gce) continue
+    total += Math.max(20, (frame.gce.delay || 10) * 10)
+  }
+
+  return total > 0 ? total : null
+}
+
 export async function decodeGif(
   blob: Blob,
   limits?: GifDecodeLimits
