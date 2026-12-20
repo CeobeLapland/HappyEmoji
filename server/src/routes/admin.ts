@@ -9,11 +9,13 @@ import {
   type UserRow
 } from '../db.js'
 import { hashPassword } from '../auth.js'
+import { broadcast } from '../events.js'
 import {
   adminPasswordSchema,
   adminRoleSchema,
   adminSettingsSchema,
   adminStatusSchema,
+  appealResolveSchema,
   commentThreadIds,
   getPost,
   isPostReviewEnabled,
@@ -85,6 +87,19 @@ export function registerAdminRoutes(app: FastifyInstance): void {
       post.id
     )
     logAdmin(admin, 'post.status', 'post', post.id, `《${post.title}》→ ${body.status}`)
+    if (body.status === 'published') {
+      const author = getUser(post.user_id)
+      broadcast('post', {
+        id: post.id,
+        title: post.title,
+        author: {
+          id: post.user_id,
+          displayName: author?.display_name ?? '匿名用户',
+          avatar: author?.avatar ?? ''
+        },
+        createdAt: Number(post.created_at)
+      })
+    }
     return { ok: true, status: body.status }
   })
 
@@ -104,6 +119,8 @@ export function registerAdminRoutes(app: FastifyInstance): void {
         `SELECT COUNT(*) AS count FROM comments WHERE id IN (${placeholders}) AND status = 'visible'`
       )
       .get(...ids) as { count: number }
+    const removeLikes = db.prepare('DELETE FROM comment_likes WHERE comment_id = ?')
+    for (const id of ids) removeLikes.run(id)
     const remove = db.prepare('DELETE FROM comments WHERE id = ?')
     for (const id of ids) remove.run(id)
     db.prepare(
@@ -393,6 +410,125 @@ export function registerAdminRoutes(app: FastifyInstance): void {
     ).run(hashPassword(body.newPassword), target.id)
     logAdmin(admin, 'user.password', 'user', target.id, `重置 @${target.username} 的密码`)
     return { ok: true }
+  })
+
+  app.get('/api/admin/appeals', async (request, reply) => {
+    const admin = requireAdmin(request, reply)
+    if (!admin) return
+    const query = request.query as { status?: string; limit?: string; offset?: string }
+    const status = ['open', 'resolved', 'all'].includes(String(query.status ?? ''))
+      ? String(query.status)
+      : 'open'
+    const limit = Math.min(Math.max(Number(query.limit) || 20, 1), 50)
+    const offset = Math.min(Math.max(Number(query.offset) || 0, 0), 1000)
+
+    let sql = 'SELECT * FROM appeals'
+    const params: (string | number)[] = []
+    if (status === 'open') sql += " WHERE status = 'open'"
+    else if (status === 'resolved') sql += " WHERE status != 'open'"
+    sql += ' ORDER BY created_at ASC LIMIT ? OFFSET ?'
+    params.push(limit, offset)
+
+    const rows = db.prepare(sql).all(...params) as {
+      id: string
+      post_id: string
+      user_id: string
+      reason: string
+      status: string
+      created_at: number
+      resolved_at: number | null
+    }[]
+    const items = rows.map((row) => {
+      const post = getPost(row.post_id)
+      const user = getUser(row.user_id)
+      return {
+        id: row.id,
+        postId: row.post_id,
+        postTitle: post?.title ?? '帖子已删除',
+        postStatus: post?.status ?? null,
+        user: {
+          id: row.user_id,
+          username: user?.username ?? '',
+          displayName: user?.display_name ?? '匿名用户',
+          avatar: user?.avatar ?? ''
+        },
+        reason: row.reason,
+        status: row.status,
+        createdAt: Number(row.created_at),
+        resolvedAt: row.resolved_at ? Number(row.resolved_at) : null
+      }
+    })
+    return { ok: true, items, nextOffset: rows.length === limit ? offset + rows.length : null }
+  })
+
+  app.post('/api/admin/appeals/:id/resolve', async (request, reply) => {
+    const admin = requireAdmin(request, reply)
+    if (!admin) return
+    const body = parseZod(appealResolveSchema, request.body, reply)
+    if (!body) return
+    const appeal = db
+      .prepare('SELECT * FROM appeals WHERE id = ?')
+      .get(String((request.params as { id?: string }).id ?? '')) as
+      | {
+          id: string
+          post_id: string
+          user_id: string
+          status: string
+        }
+      | undefined
+    if (!appeal) return sendError(reply, 404, 'APPEAL_NOT_FOUND', '申诉不存在')
+    if (appeal.status !== 'open') return { ok: true }
+
+    const post = getPost(appeal.post_id)
+    const now = Date.now()
+    const accepted = body.action === 'accept'
+    if (accepted && post) {
+      db.prepare("UPDATE posts SET status = 'published', updated_at = ? WHERE id = ?").run(
+        now,
+        post.id
+      )
+    }
+    const nextStatus = accepted ? 'accepted' : 'rejected'
+    db.prepare('UPDATE appeals SET status = ?, resolved_at = ?, resolved_by = ? WHERE id = ?').run(
+      nextStatus,
+      now,
+      admin.id,
+      appeal.id
+    )
+    logAdmin(
+      admin,
+      'appeal.resolve',
+      'appeal',
+      appeal.id,
+      accepted ? `通过申诉：《${post?.title ?? ''}》` : `驳回申诉：《${post?.title ?? ''}》`
+    )
+    if (post) {
+      notifyUser({
+        userId: appeal.user_id,
+        type: 'appeal_result',
+        actorId: admin.id,
+        actorName: admin.display_name,
+        postId: post.id,
+        text: accepted
+          ? `你对《${post.title}》的申诉已通过，帖子已恢复公开`
+          : `你对《${post.title}》的申诉未通过，帖子保持隐藏`,
+        allowSelf: true
+      })
+      if (accepted) {
+        const author = getUser(post.user_id)
+        broadcast('post', {
+          id: post.id,
+          title: post.title,
+          author: {
+            id: post.user_id,
+            displayName: author?.display_name ?? '匿名用户',
+            avatar: author?.avatar ?? ''
+          },
+          createdAt: Number(post.created_at)
+        })
+      }
+    }
+    return { ok: true, status: nextStatus }
   })
 
   app.get('/api/admin/logs', async (request, reply) => {

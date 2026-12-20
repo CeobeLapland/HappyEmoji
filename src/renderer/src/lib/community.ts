@@ -37,8 +37,17 @@ export type CommunityPostItem = {
   position: number
 }
 
+export type CommunityAppeal = {
+  id: string
+  reason: string
+  status: 'open' | 'accepted' | 'rejected'
+  createdAt: number
+  resolvedAt: number | null
+}
+
 export type CommunityPostDetail = CommunityPost & {
   items: CommunityPostItem[]
+  appeal?: CommunityAppeal | null
 }
 
 export type CommunityComment = {
@@ -47,6 +56,8 @@ export type CommunityComment = {
   createdAt: number
   parentId: string | null
   replyToName: string | null
+  likeCount: number
+  liked: boolean
   author: CommunityAuthor
 }
 
@@ -516,7 +527,17 @@ export async function downloadCommunityPackage(
 
 export type CommunityNotification = {
   id: string
-  type: 'comment' | 'reply' | 'like' | 'favorite' | 'import' | 'report_result' | 'system'
+  type:
+    | 'comment'
+    | 'reply'
+    | 'like'
+    | 'favorite'
+    | 'import'
+    | 'report_result'
+    | 'comment_like'
+    | 'mention'
+    | 'appeal_result'
+    | 'system'
   actor: { id: string; name: string }
   postId: string
   postTitle: string
@@ -683,6 +704,74 @@ export type CommunityAdminLog = {
   targetId: string
   detail: string
   createdAt: number
+}
+
+export async function toggleCommunityCommentLike(
+  session: CloudSession,
+  commentId: string
+): Promise<{ liked: boolean; likeCount: number }> {
+  return requestJson(session.server, `/api/comments/${commentId}/like`, {
+    method: 'POST',
+    token: session.token
+  })
+}
+
+export async function appealCommunityPost(
+  session: CloudSession,
+  postId: string,
+  reason: string
+): Promise<void> {
+  await requestJson<{ ok: true }>(session.server, `/api/posts/${postId}/appeal`, {
+    method: 'POST',
+    token: session.token,
+    contentType: 'application/json',
+    body: JSON.stringify({ reason })
+  })
+}
+
+export type CommunityAdminAppeal = {
+  id: string
+  postId: string
+  postTitle: string
+  postStatus: string | null
+  user: { id: string; username: string; displayName: string; avatar: string }
+  reason: string
+  status: 'open' | 'accepted' | 'rejected'
+  createdAt: number
+  resolvedAt: number | null
+}
+
+export async function fetchAdminAppeals(
+  session: CloudSession,
+  params: { status?: 'open' | 'resolved' | 'all'; limit?: number; offset?: number } = {}
+): Promise<{ items: CommunityAdminAppeal[]; nextOffset: number | null }> {
+  const search = new URLSearchParams()
+  if (params.status) search.set('status', params.status)
+  if (params.limit) search.set('limit', String(params.limit))
+  if (params.offset && params.offset > 0) search.set('offset', String(params.offset))
+  const query = search.toString()
+  const payload = await requestJson<{
+    ok: true
+    items: CommunityAdminAppeal[]
+    nextOffset: number | null
+  }>(session.server, `/api/admin/appeals${query ? `?${query}` : ''}`, { token: session.token })
+  return {
+    items: Array.isArray(payload.items) ? payload.items : [],
+    nextOffset: Number(payload.nextOffset) || null
+  }
+}
+
+export async function resolveAdminAppeal(
+  session: CloudSession,
+  appealId: string,
+  action: 'accept' | 'reject'
+): Promise<void> {
+  await requestJson<{ ok: true }>(session.server, `/api/admin/appeals/${appealId}/resolve`, {
+    method: 'POST',
+    token: session.token,
+    contentType: 'application/json',
+    body: JSON.stringify({ action })
+  })
 }
 
 export async function fetchAdminLogs(

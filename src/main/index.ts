@@ -44,7 +44,10 @@ async function pickImages(): Promise<PickedImage[]> {
     title: '选择表情包图片',
     properties: ['openFile', 'multiSelections'],
     filters: [
-      { name: '图片', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'heic', 'heif'] }
+      {
+        name: '图片 / Live Photo',
+        extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'heic', 'heif', 'mov', 'mp4', 'm4v']
+      }
     ]
   })
 

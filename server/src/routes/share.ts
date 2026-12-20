@@ -80,13 +80,18 @@ export function registerShareRoutes(app: FastifyInstance): void {
     const tags = parseStringArray(post.tags)
     const base = `${request.protocol}://${request.headers.host ?? ''}`
     const imageBase = config.cdnBaseUrl || base
+    // 版本参数：帖子编辑 / 隐藏恢复后 updated_at 变化，图片与 OG 链接随之更新，起到 CDN 缓存刷新的效果
+    const version = Number(post.updated_at) || Number(post.created_at)
     const first = items[0]
-    const imageUrl = first ? `${imageBase}/share/${post.id}/image/${first.id}` : ''
+    const imageUrl = first
+      ? `${imageBase}/share/${post.id}/image/${first.id}?v=${version}`
+      : ''
+    const pageUrl = `${base}/share/${post.id}`
     const date = new Date(Number(post.created_at)).toLocaleString('zh-CN')
     const figures = items
       .map(
         (item) =>
-          `<figure><img src="${imageBase}/share/${post.id}/image/${item.id}" alt="${escapeHtml(
+          `<figure><img src="${imageBase}/share/${post.id}/image/${item.id}?v=${version}" alt="${escapeHtml(
             item.name
           )}" loading="lazy" /></figure>`
       )
@@ -118,9 +123,18 @@ export function registerShareRoutes(app: FastifyInstance): void {
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>${escapeHtml(post.title)} · HappyEmoji</title>
+<link rel="canonical" href="${escapeHtml(pageUrl)}" />
+<meta name="description" content="${escapeHtml(post.description || '来自 HappyEmoji 社区的表情分享')}" />
+<meta property="og:type" content="website" />
+<meta property="og:site_name" content="HappyEmoji" />
+<meta property="og:url" content="${escapeHtml(pageUrl)}" />
 <meta property="og:title" content="${escapeHtml(post.title)}" />
 <meta property="og:description" content="${escapeHtml(post.description || '来自 HappyEmoji 社区的表情分享')}" />
 ${imageUrl ? `<meta property="og:image" content="${escapeHtml(imageUrl)}" />` : ''}
+<meta name="twitter:card" content="${imageUrl ? 'summary_large_image' : 'summary'}" />
+<meta name="twitter:title" content="${escapeHtml(post.title)}" />
+<meta name="twitter:description" content="${escapeHtml(post.description || '来自 HappyEmoji 社区的表情分享')}" />
+${imageUrl ? `<meta name="twitter:image" content="${escapeHtml(imageUrl)}" />` : ''}
 <style>
   :root { color-scheme: light; }
   body { margin: 0; padding: 32px 16px 56px; background: #f7f4ee; color: #2f2a24; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
@@ -225,7 +239,12 @@ ${imageUrl ? `<meta property="og:image" content="${escapeHtml(imageUrl)}" />` : 
       return sendError(reply, 404, 'ITEM_NOT_FOUND', '图片不存在')
     }
     reply.header('Content-Type', mimeForFormat(item.format))
-    reply.header('Cache-Control', 'public, max-age=3600')
+    reply.header(
+      'Cache-Control',
+      request.query && (request.query as { v?: string }).v
+        ? 'public, max-age=31536000, immutable'
+        : 'public, max-age=3600'
+    )
     return reply.send(createReadStream(item.blob_path))
   })
 }

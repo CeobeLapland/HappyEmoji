@@ -26,10 +26,12 @@ import { avatarInitial, isImageAvatar } from '../lib/avatar'
 import { restoreBackup } from '../lib/backup'
 import {
   addCommunityComment,
+  appealCommunityPost,
   createCommunityPost,
   deleteCommunityComment,
   deleteCommunityPost,
   downloadCommunityPackage,
+  fetchAdminAppeals,
   fetchAdminCommunityPosts,
   fetchAdminLogs,
   fetchAdminReports,
@@ -51,15 +53,18 @@ import {
   reportCommunityComment,
   reportCommunityPost,
   resetAdminUserPassword,
+  resolveAdminAppeal,
   resolveAdminReport,
   setAdminUserDisabled,
   setAdminUserRole,
   setCommunityPostStatus,
+  toggleCommunityCommentLike,
   toggleCommunityFavorite,
   toggleCommunityLike,
   updateAdminSettings,
   updateCommunityPost,
   uploadCommunityCover,
+  type CommunityAdminAppeal,
   type CommunityAdminLog,
   type CommunityAdminUser,
   type CommunityComment,
@@ -74,6 +79,7 @@ import {
 } from '../lib/community'
 import { getThumb } from '../lib/db'
 import { useLibrary } from '../lib/library'
+import { subscribeRealtime } from '../lib/realtime'
 
 type Props = {
   onOpenProfile: () => void
@@ -86,6 +92,19 @@ function formatWhen(value: number): string {
     hour: '2-digit',
     minute: '2-digit'
   })
+}
+
+function renderCommentContent(content: string) {
+  const parts = content.split(/(@[a-zA-Z0-9_-]{3,32})/g)
+  return parts.map((part, index) =>
+    /^@[a-zA-Z0-9_-]{3,32}$/.test(part) ? (
+      <span className="community-mention" key={index}>
+        {part}
+      </span>
+    ) : (
+      <span key={index}>{part}</span>
+    )
+  )
 }
 
 const REPORT_REASONS: { value: CommunityReportReason; label: string }[] = [
@@ -203,6 +222,10 @@ export default function CommunityPage({ onOpenProfile }: Props) {
   const [statusBusy, setStatusBusy] = useState(false)
   const [shareBusy, setShareBusy] = useState(false)
   const [commentDeleting, setCommentDeleting] = useState<string | null>(null)
+  const [commentLiking, setCommentLiking] = useState<string | null>(null)
+  const [appealOpen, setAppealOpen] = useState(false)
+  const [appealReason, setAppealReason] = useState('')
+  const [appealBusy, setAppealBusy] = useState(false)
   const [editOpen, setEditOpen] = useState(false)
   const [editTitle, setEditTitle] = useState('')
   const [editDescription, setEditDescription] = useState('')
@@ -224,13 +247,17 @@ export default function CommunityPage({ onOpenProfile }: Props) {
   const [notifications, setNotifications] = useState<CommunityNotification[]>([])
   const [notifyLoading, setNotifyLoading] = useState(false)
   const [notifyNextBefore, setNotifyNextBefore] = useState<number | null>(null)
+  const [feedNotice, setFeedNotice] = useState(false)
 
   const [authorView, setAuthorView] = useState<{
     user: CommunityUserProfile
     posts: CommunityPost[]
   } | null>(null)
 
-  const [adminView, setAdminView] = useState<'overview' | 'users' | 'logs'>('overview')
+  const [adminView, setAdminView] = useState<'overview' | 'users' | 'logs' | 'appeals'>('overview')
+  const [adminAppeals, setAdminAppeals] = useState<CommunityAdminAppeal[]>([])
+  const [adminAppealsLoading, setAdminAppealsLoading] = useState(false)
+  const [adminAppealBusy, setAdminAppealBusy] = useState<string | null>(null)
   const [adminUsers, setAdminUsers] = useState<CommunityAdminUser[]>([])
   const [adminUsersTotal, setAdminUsersTotal] = useState(0)
   const [adminUserQuery, setAdminUserQuery] = useState('')
@@ -344,7 +371,8 @@ export default function CommunityPage({ onOpenProfile }: Props) {
       }
     }
     void refresh()
-    const timer = window.setInterval(() => void refresh(), 60000)
+    // SSE 实时推送为主；这里保留低频兜底轮询
+    const timer = window.setInterval(() => void refresh(), 180000)
     return () => {
       alive = false
       window.clearInterval(timer)
@@ -352,9 +380,23 @@ export default function CommunityPage({ onOpenProfile }: Props) {
   }, [cloudSession?.server, cloudSession?.token, cloudSession?.user.id])
 
   useEffect(() => {
+    return subscribeRealtime((event, data) => {
+      if (event === 'notification') {
+        const payload = data as { unread?: number }
+        if (typeof payload.unread === 'number') setUnreadCount(payload.unread)
+        if (notifyOpen) void loadNotificationsPage(true)
+      } else if (event === 'post') {
+        setFeedNotice(true)
+      }
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [notifyOpen, cloudSession?.server, cloudSession?.token])
+
+  useEffect(() => {
     if (feedTab !== 'admin' || !isAdmin) return
     if (adminView === 'users') void loadAdminUsers()
     if (adminView === 'logs') void loadAdminLogs()
+    if (adminView === 'appeals') void loadAdminAppeals()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [feedTab, isAdmin, adminView])
 
@@ -371,6 +413,7 @@ export default function CommunityPage({ onOpenProfile }: Props) {
     if (reset) {
       setLoadingFeed(true)
       setError('')
+      setFeedNotice(false)
     } else {
       setLoadingMore(true)
     }
@@ -644,18 +687,16 @@ export default function CommunityPage({ onOpenProfile }: Props) {
     }
   }
 
-  async function openNotifications(): Promise<void> {
+  async function loadNotificationsPage(reset: boolean): Promise<void> {
     const session = cloudSession
-    if (!session) return
-    if (notifyOpen) {
-      setNotifyOpen(false)
-      return
-    }
-    setNotifyOpen(true)
+    if (!session || notifyLoading) return
     setNotifyLoading(true)
     try {
-      const result = await fetchCommunityNotifications(session, { limit: 20 })
-      setNotifications(result.items)
+      const result = await fetchCommunityNotifications(session, {
+        before: reset ? undefined : notifyNextBefore ?? undefined,
+        limit: 20
+      })
+      setNotifications((current) => (reset ? result.items : [...current, ...result.items]))
       setUnreadCount(result.unread)
       setNotifyNextBefore(result.nextBefore)
     } catch (notifyError) {
@@ -665,23 +706,20 @@ export default function CommunityPage({ onOpenProfile }: Props) {
     }
   }
 
-  async function loadMoreNotifications(): Promise<void> {
+  async function openNotifications(): Promise<void> {
     const session = cloudSession
-    if (!session || notifyLoading || !notifyNextBefore) return
-    setNotifyLoading(true)
-    try {
-      const result = await fetchCommunityNotifications(session, {
-        before: notifyNextBefore,
-        limit: 20
-      })
-      setNotifications((current) => [...current, ...result.items])
-      setUnreadCount(result.unread)
-      setNotifyNextBefore(result.nextBefore)
-    } catch (notifyError) {
-      notify(notifyError instanceof Error ? notifyError.message : '通知加载失败')
-    } finally {
-      setNotifyLoading(false)
+    if (!session) return
+    if (notifyOpen) {
+      setNotifyOpen(false)
+      return
     }
+    setNotifyOpen(true)
+    await loadNotificationsPage(true)
+  }
+
+  async function loadMoreNotifications(): Promise<void> {
+    if (notifyLoading || !notifyNextBefore) return
+    await loadNotificationsPage(false)
   }
 
   async function markAllRead(): Promise<void> {
@@ -796,6 +834,81 @@ export default function CommunityPage({ onOpenProfile }: Props) {
     }
   }
 
+  async function toggleCommentLike(comment: CommunityComment): Promise<void> {
+    const session = cloudSession
+    if (!session || commentLiking) return
+    setCommentLiking(comment.id)
+    try {
+      const result = await toggleCommunityCommentLike(session, comment.id)
+      setComments((list) =>
+        list.map((item) =>
+          item.id === comment.id
+            ? { ...item, liked: result.liked, likeCount: result.likeCount }
+            : item
+        )
+      )
+    } catch (likeError) {
+      notify(likeError instanceof Error ? likeError.message : '点赞失败')
+    } finally {
+      setCommentLiking(null)
+    }
+  }
+
+  async function submitAppeal(): Promise<void> {
+    const session = cloudSession
+    if (!session || !post || appealBusy) return
+    const reason = appealReason.trim()
+    if (!reason) {
+      notify('请填写申诉理由')
+      return
+    }
+    setAppealBusy(true)
+    try {
+      await appealCommunityPost(session, post.id, reason)
+      const detail = await fetchCommunityPost(session, post.id)
+      setPost(detail)
+      setAppealOpen(false)
+      setAppealReason('')
+      notify('申诉已提交，等待管理员处理')
+    } catch (appealError) {
+      notify(appealError instanceof Error ? appealError.message : '申诉提交失败')
+    } finally {
+      setAppealBusy(false)
+    }
+  }
+
+  async function loadAdminAppeals(): Promise<void> {
+    const session = cloudSession
+    if (!session || !isAdmin) return
+    setAdminAppealsLoading(true)
+    try {
+      const result = await fetchAdminAppeals(session, { status: 'open', limit: 30 })
+      setAdminAppeals(result.items)
+    } catch (appealError) {
+      notify(appealError instanceof Error ? appealError.message : '申诉列表加载失败')
+    } finally {
+      setAdminAppealsLoading(false)
+    }
+  }
+
+  async function resolveAppeal(
+    appeal: CommunityAdminAppeal,
+    action: 'accept' | 'reject'
+  ): Promise<void> {
+    const session = cloudSession
+    if (!session || adminAppealBusy) return
+    setAdminAppealBusy(appeal.id)
+    try {
+      await resolveAdminAppeal(session, appeal.id, action)
+      setAdminAppeals((list) => list.filter((item) => item.id !== appeal.id))
+      notify(action === 'accept' ? `已通过申诉并恢复《${appeal.postTitle}》` : '已驳回申诉')
+    } catch (resolveError) {
+      notify(resolveError instanceof Error ? resolveError.message : '处理申诉失败')
+    } finally {
+      setAdminAppealBusy(null)
+    }
+  }
+
   async function submitResetPassword(user: CommunityAdminUser): Promise<void> {
     const session = cloudSession
     if (!session || adminUserBusy) return
@@ -840,6 +953,8 @@ export default function CommunityPage({ onOpenProfile }: Props) {
     setStatusBusy(false)
     setShareBusy(false)
     setCommentDeleting(null)
+    setAppealOpen(false)
+    setAppealReason('')
     setError('')
     setLoadingPost(true)
     clearPostImages()
@@ -885,6 +1000,8 @@ export default function CommunityPage({ onOpenProfile }: Props) {
     setStatusBusy(false)
     setShareBusy(false)
     setCommentDeleting(null)
+    setAppealOpen(false)
+    setAppealReason('')
     setError('')
   }
 
@@ -1009,6 +1126,16 @@ export default function CommunityPage({ onOpenProfile }: Props) {
             {formatWhen(comment.createdAt)}
           </span>
           <button
+            className={`community-comment-like ${comment.liked ? 'active' : ''}`}
+            type="button"
+            title={comment.liked ? '取消点赞' : '点赞这条评论'}
+            disabled={commentLiking === comment.id}
+            onClick={() => void toggleCommentLike(comment)}
+          >
+            <Heart size={12} fill={comment.liked ? 'currentColor' : 'none'} />
+            {comment.likeCount > 0 ? comment.likeCount : ''}
+          </button>
+          <button
             className="community-comment-reply"
             type="button"
             title="回复这条评论"
@@ -1041,7 +1168,7 @@ export default function CommunityPage({ onOpenProfile }: Props) {
             </button>
           )}
         </div>
-        <p>{comment.content}</p>
+        <p>{renderCommentContent(comment.content)}</p>
       </div>
     )
   }
@@ -1574,6 +1701,70 @@ export default function CommunityPage({ onOpenProfile }: Props) {
                   </div>
                 ))}
               </div>
+
+              {post.status === 'hidden' && post.author.id === cloudSession.user.id && (
+                <div className="community-appeal-box">
+                  {post.appeal?.status === 'open' ? (
+                    <p>
+                      <strong>申诉处理中</strong>
+                      {post.appeal.reason}（{formatWhen(post.appeal.createdAt)} 提交）
+                    </p>
+                  ) : (
+                    <>
+                      {post.appeal?.status === 'rejected' && (
+                        <p className="community-appeal-rejected">
+                          上次申诉未通过（
+                          {formatWhen(post.appeal.resolvedAt ?? post.appeal.createdAt)}
+                          ），可以补充理由后重新申诉。
+                        </p>
+                      )}
+                      {!appealOpen ? (
+                        <button
+                          className="community-action"
+                          type="button"
+                          onClick={() => setAppealOpen(true)}
+                        >
+                          <Flag size={14} />
+                          申诉恢复帖子
+                        </button>
+                      ) : (
+                        <div className="community-appeal-form">
+                          <textarea
+                            className="profile-input community-textarea"
+                            value={appealReason}
+                            maxLength={500}
+                            rows={3}
+                            placeholder="说明为什么帖子应当恢复公开（最多 500 字）"
+                            disabled={appealBusy}
+                            onChange={(event) => setAppealReason(event.target.value)}
+                          />
+                          <div className="community-edit-actions">
+                            <button
+                              className="community-action"
+                              type="button"
+                              disabled={appealBusy}
+                              onClick={() => {
+                                setAppealOpen(false)
+                                setAppealReason('')
+                              }}
+                            >
+                              取消
+                            </button>
+                            <button
+                              className="community-action primary"
+                              type="button"
+                              disabled={appealBusy}
+                              onClick={() => void submitAppeal()}
+                            >
+                              {appealBusy ? '提交中…' : '提交申诉'}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
             </section>
 
             <section className="community-comments">
@@ -1616,7 +1807,9 @@ export default function CommunityPage({ onOpenProfile }: Props) {
                     }
                   }}
                   maxLength={500}
-                  placeholder={replyTo ? `回复 ${replyTo.name}…` : '写一条评论…'}
+                  placeholder={
+                    replyTo ? `回复 ${replyTo.name}…` : '写一条评论…（用 @用户名 可以提及对方）'
+                  }
                   aria-label="社区评论"
                 />
                 <button
@@ -1857,6 +2050,14 @@ export default function CommunityPage({ onOpenProfile }: Props) {
             用户管理
           </button>
           <button
+            className={adminView === 'appeals' ? 'active' : ''}
+            type="button"
+            onClick={() => setAdminView('appeals')}
+          >
+            <Flag size={13} />
+            申诉
+          </button>
+          <button
             className={adminView === 'logs' ? 'active' : ''}
             type="button"
             onClick={() => setAdminView('logs')}
@@ -1912,6 +2113,21 @@ export default function CommunityPage({ onOpenProfile }: Props) {
           <span>评论 {adminStats.comments}</span>
           <span>举报 {adminStats.reports}</span>
           <span>存储 {formatSize(adminStats.blobBytes)}</span>
+        </div>
+      )}
+
+      {feedNotice && (feedTab === 'latest' || feedTab === 'popular') && (
+        <div className="community-feed-notice">
+          <span>社区有新内容</span>
+          <button
+            type="button"
+            onClick={() => {
+              setFeedNotice(false)
+              void loadFeed(true, activeQuery, feedTab, adminStatus, activeTag)
+            }}
+          >
+            刷新看看
+          </button>
         </div>
       )}
 
@@ -2125,6 +2341,70 @@ export default function CommunityPage({ onOpenProfile }: Props) {
                       </button>
                     </form>
                   )}
+                </div>
+              ))}
+            </div>
+          )}
+        </>
+      ) : feedTab === 'admin' && adminView === 'appeals' ? (
+        <>
+          <div className="community-admin-user-search">
+            <span className="community-admin-user-total">待处理申诉</span>
+            <button
+              className="community-action"
+              type="button"
+              disabled={adminAppealsLoading}
+              onClick={() => void loadAdminAppeals()}
+            >
+              {adminAppealsLoading ? '刷新中…' : '刷新'}
+            </button>
+          </div>
+          {adminAppeals.length === 0 ? (
+            <div className="hint">{adminAppealsLoading ? '正在加载申诉…' : '暂无待处理申诉'}</div>
+          ) : (
+            <div className="community-report-list">
+              {adminAppeals.map((appeal) => (
+                <div className="community-report-card" key={appeal.id}>
+                  <div className="community-report-head">
+                    <span className="community-report-kind">申诉</span>
+                    <strong>{appeal.postTitle}</strong>
+                    <span>{formatWhen(appeal.createdAt)}</span>
+                  </div>
+                  <p className="community-report-target">
+                    申诉人：{appeal.user.displayName}（@{appeal.user.username}） · 当前状态：
+                    {appeal.postStatus === 'hidden'
+                      ? '已隐藏'
+                      : appeal.postStatus ?? '未知'}
+                  </p>
+                  <p className="community-report-reason">理由：{appeal.reason}</p>
+                  <div className="community-report-actions">
+                    <button
+                      className="community-action danger"
+                      type="button"
+                      disabled={adminAppealBusy === appeal.id}
+                      onClick={() => void resolveAppeal(appeal, 'reject')}
+                    >
+                      驳回
+                    </button>
+                    <button
+                      className="community-action primary"
+                      type="button"
+                      disabled={adminAppealBusy === appeal.id}
+                      onClick={() => void resolveAppeal(appeal, 'accept')}
+                    >
+                      <Check size={14} />
+                      通过并恢复公开
+                    </button>
+                    {appeal.postId && (
+                      <button
+                        className="community-action"
+                        type="button"
+                        onClick={() => void openPost(appeal.postId)}
+                      >
+                        查看帖子
+                      </button>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>

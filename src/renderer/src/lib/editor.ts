@@ -74,6 +74,8 @@ export type BrushTool = 'free' | 'line' | 'rect' | 'ellipse' | 'arrow' | 'erase'
 export type BrushPoint = {
   x: number
   y: number
+  // 压感笔（pointerType=pen）的笔压系数，0.2–1.6；鼠标/手指不填
+  pressure?: number
 }
 
 export type BrushStroke = {
@@ -976,16 +978,49 @@ export function drawBrush(
     }
 
     if (stroke.tool === 'free' || stroke.tool === 'erase') {
-      ctx.beginPath()
-      ctx.moveTo(first.x, first.y)
-      if (points.length === 1) {
-        ctx.lineTo(first.x + 0.01, first.y)
-      } else {
-        for (let index = 1; index < points.length; index += 1) {
-          ctx.lineTo(points[index].x, points[index].y)
+      const hasPressure = stroke.points.some((point) => typeof point.pressure === 'number')
+      if (hasPressure) {
+        // 压感笔画：按每个点的笔压画圆 + 梯形连接，避免粗细突变
+        const baseWidth = Math.max(1, stroke.size * minWork * lineScale)
+        const radiusOf = (point: BrushPoint): number =>
+          Math.max(0.5, (baseWidth * Math.max(0.2, Math.min(1.6, point.pressure ?? 1))) / 2)
+        for (let index = 0; index < points.length; index += 1) {
+          const mapped = points[index]
+          const radius = radiusOf(stroke.points[index])
+          ctx.beginPath()
+          ctx.arc(mapped.x, mapped.y, radius, 0, Math.PI * 2)
+          ctx.fill()
+          if (index > 0) {
+            const prevMapped = points[index - 1]
+            const prevRadius = radiusOf(stroke.points[index - 1])
+            const dx = mapped.x - prevMapped.x
+            const dy = mapped.y - prevMapped.y
+            const length = Math.hypot(dx, dy)
+            if (length > 0.01) {
+              const ux = -dy / length
+              const uy = dx / length
+              ctx.beginPath()
+              ctx.moveTo(prevMapped.x + ux * prevRadius, prevMapped.y + uy * prevRadius)
+              ctx.lineTo(mapped.x + ux * radius, mapped.y + uy * radius)
+              ctx.lineTo(mapped.x - ux * radius, mapped.y - uy * radius)
+              ctx.lineTo(prevMapped.x - ux * prevRadius, prevMapped.y - uy * prevRadius)
+              ctx.closePath()
+              ctx.fill()
+            }
+          }
         }
+      } else {
+        ctx.beginPath()
+        ctx.moveTo(first.x, first.y)
+        if (points.length === 1) {
+          ctx.lineTo(first.x + 0.01, first.y)
+        } else {
+          for (let index = 1; index < points.length; index += 1) {
+            ctx.lineTo(points[index].x, points[index].y)
+          }
+        }
+        ctx.stroke()
       }
-      ctx.stroke()
     } else if (stroke.tool === 'line' || stroke.tool === 'arrow') {
       ctx.beginPath()
       ctx.moveTo(first.x, first.y)

@@ -28,6 +28,7 @@ import {
   saveTrashLimitMb,
   saveTrashRetentionDays,
   type AutoBackupPrefs,
+  type GalleryScope,
   type ThemeMode
 } from '../lib/prefs'
 
@@ -38,8 +39,8 @@ type Props = {
   onHotkeyChange: (value: string) => void
   autoCollectGallery: boolean
   onAutoCollectChange: (value: boolean) => void
-  autoCollectScreenshots: boolean
-  onAutoCollectScreenshotsChange: (value: boolean) => void
+  galleryScope: GalleryScope
+  onGalleryScopeChange: (value: GalleryScope) => void
   onScanGallery: () => Promise<void>
 }
 
@@ -75,8 +76,8 @@ export default function SettingsPanel({
   onHotkeyChange,
   autoCollectGallery,
   onAutoCollectChange,
-  autoCollectScreenshots,
-  onAutoCollectScreenshotsChange,
+  galleryScope,
+  onGalleryScopeChange,
   onScanGallery
 }: Props) {
   const assets = useLibrary((state) => state.assets)
@@ -505,21 +506,32 @@ export default function SettingsPanel({
             </div>
             <div className="settings-row">
               <div>
-                <strong>同时收截图</strong>
+                <strong>相册扫描范围</strong>
                 <p>
-                  表情包没有「保存到手机」入口时，截图后切回 App 自动入库。
-                  截图只有一帧，动图会丢动画，聊天背景需要在编辑器里裁掉。
+                  默认只扫微信/QQ 保存目录；可加上截图目录（截图只有一帧，动图会丢动画、带聊天背景），
+                  或扫所有相册图片（只收开启后的新图）。
                 </p>
               </div>
-              <button
-                className={`settings-btn ${autoCollectScreenshots ? 'active' : ''}`}
-                type="button"
-                disabled={!autoCollectGallery}
-                onClick={() => onAutoCollectScreenshotsChange(!autoCollectScreenshots)}
-                aria-pressed={autoCollectScreenshots}
-              >
-                {autoCollectScreenshots ? '已开启' : '已关闭'}
-              </button>
+              <div className="settings-segment">
+                {(
+                  [
+                    { value: 'chat', label: '微信/QQ' },
+                    { value: 'chat-screenshots', label: '加截图' },
+                    { value: 'all', label: '所有图片' }
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.value}
+                    type="button"
+                    className={galleryScope === item.value ? 'active' : ''}
+                    disabled={!autoCollectGallery}
+                    aria-pressed={galleryScope === item.value}
+                    onClick={() => onGalleryScopeChange(item.value)}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
             </div>
             <div className="settings-row">
               <div>

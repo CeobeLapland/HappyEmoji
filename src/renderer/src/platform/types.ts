@@ -98,7 +98,11 @@ export interface Platform {
 
   galleryAccess: () => Promise<GalleryAccess>
   requestGalleryAccess: () => Promise<GalleryAccess>
-  listRecentGallery: (since: number, withScreenshots?: boolean) => Promise<GalleryEntry[]>
+  listRecentGallery: (
+    since: number,
+    scope?: 'chat' | 'chat-screenshots' | 'all'
+  ) => Promise<GalleryEntry[]>
+  setSystemBars?: (dark: boolean) => Promise<void>
   readGalleryImage: (id: number, name: string) => Promise<PickedImage | null>
 
   startLanServer: () => Promise<LanInfo | null>

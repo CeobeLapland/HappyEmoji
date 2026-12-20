@@ -36,10 +36,15 @@ interface OcrPlugin {
   }>
 }
 
+interface SystemUiPlugin {
+  setBars: (options: { dark: boolean }) => Promise<void>
+}
+
 const ReceiveShare = registerPlugin<ReceiveSharePlugin>('ReceiveShare')
 const HappyGallery = registerPlugin<GalleryPlugin>('HappyGallery')
 const RecentGallery = registerPlugin<RecentGalleryPlugin>('RecentGallery')
 const Ocr = registerPlugin<OcrPlugin>('Ocr')
+const SystemUi = registerPlugin<SystemUiPlugin>('SystemUi')
 
 function encodeBase64(bytes: Uint8Array): string {
   let binary = ''
@@ -265,15 +270,23 @@ export const capacitorPlatform: Platform = {
     }
   },
 
-  async listRecentGallery(since, withScreenshots = false) {
+  async listRecentGallery(since, scope = 'chat') {
     try {
       const result = await RecentGallery.listSince({
         since,
-        scope: withScreenshots ? 'chat-screenshots' : 'chat'
+        scope: scope === 'all' ? 'all' : scope === 'chat-screenshots' ? 'chat-screenshots' : 'chat'
       })
       return result.images ?? []
     } catch {
       return []
+    }
+  },
+
+  async setSystemBars(dark) {
+    try {
+      await SystemUi.setBars({ dark })
+    } catch {
+      // 非 Android 或插件不可用时忽略
     }
   },
 
@@ -295,30 +308,68 @@ export const capacitorPlatform: Platform = {
 
   async sendLanBackup(data, fileName, url, pin) {
     const target = url.replace(/\/+$/, '')
-    let response: Response
-    try {
-      response = await fetch(`${target}/api/backup`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/octet-stream',
-          'X-Happy-Pin': pin,
-          'X-Happy-File-Name': encodeURIComponent(fileName)
-        },
-        body: data as unknown as BodyInit
-      })
-    } catch {
-      throw new Error('连不上电脑，检查地址和端口；校园网请用 USB 模式填 127.0.0.1')
-    }
-
-    let payload: { ok?: boolean; error?: string } | null = null
-    try {
-      payload = await response.json()
-    } catch {
-      payload = null
-    }
-
-    if (!response.ok || !payload?.ok) {
-      throw new Error(payload?.error ?? `电脑返回 ${response.status}`)
+    const total = data.byteLength
+    const chunkSize = 1024 * 1024
+    const uploadId =
+      typeof crypto !== 'undefined' && 'randomUUID' in crypto
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(36).slice(2)}`
+    let offset = 0
+    let attempts = 0
+    while (offset < total) {
+      const end = Math.min(total, offset + chunkSize)
+      const chunk = data.subarray(offset, end)
+      const isFinal = end >= total
+      try {
+        const response = await fetch(`${target}/api/backup/chunk`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/octet-stream',
+            'X-Happy-Pin': pin,
+            'X-Happy-File-Name': encodeURIComponent(fileName),
+            'X-Happy-Upload-Id': uploadId,
+            'X-Happy-Upload-Offset': String(offset),
+            'X-Happy-Upload-Total': String(total),
+            'X-Happy-Upload-Final': isFinal ? '1' : '0'
+          },
+          body: chunk as unknown as BodyInit
+        })
+        let payload: { ok?: boolean; error?: string; received?: number } | null = null
+        try {
+          payload = await response.json()
+        } catch {
+          payload = null
+        }
+        if (response.status === 409 && payload && typeof payload.received === 'number') {
+          offset = payload.received
+          attempts = 0
+          continue
+        }
+        if (!response.ok || !payload?.ok) {
+          const message = payload?.error ?? `电脑返回 ${response.status}`
+          if (response.status === 401 || response.status === 400 || response.status === 413) {
+            throw new Error(message)
+          }
+          throw new Error(message)
+        }
+        offset =
+          typeof payload.received === 'number' && payload.received > offset
+            ? payload.received
+            : end
+        attempts = 0
+      } catch (error) {
+        attempts += 1
+        if (attempts >= 4) {
+          if (
+            error instanceof Error &&
+            /PIN|超过|不合法|不完整|顺序|会话/.test(error.message)
+          ) {
+            throw error
+          }
+          throw new Error('连不上电脑，检查地址和端口；校园网请用 USB 模式填 127.0.0.1')
+        }
+        await new Promise((resolve) => setTimeout(resolve, 400 * attempts))
+      }
     }
   },
 
@@ -363,38 +414,81 @@ export const capacitorPlatform: Platform = {
 
   async fetchLanBackup(url, pin, hashes) {
     const target = url.replace(/\/+$/, '')
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), 60000)
-    let response: Response
-    try {
-      response = await fetch(`${target}/api/library`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Happy-Pin': pin
-        },
-        body: JSON.stringify({ hashes }),
-        cache: 'no-store',
-        signal: controller.signal
-      })
-    } catch {
-      throw new Error('连不上电脑，检查地址和端口；校园网请用 USB 模式填 127.0.0.1')
-    } finally {
-      clearTimeout(timer)
-    }
+    let total: number | null = null
+    let offset = 0
+    const parts: Uint8Array[] = []
+    let attempts = 0
 
-    if (!response.ok) {
-      let payload: { error?: string } | null = null
+    // 按 Range 分块拉取，断线后从已下载的字节继续
+    while (total === null || offset < total) {
       try {
-        payload = await response.json()
-      } catch {
-        payload = null
+        const controller = new AbortController()
+        const timer = setTimeout(() => controller.abort(), 60000)
+        let response: Response
+        try {
+          response = await fetch(`${target}/api/library`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Happy-Pin': pin,
+              Range: `bytes=${offset}-`
+            },
+            body: JSON.stringify({ hashes }),
+            cache: 'no-store',
+            signal: controller.signal
+          })
+        } finally {
+          clearTimeout(timer)
+        }
+
+        if (!response.ok) {
+          let payload: { error?: string } | null = null
+          try {
+            payload = await response.json()
+          } catch {
+            payload = null
+          }
+          throw new Error(payload?.error ?? `电脑返回 ${response.status}`)
+        }
+
+        if (response.status !== 206) {
+          // 旧版电脑端不支持 Range：直接收完整包
+          const full = new Uint8Array(await response.arrayBuffer())
+          if (full.byteLength === 0) throw new Error('电脑返回了空备份')
+          return { data: full, fileName: '电脑新增.zip' }
+        }
+
+        const range = response.headers.get('content-range') ?? ''
+        const match = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(range)
+        const buffer = new Uint8Array(await response.arrayBuffer())
+        if (buffer.byteLength === 0) throw new Error('电脑返回了空备份')
+        parts.push(buffer)
+        if (match) {
+          total = Number(match[3])
+          offset = Number(match[2]) + 1
+        } else {
+          offset += buffer.byteLength
+        }
+        attempts = 0
+      } catch (error) {
+        attempts += 1
+        if (attempts >= 4) {
+          if (error instanceof Error && /PIN|没有请求|打包失败|空备份/.test(error.message)) {
+            throw error
+          }
+          throw new Error('连不上电脑，检查地址和端口；校园网请用 USB 模式填 127.0.0.1')
+        }
+        await new Promise((resolve) => setTimeout(resolve, 400 * attempts))
       }
-      throw new Error(payload?.error ?? `电脑返回 ${response.status}`)
     }
 
-    const data = new Uint8Array(await response.arrayBuffer())
-    if (data.byteLength === 0) throw new Error('电脑返回了空备份')
+    if (!total || offset < total) throw new Error('电脑备份下载不完整，请重试')
+    const data = new Uint8Array(total)
+    let position = 0
+    for (const part of parts) {
+      data.set(part, position)
+      position += part.byteLength
+    }
     return { data, fileName: '电脑新增.zip' }
   },
 

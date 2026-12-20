@@ -309,6 +309,26 @@ db.exec(`
 
   CREATE INDEX IF NOT EXISTS comments_by_post ON comments (post_id, created_at);
 
+  CREATE TABLE IF NOT EXISTS comment_likes (
+    comment_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (comment_id, user_id)
+  );
+
+  CREATE TABLE IF NOT EXISTS appeals (
+    id TEXT PRIMARY KEY,
+    post_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open',
+    created_at INTEGER NOT NULL,
+    resolved_at INTEGER,
+    resolved_by TEXT
+  );
+
+  CREATE INDEX IF NOT EXISTS appeals_by_status ON appeals (status, created_at);
+
   CREATE TABLE IF NOT EXISTS reports (
     id TEXT PRIMARY KEY,
     target_type TEXT NOT NULL,

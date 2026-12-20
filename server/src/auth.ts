@@ -79,6 +79,36 @@ export function verifyPassword(password: string, stored: string): boolean {
   return expected.length === actual.length && timingSafeEqual(expected, actual)
 }
 
+export type SessionCheck =
+  | { ok: true; payload: TokenPayload; user: UserRow }
+  | { ok: false; status: number; code: string; error: string }
+
+export function verifySession(token: string): SessionCheck {
+  const payload = verifyToken(token)
+  if (!payload) {
+    return { ok: false, status: 401, code: 'AUTH_INVALID', error: '登录已失效，请重新登录' }
+  }
+
+  const user = getUser(payload.uid)
+  if (!user) {
+    return { ok: false, status: 401, code: 'AUTH_USER_MISSING', error: '账号不存在' }
+  }
+  if (Number(user.disabled) === 1) {
+    return { ok: false, status: 403, code: 'ACCOUNT_DISABLED', error: '账号已被停用，请联系管理员' }
+  }
+  if (payload.ver !== Number(user.token_version ?? 0)) {
+    return { ok: false, status: 401, code: 'AUTH_REVOKED', error: '登录已失效，请重新登录' }
+  }
+  if (payload.did) {
+    const device = getDeviceById(payload.did)
+    if (device && device.user_id === payload.uid && Number(device.revoked) === 1) {
+      return { ok: false, status: 401, code: 'DEVICE_REVOKED', error: '该设备已被下线，请重新登录' }
+    }
+  }
+
+  return { ok: true, payload, user }
+}
+
 export function requireUser(
   request: FastifyRequest,
   reply: FastifyReply
@@ -89,34 +119,12 @@ export function requireUser(
     return null
   }
 
-  const payload = verifyToken(header.slice('Bearer '.length))
-  if (!payload) {
-    reply.code(401).send({ ok: false, code: 'AUTH_INVALID', error: '登录已失效，请重新登录' })
+  const session = verifySession(header.slice('Bearer '.length))
+  if (!session.ok) {
+    reply.code(session.status).send({ ok: false, code: session.code, error: session.error })
     return null
   }
-
-  const user = getUser(payload.uid)
-  if (!user) {
-    reply.code(401).send({ ok: false, code: 'AUTH_USER_MISSING', error: '账号不存在' })
-    return null
-  }
-  if (Number(user.disabled) === 1) {
-    reply.code(403).send({ ok: false, code: 'ACCOUNT_DISABLED', error: '账号已被停用，请联系管理员' })
-    return null
-  }
-  if (payload.ver !== Number(user.token_version ?? 0)) {
-    reply.code(401).send({ ok: false, code: 'AUTH_REVOKED', error: '登录已失效，请重新登录' })
-    return null
-  }
-  if (payload.did) {
-    const device = getDeviceById(payload.did)
-    if (device && device.user_id === payload.uid && Number(device.revoked) === 1) {
-      reply.code(401).send({ ok: false, code: 'DEVICE_REVOKED', error: '该设备已被下线，请重新登录' })
-      return null
-    }
-  }
-
-  return payload
+  return session.payload
 }
 
 export function publicUser(user: UserRow): {

@@ -15,6 +15,7 @@ import {
   type TombstoneRow
 } from '../db.js'
 import { requireUser } from '../auth.js'
+import { emitToUser } from '../events.js'
 import {
   applyTombstone,
   metadataChanged,
@@ -260,6 +261,14 @@ export function registerSyncRoutes(app: FastifyInstance): void {
 
     purgeOrphanBlobs(userId)
 
+    const revision = getRevision(userId)
+    emitToUser(
+      userId,
+      'sync',
+      { revision },
+      { exceptDeviceId: payload.did }
+    )
+
     return {
       ok: true,
       updated,
@@ -269,7 +278,7 @@ export function registerSyncRoutes(app: FastifyInstance): void {
       collections,
       missingHashes,
       conflicts,
-      revision: getRevision(userId)
+      revision
     }
   })
 
@@ -284,7 +293,9 @@ export function registerSyncRoutes(app: FastifyInstance): void {
       if (applyTombstone(payload.uid, tombstone)) deleted += 1
     }
     const purged = purgeOrphanBlobs(payload.uid)
-    return { ok: true, deleted, revision: getRevision(payload.uid), purged: purged.removed }
+    const revision = getRevision(payload.uid)
+    emitToUser(payload.uid, 'sync', { revision }, { exceptDeviceId: payload.did })
+    return { ok: true, deleted, revision, purged: purged.removed }
   })
 
   app.post('/api/sync/gc', async (request, reply) => {

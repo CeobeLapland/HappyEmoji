@@ -380,6 +380,87 @@ test('举报处理通知与管理审计日志', async () => {
   assert.ok(logs.body.items.some((item) => item.action === 'report.resolve'))
 })
 
+test('评论点赞、@提及与帖子申诉', async () => {
+  const comments = await api(`/api/posts/${state.postId}/comments`, { token: state.bob.token })
+  const aliceComment = comments.body.items.find((item) => item.author.id === state.alice.id)
+  assert.ok(aliceComment)
+  assert.equal(aliceComment.likeCount, 0)
+
+  const likeComment = await api(`/api/comments/${aliceComment.id}/like`, {
+    method: 'POST',
+    token: state.bob.token
+  })
+  assert.equal(likeComment.status, 200)
+  assert.equal(likeComment.body.liked, true)
+  assert.equal(likeComment.body.likeCount, 1)
+
+  const aliceNotes = await api('/api/notifications', { token: state.alice.token })
+  assert.ok(aliceNotes.body.items.some((item) => item.type === 'comment_like'))
+
+  const dave = await api('/api/auth/register', {
+    method: 'POST',
+    json: { username: 'dave', password: 'dave-pass' },
+    ip: '10.0.0.4'
+  })
+  assert.equal(dave.status, 200)
+  state.dave = { token: dave.body.token, id: dave.body.user.id }
+
+  const mention = await api(`/api/posts/${state.postId}/comments`, {
+    method: 'POST',
+    token: state.bob.token,
+    json: { content: '@dave 来看看这个表情' }
+  })
+  assert.equal(mention.status, 200)
+  const daveNotes = await api('/api/notifications', { token: state.dave.token })
+  const mentionNote = daveNotes.body.items.find((item) => item.type === 'mention')
+  assert.ok(mentionNote)
+  assert.ok(mentionNote.text.includes('提到了你'))
+
+  const hide = await api(`/api/admin/posts/${state.postId}/status`, {
+    method: 'POST',
+    token: state.alice.token,
+    json: { status: 'hidden' }
+  })
+  assert.equal(hide.status, 200)
+
+  const appeal = await api(`/api/posts/${state.postId}/appeal`, {
+    method: 'POST',
+    token: state.alice.token,
+    json: { reason: '这是正常表情包，请求恢复' }
+  })
+  assert.equal(appeal.status, 200)
+
+  const duplicate = await api(`/api/posts/${state.postId}/appeal`, {
+    method: 'POST',
+    token: state.alice.token,
+    json: { reason: '重复申诉' }
+  })
+  assert.equal(duplicate.status, 409)
+  assert.equal(duplicate.body.code, 'APPEAL_PENDING')
+
+  const detail = await api(`/api/posts/${state.postId}`, { token: state.alice.token })
+  assert.equal(detail.body.post.appeal?.status, 'open')
+
+  const appeals = await api('/api/admin/appeals?status=open', { token: state.alice.token })
+  const target = appeals.body.items.find((item) => item.postId === state.postId)
+  assert.ok(target)
+
+  const resolved = await api(`/api/admin/appeals/${target.id}/resolve`, {
+    method: 'POST',
+    token: state.alice.token,
+    json: { action: 'accept' }
+  })
+  assert.equal(resolved.status, 200)
+
+  const restored = await api(`/api/posts/${state.postId}`, { token: state.bob.token })
+  assert.equal(restored.body.post.status, 'published')
+
+  const aliceAfter = await api('/api/notifications', { token: state.alice.token })
+  assert.ok(aliceAfter.body.items.some((item) => item.type === 'appeal_result'))
+  const logs = await api('/api/admin/logs', { token: state.alice.token })
+  assert.ok(logs.body.items.some((item) => item.action === 'appeal.resolve'))
+})
+
 test('管理后台用户管理', async () => {
   const list = await api('/api/admin/users?q=bob', { token: state.alice.token })
   assert.equal(list.status, 200)
@@ -590,6 +671,71 @@ test('注销账号并清理云端数据', async () => {
 
   const gone = await api(`/api/posts/${postId}`, { token: state.alice.token })
   assert.equal(gone.status, 404)
+})
+
+test('SSE 实时事件：通知与跨设备同步', async () => {
+  const abort = new AbortController()
+  const response = await fetch(`${base}/api/events`, {
+    headers: { Authorization: `Bearer ${state.alice.token}`, 'X-Forwarded-For': '10.0.0.1' },
+    signal: abort.signal
+  })
+  assert.equal(response.status, 200)
+  assert.ok(String(response.headers.get('content-type')).includes('text/event-stream'))
+
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  const waitFor = async (eventName, timeoutMs = 5000) => {
+    const deadline = Date.now() + timeoutMs
+    while (Date.now() < deadline) {
+      const index = buffer.indexOf('\n\n')
+      if (index !== -1) {
+        const frame = buffer.slice(0, index)
+        buffer = buffer.slice(index + 2)
+        const event = /event:\s*(\S+)/.exec(frame)?.[1]
+        const dataLine = /data:\s*(.*)/.exec(frame)?.[1]
+        if (event === eventName) return dataLine ? JSON.parse(dataLine) : null
+        continue
+      }
+      const result = await Promise.race([
+        reader.read(),
+        new Promise((resolve) => setTimeout(() => resolve({ timeout: true }), 150))
+      ])
+      if (result.timeout) continue
+      if (result.done) break
+      buffer += decoder.decode(result.value, { stream: true })
+    }
+    throw new Error(`等待 SSE 事件 ${eventName} 超时`)
+  }
+
+  const ready = await waitFor('ready')
+  assert.equal(ready.userId, state.alice.id)
+
+  await api(`/api/posts/${state.postId}/comments`, {
+    method: 'POST',
+    token: state.dave.token,
+    json: { content: 'SSE 测试评论' }
+  })
+  const note = await waitFor('notification')
+  assert.equal(note.type, 'comment')
+  assert.ok(note.unread >= 1)
+
+  // 另一台设备（dev-c）触发同步，dev-a 的连接应收到 sync 事件
+  const loginC = await api('/api/auth/login', {
+    method: 'POST',
+    json: { username: 'alice', password: state.alice.password, deviceId: 'dev-c' },
+    ip: '10.0.0.1'
+  })
+  assert.equal(loginC.status, 200)
+  await api('/api/sync/metadata', {
+    method: 'POST',
+    token: loginC.body.token,
+    json: { assets: [], collections: [], tombstones: [] }
+  })
+  const syncEvent = await waitFor('sync')
+  assert.equal(typeof syncEvent.revision, 'number')
+
+  abort.abort()
 })
 
 test('API 文档与健康检查', async () => {

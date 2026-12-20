@@ -19,6 +19,7 @@ import {
   type UserRow
 } from './db.js'
 import { requireUser } from './auth.js'
+import { emitToUser } from './events.js'
 
 export type AssetMeta = {
   id: string
@@ -194,6 +195,14 @@ export const adminStatusSchema = z.object({
 
 export const adminPasswordSchema = z.object({
   newPassword: z.string().min(6, '新密码至少 6 位').max(72)
+})
+
+export const appealCreateSchema = z.object({
+  reason: z.string().trim().min(1, '请填写申诉理由').max(500, '申诉理由最多 500 字')
+})
+
+export const appealResolveSchema = z.object({
+  action: z.enum(['accept', 'reject'])
 })
 
 export const deviceSchema = z.object({
@@ -556,7 +565,17 @@ export function applyTombstone(userId: string, tombstone: TombstoneMeta): boolea
 
 export function notifyUser(input: {
   userId: string
-  type: 'comment' | 'reply' | 'like' | 'favorite' | 'import' | 'report_result' | 'system'
+  type:
+    | 'comment'
+    | 'reply'
+    | 'like'
+    | 'favorite'
+    | 'import'
+    | 'report_result'
+    | 'comment_like'
+    | 'mention'
+    | 'appeal_result'
+    | 'system'
   actorId?: string
   actorName?: string
   postId?: string
@@ -575,6 +594,24 @@ export function notifyUser(input: {
   const commentId = input.commentId ?? ''
   const text = input.text ?? ''
 
+  const emit = (): void => {
+    const unread = Number(
+      (
+        db
+          .prepare('SELECT COUNT(*) AS count FROM notifications WHERE user_id = ? AND read = 0')
+          .get(userId) as { count: number }
+      ).count
+    )
+    emitToUser(userId, 'notification', {
+      unread,
+      type: input.type,
+      text,
+      postId,
+      commentId,
+      createdAt: now
+    })
+  }
+
   if (input.dedupe) {
     const existing = db
       .prepare(
@@ -588,6 +625,7 @@ export function notifyUser(input: {
         now,
         existing.id
       )
+      emit()
       return
     }
   }
@@ -614,6 +652,7 @@ export function notifyUser(input: {
        SELECT id FROM notifications WHERE user_id = ? ORDER BY created_at DESC LIMIT 300
      )`
   ).run(userId, userId)
+  emit()
 }
 
 export function logAdmin(
@@ -650,7 +689,11 @@ export function deletePostCompletely(post: PostRow): void {
   db.prepare('DELETE FROM post_likes WHERE post_id = ?').run(post.id)
   db.prepare('DELETE FROM post_favorites WHERE post_id = ?').run(post.id)
   db.prepare('DELETE FROM post_views WHERE post_id = ?').run(post.id)
+  db.prepare(
+    'DELETE FROM comment_likes WHERE comment_id IN (SELECT id FROM comments WHERE post_id = ?)'
+  ).run(post.id)
   db.prepare('DELETE FROM comments WHERE post_id = ?').run(post.id)
+  db.prepare('DELETE FROM appeals WHERE post_id = ?').run(post.id)
   db.prepare('DELETE FROM notifications WHERE post_id = ?').run(post.id)
   db.prepare('DELETE FROM posts WHERE id = ?').run(post.id)
   rmSync(path.join(config.postBlobDir, post.id), { recursive: true, force: true })
@@ -672,6 +715,7 @@ export function deleteUserData(userId: string): void {
         ).run(comment.post_id)
       }
       db.prepare('UPDATE comments SET parent_id = NULL WHERE parent_id = ?').run(comment.id)
+      db.prepare('DELETE FROM comment_likes WHERE comment_id = ?').run(comment.id)
       db.prepare('DELETE FROM comments WHERE id = ?').run(comment.id)
     }
 
@@ -696,6 +740,8 @@ export function deleteUserData(userId: string): void {
     }
 
     db.prepare('DELETE FROM reports WHERE reporter_id = ?').run(userId)
+    db.prepare('DELETE FROM comment_likes WHERE user_id = ?').run(userId)
+    db.prepare('DELETE FROM appeals WHERE user_id = ?').run(userId)
     db.prepare('DELETE FROM notifications WHERE user_id = ? OR actor_id = ?').run(userId, userId)
     db.prepare('DELETE FROM devices WHERE user_id = ?').run(userId)
     db.prepare('DELETE FROM user_state WHERE user_id = ?').run(userId)

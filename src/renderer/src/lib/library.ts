@@ -59,7 +59,8 @@ import {
   mimeOf,
   sha256Hex
 } from './image'
-import { recognizeAsset, tagCandidates } from './ocr'
+import { recognizeAsset, tagCandidates, type OcrOptions } from './ocr'
+import { videoBlobToGif, videoMimeForName } from './video'
 import { readTrashLimitMb, readTrashRetentionDays } from './prefs'
 import { computeAssetPhash, computeDHash } from './similar'
 import { assetStamp, tombstoneStamp } from './sync'
@@ -214,7 +215,7 @@ type LibraryState = {
   batchSetFavorite: (ids: string[], favorite: boolean) => Promise<void>
   batchTrash: (ids: string[]) => Promise<void>
   batchConvert: (ids: string[], options: BatchOptions) => Promise<void>
-  ocrAsset: (id: string) => Promise<OcrResult | null>
+  ocrAsset: (id: string, options?: OcrOptions) => Promise<OcrResult | null>
   ocrAssets: (ids: string[], options?: { autoTag?: boolean }) => Promise<void>
   ensurePhashes: () => Promise<void>
   batchRename: (ids: string[], prefix: string, suffix: string) => Promise<void>
@@ -296,9 +297,50 @@ export const useLibrary = create<LibraryState>((set, get) => {
     let duplicate = 0
     let updated = 0
     let failed = 0
+    let livePhotos = 0
+
+    // Apple Live Photo：同名 HEIC/HEIF + MOV/MP4 自动配对，复用视频转 GIF 管线生成动图
+    const stemOf = (name: string): string => name.replace(/\.[^.]+$/, '').toLowerCase()
+    const isHeicName = (name: string): boolean => /\.(heic|heif)$/i.test(name)
+    const videoByStem = new Map<string, PickedImage>()
+    for (const file of files) {
+      if (videoMimeForName(file.name)) videoByStem.set(stemOf(file.name), file)
+    }
+    const pairs: { heic: PickedImage; video: PickedImage }[] = []
+    const paired = new Set<PickedImage>()
+    for (const file of files) {
+      if (!isHeicName(file.name)) continue
+      const video = videoByStem.get(stemOf(file.name))
+      if (!video) continue
+      pairs.push({ heic: file, video })
+      paired.add(file)
+      paired.add(video)
+    }
 
     try {
+      for (const pair of pairs) {
+        const stem = displayName(pair.heic.name)
+        try {
+          set({ message: `正在把 Live Photo「${stem}」转成动图…` })
+          const mime = videoMimeForName(pair.video.name) ?? 'video/quicktime'
+          const source = new Blob([new Uint8Array(pair.video.data)], { type: mime })
+          const result = await videoBlobToGif(source, {
+            fps: 10,
+            maxDuration: 3,
+            maxSide: 320,
+            maxFrames: platform.runtime === 'android' ? 30 : 60,
+            background: 'white'
+          })
+          const gifBlob = new Blob([await result.blob.arrayBuffer()], { type: 'image/gif' })
+          await get().saveExport(gifBlob, `${stem}_LivePhoto.gif`)
+          livePhotos += 1
+        } catch {
+          failed += 1
+        }
+      }
+
       for (const file of files) {
+        if (paired.has(file)) continue
         try {
           const outcome = await importOne(file)
           if (outcome === 'added') added += 1
@@ -311,6 +353,7 @@ export const useLibrary = create<LibraryState>((set, get) => {
 
       await refresh()
       const parts = [`已入库 ${added} 张`]
+      if (livePhotos > 0) parts.push(`自动配对 Live Photo ${livePhotos} 组`)
       if (updated > 0) parts.push(`修复 ${updated} 张格式信息`)
       if (duplicate > 0) parts.push(`跳过 ${duplicate} 张重复`)
       if (failed > 0) parts.push(`失败 ${failed} 张`)
@@ -1153,14 +1196,14 @@ export const useLibrary = create<LibraryState>((set, get) => {
       }
     },
 
-    ocrAsset: async (id) => {
+    ocrAsset: async (id, options) => {
       if (!platform.capabilities.ocr) {
         set({ message: '当前环境不支持文字识别' })
         return null
       }
 
       try {
-        const result = await recognizeAsset(id)
+        const result = await recognizeAsset(id, options)
         const asset = await getAsset(id)
         if (asset) {
           await putAsset({ ...asset, ocrText: result.text, updatedAt: Date.now() })

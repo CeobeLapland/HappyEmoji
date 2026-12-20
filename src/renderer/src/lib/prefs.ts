@@ -90,6 +90,9 @@ export function applyAppearance(
       : mode
   root.dataset.theme = resolved
   root.style.setProperty('--accent', accent)
+  window.dispatchEvent(
+    new CustomEvent('happyemoji:appearance', { detail: { dark: resolved === 'dark' } })
+  )
 
   if (!systemThemeBound) {
     systemThemeBound = true
@@ -232,4 +235,19 @@ export function saveAutoBackupPrefs(patch: Partial<AutoBackupPrefs>): AutoBackup
     // 本地存储写满时不阻塞设置保存，自动备份状态只在本次会话生效。
   }
   return next
+}
+
+export type GalleryScope = 'chat' | 'chat-screenshots' | 'all'
+
+const GALLERY_SCOPE_KEY = 'happyemoji:auto-collect-scope'
+
+export function readGalleryScope(): GalleryScope {
+  const value = window.localStorage.getItem(GALLERY_SCOPE_KEY)
+  if (value === 'chat' || value === 'chat-screenshots' || value === 'all') return value
+  return readAutoCollectScreenshots() ? 'chat-screenshots' : 'chat'
+}
+
+export function saveGalleryScope(value: GalleryScope): void {
+  window.localStorage.setItem(GALLERY_SCOPE_KEY, value)
+  saveAutoCollectScreenshots(value === 'chat-screenshots')
 }

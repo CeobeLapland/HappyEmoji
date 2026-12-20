@@ -8,6 +8,7 @@ import { registerCommunityRoutes } from './routes/community.js'
 import { registerNotificationRoutes } from './routes/notifications.js'
 import { registerAdminRoutes } from './routes/admin.js'
 import { registerShareRoutes } from './routes/share.js'
+import { registerEventRoutes } from './routes/events.js'
 
 export async function buildApp(
   options: { logger?: boolean } = {}
@@ -44,6 +45,7 @@ export async function buildApp(
   registerNotificationRoutes(app)
   registerAdminRoutes(app)
   registerShareRoutes(app)
+  registerEventRoutes(app)
 
   app.setErrorHandler((error, request, reply) => {
     const rawStatus =

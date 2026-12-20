@@ -50,6 +50,8 @@ const ROUTES: RouteDoc[] = [
   { method: 'post', path: '/api/posts/{id}/comments', tag: 'community', summary: '发表评论或回复（通知被回复者与作者）', body: '{ content, parentId? }' },
   { method: 'post', path: '/api/posts/{id}/report', tag: 'community', summary: '举报帖子', body: '{ reason, detail? }' },
   { method: 'post', path: '/api/comments/{id}/report', tag: 'community', summary: '举报评论', body: '{ reason, detail? }' },
+  { method: 'post', path: '/api/comments/{id}/like', tag: 'community', summary: '点赞 / 取消点赞评论（通知评论作者）' },
+  { method: 'post', path: '/api/posts/{id}/appeal', tag: 'community', summary: '作者对被隐藏的帖子提交申诉', body: '{ reason }' },
   { method: 'get', path: '/api/my/posts', tag: 'community', summary: '我发布的帖子（含待审 / 隐藏）' },
   { method: 'get', path: '/api/my/favorites', tag: 'community', summary: '我收藏的公开帖子' },
   { method: 'get', path: '/api/posts/{id}/package', tag: 'community', summary: '下载帖子整包 zip 用于导入（通知作者导入数）' },
@@ -73,6 +75,8 @@ const ROUTES: RouteDoc[] = [
   { method: 'post', path: '/api/admin/users/{id}/role', tag: 'admin', summary: '设置用户角色（user / admin）', body: '{ role }' },
   { method: 'post', path: '/api/admin/users/{id}/status', tag: 'admin', summary: '停用或恢复账号（停用会立即踢下线）', body: '{ disabled }' },
   { method: 'post', path: '/api/admin/users/{id}/password', tag: 'admin', summary: '管理员重置用户密码', body: '{ newPassword }' },
+  { method: 'get', path: '/api/admin/appeals', tag: 'admin', summary: '申诉列表', query: [['status', 'open | resolved | all'], ['limit', '每页条数'], ['offset', '偏移']] },
+  { method: 'post', path: '/api/admin/appeals/{id}/resolve', tag: 'admin', summary: '处理申诉（通过恢复公开 / 驳回），并通知申诉人', body: '{ action: accept | reject }' },
   { method: 'get', path: '/api/admin/logs', tag: 'admin', summary: '管理操作审计日志', query: [['limit', '每页条数'], ['offset', '偏移']] },
 
   // 公开分享页
@@ -82,6 +86,7 @@ const ROUTES: RouteDoc[] = [
   { method: 'get', path: '/share/{id}/image/{itemId}', tag: 'share', summary: '公开分享页图片', isPublic: true },
 
   // 基础
+  { method: 'get', path: '/api/events', tag: 'system', summary: 'SSE 实时事件流（notification / post / sync；支持 Authorization 或 ?token=）' },
   { method: 'get', path: '/api/health', tag: 'system', summary: '健康检查', isPublic: true },
   { method: 'get', path: '/api/openapi.json', tag: 'system', summary: 'OpenAPI 3 文档 JSON', isPublic: true }
 ]

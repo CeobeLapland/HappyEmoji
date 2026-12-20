@@ -24,6 +24,14 @@ let usbConnected = false
 let usbMessage: string | undefined
 let activeUrls: LanUrl[] = []
 const pendingExports = new Map<string, (data: Uint8Array | null) => void>()
+const CHUNK_MAX = 8 * 1024 * 1024
+const LIBRARY_CACHE_TTL = 60000
+const UPLOAD_STALE_MS = 10 * 60 * 1000
+let libraryCache: { key: string; buffer: Buffer; at: number } | null = null
+const uploads = new Map<
+  string,
+  { chunks: Buffer[]; received: number; total: number; fileName: string; at: number }
+>()
 
 function generatePin(): string {
   return String(randomInt(100000, 1000000))
@@ -161,7 +169,7 @@ function cors(res: ServerResponse): void {
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS')
   res.setHeader(
     'Access-Control-Allow-Headers',
-    'Content-Type,X-Happy-Pin,X-Happy-File-Name'
+    'Content-Type,X-Happy-Pin,X-Happy-File-Name,X-Happy-Upload-Id,X-Happy-Upload-Offset,X-Happy-Upload-Total,X-Happy-Upload-Final,Range'
   )
 }
 
@@ -214,21 +222,57 @@ export function completeLanExport(requestId: string, data: Uint8Array | null): b
   return true
 }
 
-async function serveLibraryExport(res: ServerResponse, hashes: string[]): Promise<void> {
+async function exportLibraryBuffer(hashes: string[]): Promise<Buffer | null> {
+  const key = hashes.slice().sort().join(',')
+  if (libraryCache && libraryCache.key === key && Date.now() - libraryCache.at < LIBRARY_CACHE_TTL) {
+    return libraryCache.buffer
+  }
   const data = await requestExportFromRenderer('backup', hashes)
-  if (!data || data.length === 0) {
+  if (!data || data.length === 0) return null
+  const buffer = Buffer.from(data)
+  libraryCache = { key, buffer, at: Date.now() }
+  return buffer
+}
+
+async function serveLibraryExport(
+  res: ServerResponse,
+  hashes: string[],
+  rangeHeader?: string
+): Promise<void> {
+  const buffer = await exportLibraryBuffer(hashes)
+  if (!buffer) {
     sendJson(res, 500, { ok: false, error: '电脑端打包失败，请确认桌面窗口开着' })
     return
   }
 
-  const buffer = Buffer.from(data)
-  res.writeHead(200, {
+  let start = 0
+  let end = buffer.length - 1
+  let partial = false
+  if (rangeHeader) {
+    const match = /^bytes=(\d+)-(\d*)$/.exec(rangeHeader.trim())
+    if (match) {
+      start = Math.min(Number(match[1]), Math.max(0, buffer.length - 1))
+      end = match[2] ? Math.min(Number(match[2]), buffer.length - 1) : buffer.length - 1
+      if (start > end) {
+        res.writeHead(416, { 'Content-Range': `bytes */${buffer.length}` })
+        res.end()
+        return
+      }
+      partial = true
+    }
+  }
+
+  const slice = partial ? buffer.subarray(start, end + 1) : buffer
+  const headers: Record<string, string> = {
     'Content-Type': 'application/zip',
-    'Content-Length': String(buffer.length),
+    'Content-Length': String(slice.length),
+    'Accept-Ranges': 'bytes',
     'Content-Disposition': 'attachment; filename="happyemoji-backup.zip"',
     'Cache-Control': 'no-store'
-  })
-  res.end(buffer)
+  }
+  if (partial) headers['Content-Range'] = `bytes ${start}-${end}/${buffer.length}`
+  res.writeHead(partial ? 206 : 200, headers)
+  res.end(slice)
 }
 
 async function serveManifestExport(res: ServerResponse): Promise<void> {
@@ -297,7 +341,118 @@ async function handleLibraryRequest(req: IncomingMessage, res: ServerResponse): 
     return
   }
 
-  await serveLibraryExport(res, hashes)
+  const range = req.headers.range
+  await serveLibraryExport(res, hashes, typeof range === 'string' ? range : undefined)
+}
+
+function decodeFileName(rawName: string | string[] | undefined): string {
+  if (typeof rawName !== 'string' || rawName.length === 0) return '手机备份.zip'
+  try {
+    return decodeURIComponent(rawName)
+  } catch {
+    return rawName
+  }
+}
+
+// 分片上传（断点续传）：按 offset 顺序追加，服务端返回已收到的字节数
+function handleUploadChunk(req: IncomingMessage, res: ServerResponse): void {
+  const headerPin = req.headers['x-happy-pin']
+  if (typeof headerPin !== 'string' || headerPin !== pin) {
+    sendJson(res, 401, { ok: false, error: 'PIN 不正确' })
+    req.resume()
+    return
+  }
+  const now = Date.now()
+  for (const [key, state] of uploads) {
+    if (now - state.at > UPLOAD_STALE_MS) uploads.delete(key)
+  }
+
+  const id = String(req.headers['x-happy-upload-id'] ?? '')
+  const offset = Number(req.headers['x-happy-upload-offset'] ?? -1)
+  const total = Number(req.headers['x-happy-upload-total'] ?? -1)
+  const final = req.headers['x-happy-upload-final'] === '1'
+  const fileName = decodeFileName(req.headers['x-happy-file-name'])
+  if (!id || !Number.isFinite(offset) || offset < 0 || !Number.isFinite(total) || total <= 0 || total > MAX_BYTES) {
+    sendJson(res, 400, { ok: false, error: '分片参数不合法' })
+    req.resume()
+    return
+  }
+
+  const chunks: Buffer[] = []
+  let size = 0
+  let aborted = false
+  req.on('data', (chunk: Buffer) => {
+    if (aborted) return
+    size += chunk.length
+    if (size > CHUNK_MAX) {
+      aborted = true
+      sendJson(res, 413, { ok: false, error: '单个分片过大' })
+      req.destroy()
+      return
+    }
+    chunks.push(chunk)
+  })
+  req.on('error', () => {
+    if (!aborted) {
+      aborted = true
+      try {
+        sendJson(res, 500, { ok: false, error: '接收分片失败' })
+      } catch {
+        // 连接已断开
+      }
+    }
+  })
+  req.on('end', () => {
+    if (aborted) return
+    const body = Buffer.concat(chunks)
+    let state = uploads.get(id)
+    if (!state) {
+      if (offset !== 0) {
+        sendJson(res, 409, { ok: false, received: 0, error: '上传会话已过期，请重新同步' })
+        return
+      }
+      state = { chunks: [], received: 0, total, fileName, at: now }
+      uploads.set(id, state)
+    }
+    if (state.total !== total) {
+      uploads.delete(id)
+      sendJson(res, 400, { ok: false, error: '分片总大小不一致' })
+      return
+    }
+    state.at = now
+    if (offset < state.received) {
+      sendJson(res, 200, { ok: true, received: state.received })
+      return
+    }
+    if (offset > state.received) {
+      sendJson(res, 409, { ok: false, received: state.received, error: '分片顺序不对' })
+      return
+    }
+    if (state.received + body.length > MAX_BYTES) {
+      uploads.delete(id)
+      sendJson(res, 413, { ok: false, error: '备份文件超过 512MB' })
+      return
+    }
+    state.chunks.push(body)
+    state.received += body.length
+    if (!final && state.received < total) {
+      sendJson(res, 200, { ok: true, received: state.received })
+      return
+    }
+    uploads.delete(id)
+    if (state.received !== total) {
+      sendJson(res, 400, { ok: false, received: state.received, error: '备份大小不完整' })
+      return
+    }
+    const data = new Uint8Array(Buffer.concat(state.chunks))
+    const delivered = notifyBackup(data, state.fileName)
+    sendJson(res, delivered ? 200 : 503, {
+      ok: delivered,
+      bytes: data.length,
+      received: data.length,
+      error: delivered ? undefined : '电脑窗口不可用'
+    })
+  })
 }
 
 async function handleMetadataRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -393,6 +548,11 @@ function handleRequest(req: IncomingMessage, res: ServerResponse): void {
       if (!res.headersSent) sendJson(res, 500, { ok: false, error: '合并资料失败' })
       else res.destroy()
     })
+    return
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/backup/chunk') {
+    handleUploadChunk(req, res)
     return
   }
 
@@ -516,6 +676,8 @@ export async function startLanServer(): Promise<LanInfo> {
 export async function stopLanServer(): Promise<void> {
   for (const finish of pendingExports.values()) finish(null)
   pendingExports.clear()
+  libraryCache = null
+  uploads.clear()
   await clearUsbForward()
   if (server) {
     await new Promise<void>((resolve) => {

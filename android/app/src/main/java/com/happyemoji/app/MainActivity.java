@@ -11,6 +11,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(HappyGalleryPlugin.class);
         registerPlugin(RecentGalleryPlugin.class);
         registerPlugin(OcrPlugin.class);
+        registerPlugin(SystemUiPlugin.class);
         super.onCreate(savedInstanceState);
     }
 }

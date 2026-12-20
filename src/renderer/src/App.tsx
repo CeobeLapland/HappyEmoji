@@ -16,6 +16,7 @@ import CommunityPage from './components/CommunityPage'
 import Editor from './components/Editor'
 import HealthPanel from './components/HealthPanel'
 import NewCanvasDialog from './components/NewCanvasDialog'
+import OcrDialog from './components/OcrDialog'
 import PixelStudio from './components/PixelStudio'
 import ProfilePage from './components/ProfilePage'
 import SettingsPanel from './components/SettingsPanel'
@@ -39,19 +40,21 @@ import {
   type SortKey
 } from './lib/grid'
 import { useLibrary } from './lib/library'
+import { startRealtime, stopRealtime, subscribeRealtime } from './lib/realtime'
 import {
   clearSearchHistory,
   formatHotkey,
   readAutoCollectGallery,
-  readAutoCollectScreenshots,
   readGalleryScanAt,
+  readGalleryScope,
   readSearchHistory,
   readShowCardName,
   rememberSearch,
   saveAutoCollectGallery,
-  saveAutoCollectScreenshots,
+  saveGalleryScope,
   saveGalleryScanAt,
-  saveShowCardName
+  saveShowCardName,
+  type GalleryScope
 } from './lib/prefs'
 import { matchesSearchFilters, matchesSearchTokens, parseSearchQuery } from './lib/search'
 import { tagCandidates } from './lib/ocr'
@@ -157,7 +160,6 @@ function DetailPanel({
   const deleteAssets = useLibrary((state) => state.deleteAssets)
   const addTag = useLibrary((state) => state.addTag)
   const removeTag = useLibrary((state) => state.removeTag)
-  const ocrAsset = useLibrary((state) => state.ocrAsset)
   const collections = useLibrary((state) => state.collections)
   const addAssetsToCollection = useLibrary((state) => state.addAssetsToCollection)
   const removeAssetFromCollection = useLibrary((state) => state.removeAssetFromCollection)
@@ -174,7 +176,7 @@ function DetailPanel({
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [confirmPurge, setConfirmPurge] = useState(false)
   const [sendBusy, setSendBusy] = useState<'copy' | 'save' | 'share' | null>(null)
-  const [ocrBusy, setOcrBusy] = useState(false)
+  const [ocrDialogOpen, setOcrDialogOpen] = useState(false)
   const previewUrl = useOriginalUrl(asset.id)
   const tags = asset.tags ?? []
   const ocrText = asset.ocrText
@@ -196,7 +198,7 @@ function DetailPanel({
     setConfirmDelete(false)
     setConfirmPurge(false)
     setSendBusy(null)
-    setOcrBusy(false)
+    setOcrDialogOpen(false)
     dragPathRef.current = null
     dragPayloadRef.current = null
     dragIconRef.current = null
@@ -323,22 +325,6 @@ function DetailPanel({
       notify('分享失败，请重试')
     } finally {
       setSendBusy(null)
-    }
-  }
-
-  async function handleOcr() {
-    if (ocrBusy) return
-    setOcrBusy(true)
-    try {
-      const result = await ocrAsset(asset.id)
-      if (!result) return
-      notify(
-        result.text
-          ? `已识别 ${result.text.length} 个字（置信度 ${result.confidence}%）`
-          : '没有识别到文字'
-      )
-    } finally {
-      setOcrBusy(false)
     }
   }
 
@@ -634,22 +620,18 @@ function DetailPanel({
             <button
               className="action"
               type="button"
-              onClick={() => void handleOcr()}
-              disabled={ocrBusy}
+              onClick={() => setOcrDialogOpen(true)}
             >
               <ScanText size={14} />
-              {ocrBusy ? '识别中…' : ocrText !== undefined ? '重新识别' : '识别文字'}
+              {ocrText !== undefined ? '重新识别' : '识别文字'}
             </button>
-            {ocrText !== undefined && !ocrBusy && (
+            {ocrText !== undefined && (
               <button className="ocr-link" type="button" onClick={handleClearOcr}>
                 清除
               </button>
             )}
           </div>
-          {ocrBusy && (
-            <p className="detail-hint">首次识别要加载本地模型，可能要等几秒；图片只在本机处理。</p>
-          )}
-          {!ocrBusy && ocrText !== undefined && (
+          {ocrText !== undefined && (
             <>
               {ocrText ? (
                 <>
@@ -695,6 +677,21 @@ function DetailPanel({
             </>
           )}
         </section>
+      )}
+
+      {ocrDialogOpen && (
+        <OcrDialog
+          assetId={asset.id}
+          assetName={asset.name}
+          onClose={() => setOcrDialogOpen(false)}
+          onRecognized={(result) =>
+            notify(
+              result.text
+                ? `已识别 ${result.text.length} 个字（置信度 ${result.confidence}%）`
+                : '没有识别到文字'
+            )
+          }
+        />
       )}
 
       {!inTrash && (
@@ -846,9 +843,7 @@ export default function App() {
   const [newCanvasOpen, setNewCanvasOpen] = useState(false)
   const [collectionsOpen, setCollectionsOpen] = useState(false)
   const [autoCollectGallery, setAutoCollectGallery] = useState(readAutoCollectGallery)
-  const [autoCollectScreenshots, setAutoCollectScreenshots] = useState(
-    readAutoCollectScreenshots
-  )
+  const [galleryScope, setGalleryScope] = useState<GalleryScope>(readGalleryScope)
   const [collectionFilter, setCollectionFilter] = useState<string | null>(null)
   const [selectMode, setSelectMode] = useState(false)
   const [selectedIds, setSelectedIds] = useState<string[]>([])
@@ -922,17 +917,60 @@ export default function App() {
     return () => window.clearInterval(timer)
   }, [cloudSession])
 
+  // SSE 实时通道：登录后保持连接，其他设备同步/被下线等事件即时到达
+  useEffect(() => {
+    if (!cloudSession) {
+      stopRealtime()
+      return
+    }
+    startRealtime(cloudSession)
+    return () => stopRealtime()
+  }, [cloudSession?.server, cloudSession?.token, cloudSession?.user.id])
+
+  useEffect(() => {
+    let lastRealtimeSync = 0
+    return subscribeRealtime((event) => {
+      if (event !== 'sync') return
+      const state = useLibrary.getState()
+      if (!state.cloudSession || state.cloudSyncing) return
+      const now = Date.now()
+      if (now - lastRealtimeSync < 1500) return
+      lastRealtimeSync = now
+      void state.cloudSyncNow({ silent: true })
+    })
+  }, [])
+
   useEffect(() => {
     if (isMobile) void navigator.storage?.persist?.()
   }, [])
 
   useEffect(() => {
     if (!isMobile || !autoCollectGallery || loading) return
-    const timer = window.setTimeout(() => {
-      void scanGalleryRef.current()
-    }, 600)
-    return () => window.clearTimeout(timer)
+    const run = (): void => {
+      if (document.visibilityState === 'visible') void scanGalleryRef.current()
+    }
+    const timer = window.setTimeout(run, 600)
+    // 前台定时检查：应用开着时每分钟扫一次新图（后台/杀进程后由回到前台时补扫）
+    const interval = window.setInterval(run, 60 * 1000)
+    return () => {
+      window.clearTimeout(timer)
+      window.clearInterval(interval)
+    }
   }, [autoCollectGallery, loading])
+
+  // 深浅色主题切换时同步 Android 系统状态栏 / 导航栏
+  useEffect(() => {
+    const apply = (dark: boolean): void => {
+      void platform.setSystemBars?.(dark)
+    }
+    apply(document.documentElement.dataset.theme === 'dark')
+    const handler = (event: Event): void => {
+      const detail = (event as CustomEvent<{ dark?: boolean }>).detail
+      apply(Boolean(detail?.dark))
+    }
+    window.addEventListener('happyemoji:appearance', handler)
+    return () => window.removeEventListener('happyemoji:appearance', handler)
+  }, [])
 
   useEffect(() => {
     if (!isMobile) return
@@ -1737,9 +1775,9 @@ export default function App() {
       return
     }
 
-    const entries = await platform.listRecentGallery(since, autoCollectScreenshots)
+    const entries = await platform.listRecentGallery(since, galleryScope)
     if (entries.length === 0) {
-      if (manual) notify('没有发现新的微信/QQ 图片')
+      if (manual) notify('没有发现新的相册图片')
       return
     }
 
@@ -1770,9 +1808,9 @@ export default function App() {
     if (value) saveGalleryScanAt(Math.floor(Date.now() / 1000))
   }
 
-  function handleAutoCollectScreenshotsChange(value: boolean): void {
-    setAutoCollectScreenshots(value)
-    saveAutoCollectScreenshots(value)
+  function handleGalleryScopeChange(value: GalleryScope): void {
+    setGalleryScope(value)
+    saveGalleryScope(value)
   }
 
   return (
@@ -2563,8 +2601,8 @@ export default function App() {
           onHotkeyChange={setClipboardHotkey}
           autoCollectGallery={autoCollectGallery}
           onAutoCollectChange={handleAutoCollectChange}
-          autoCollectScreenshots={autoCollectScreenshots}
-          onAutoCollectScreenshotsChange={handleAutoCollectScreenshotsChange}
+          galleryScope={galleryScope}
+          onGalleryScopeChange={handleGalleryScopeChange}
           onScanGallery={() => scanRecentGallery(true)}
         />
       )}

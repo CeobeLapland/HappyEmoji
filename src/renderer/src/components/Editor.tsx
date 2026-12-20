@@ -1943,10 +1943,18 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
       .join('')}`
   }
 
+  function pressureOf(event: PointerEvent<HTMLCanvasElement>): number | undefined {
+    if (event.pointerType !== 'pen') return undefined
+    const raw = event.pressure
+    if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) return undefined
+    return Math.max(0.25, Math.min(1.6, 0.35 + raw * 1.15))
+  }
+
   function startBrushStroke(
     point: { x: number; y: number },
     canvas: HTMLCanvasElement,
-    pointerId: number
+    pointerId: number,
+    pressure?: number
   ): void {
     if (!work) return
     ensureFrameInScope()
@@ -1968,7 +1976,10 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
       color: paintColor,
       size: paintSize,
       opacity: paintOpacity,
-      points: [{ x, y }, { x, y }],
+      points: [
+        pressure !== undefined ? { x, y, pressure } : { x, y },
+        pressure !== undefined ? { x, y, pressure } : { x, y }
+      ],
       tip: tip?.src,
       tipAspect: tip?.aspect
     }
@@ -2077,7 +2088,7 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
         return
       }
 
-      startBrushStroke(point, canvas, event.pointerId)
+      startBrushStroke(point, canvas, event.pointerId, pressureOf(event))
       return
     }
 
@@ -2197,7 +2208,7 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
         )
         if (moved < 8) return
         clearBrushHold()
-        startBrushStroke(hold.startPoint, canvas, event.pointerId)
+        startBrushStroke(hold.startPoint, canvas, event.pointerId, pressureOf(event))
       }
     }
 
@@ -2221,6 +2232,7 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
       const workPoint = canvasToWorkPoint(pointFromEvent(event), canvas)
       if (!workPoint) return
       const { x, y } = mosaicWorkToSource({ ...workPoint, r: 0 }, rotation, flipH, flipV)
+      const pressure = pressureOf(event)
 
       if (stroke.tool === 'free' || stroke.tool === 'erase') {
         const last = stroke.points[stroke.points.length - 1]
@@ -2239,7 +2251,7 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
                 ...entry,
                 points:
                   entry.tool === 'free' || entry.tool === 'erase'
-                    ? [...entry.points, { x, y }]
+                    ? [...entry.points, pressure !== undefined ? { x, y, pressure } : { x, y }]
                     : [entry.points[0], { x, y }]
               }
             })
@@ -2291,7 +2303,7 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
       window.clearTimeout(hold.timer)
       brushHoldRef.current = null
       if (!hold.picked && !suppressToolRef.current) {
-        startBrushStroke(hold.startPoint, event.currentTarget, event.pointerId)
+        startBrushStroke(hold.startPoint, event.currentTarget, event.pointerId, pressureOf(event))
       }
     }
 

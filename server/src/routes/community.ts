@@ -17,6 +17,7 @@ import {
   db,
   getBlob,
   getUser,
+  getUserByUsername,
   type AssetRow,
   type CommentRow,
   type PostItemRow,
@@ -24,7 +25,9 @@ import {
   type ReportRow
 } from '../db.js'
 import { requireUser } from '../auth.js'
+import { broadcast } from '../events.js'
 import {
+  appealCreateSchema,
   commentCreateSchema,
   commentThreadIds,
   deletePostCompletely,
@@ -148,6 +151,14 @@ export function registerCommunityRoutes(app: FastifyInstance): void {
 
     const post = getPost(postId)
     if (!post) return sendError(reply, 500, 'POST_CREATE_FAILED', '发布失败')
+    if (status === 'published') {
+      broadcast('post', {
+        id: postId,
+        title: body.title,
+        author: { id: user.id, displayName: user.display_name, avatar: user.avatar ?? '' },
+        createdAt: now
+      })
+    }
     return { ok: true, post: postSummary(post, user.id) }
   })
 
@@ -276,11 +287,35 @@ export function registerCommunityRoutes(app: FastifyInstance): void {
       height: Number(item.height),
       position: Number(item.position)
     }))
+    let appeal: Record<string, unknown> | null = null
+    if (post.user_id === user.id) {
+      const row = db
+        .prepare('SELECT * FROM appeals WHERE post_id = ? ORDER BY created_at DESC LIMIT 1')
+        .get(post.id) as
+        | {
+            id: string
+            reason: string
+            status: string
+            created_at: number
+            resolved_at: number | null
+          }
+        | undefined
+      if (row) {
+        appeal = {
+          id: row.id,
+          reason: row.reason,
+          status: row.status,
+          createdAt: Number(row.created_at),
+          resolvedAt: row.resolved_at ? Number(row.resolved_at) : null
+        }
+      }
+    }
     return {
       ok: true,
       post: {
         ...postSummary(post, user.id),
-        items
+        items,
+        appeal
       }
     }
   })
@@ -468,13 +503,22 @@ export function registerCommunityRoutes(app: FastifyInstance): void {
 
     const rows = db
       .prepare(
-        `SELECT c.*, u.display_name, u.avatar
+        `SELECT c.*, u.display_name, u.avatar,
+           (SELECT COUNT(*) FROM comment_likes cl WHERE cl.comment_id = c.id) AS like_count,
+           EXISTS (
+             SELECT 1 FROM comment_likes cl WHERE cl.comment_id = c.id AND cl.user_id = ?
+           ) AS liked
          FROM comments c
          LEFT JOIN users u ON u.id = c.user_id
          WHERE c.post_id = ? AND c.status = 'visible'
          ORDER BY c.created_at ASC`
       )
-      .all(post.id) as (CommentRow & { display_name: string | null; avatar: string | null })[]
+      .all(user.id, post.id) as (CommentRow & {
+      display_name: string | null
+      avatar: string | null
+      like_count: number
+      liked: number
+    })[]
     const authorById = new Map(
       rows.map((row) => [row.id, row.display_name || row.author_name || '匿名用户'])
     )
@@ -487,6 +531,8 @@ export function registerCommunityRoutes(app: FastifyInstance): void {
         createdAt: Number(row.created_at),
         parentId: row.parent_id ?? null,
         replyToName: row.parent_id ? (authorById.get(row.parent_id) ?? null) : null,
+        likeCount: Number(row.like_count ?? 0),
+        liked: Boolean(row.liked),
         author: {
           id: row.user_id,
           displayName: row.display_name || row.author_name || '匿名用户',
@@ -565,6 +611,28 @@ export function registerCommunityRoutes(app: FastifyInstance): void {
         postId: post.id,
         commentId: id,
         text: `${user.display_name} 评论了你的帖子《${post.title}》：${preview}`
+      })
+    }
+
+    // @用户名 提及：跳过自己以及已经收到回复/评论通知的人，避免重复提醒
+    const mentioned = new Set<string>()
+    for (const match of body.content.matchAll(/@([a-zA-Z0-9_-]{3,32})/g)) {
+      const username = match[1].toLowerCase()
+      if (mentioned.has(username)) continue
+      mentioned.add(username)
+      const target = getUserByUsername(username)
+      if (!target) continue
+      if (target.id === user.id || target.id === post.user_id || target.id === parent?.user_id) {
+        continue
+      }
+      notifyUser({
+        userId: target.id,
+        type: 'mention',
+        actorId: user.id,
+        actorName: user.display_name,
+        postId: post.id,
+        commentId: id,
+        text: `${user.display_name} 在《${post.title}》的评论中提到了你：${preview}`
       })
     }
 
@@ -652,6 +720,88 @@ export function registerCommunityRoutes(app: FastifyInstance): void {
         resolved_at = NULL,
         resolved_by = NULL`
     ).run(randomUUID(), comment.id, user.id, body.reason, body.detail, Date.now())
+    return { ok: true }
+  })
+
+  app.post('/api/comments/:id/like', async (request, reply) => {
+    const payload = requireUser(request, reply)
+    if (!payload) return
+    const user = getUser(payload.uid)
+    if (!user) return sendError(reply, 401, 'AUTH_USER_MISSING', '账号不存在')
+    const comment = db
+      .prepare('SELECT * FROM comments WHERE id = ?')
+      .get(String((request.params as { id?: string }).id ?? '')) as CommentRow | undefined
+    if (!comment || comment.status !== 'visible') {
+      return sendError(reply, 404, 'COMMENT_NOT_FOUND', '评论不存在')
+    }
+    const post = getPost(comment.post_id)
+    if (!post || !postCanView(post, user)) {
+      return sendError(reply, 404, 'POST_NOT_FOUND', '帖子不存在')
+    }
+
+    const existing = db
+      .prepare('SELECT 1 FROM comment_likes WHERE comment_id = ? AND user_id = ?')
+      .get(comment.id, user.id)
+    if (existing) {
+      db.prepare('DELETE FROM comment_likes WHERE comment_id = ? AND user_id = ?').run(
+        comment.id,
+        user.id
+      )
+      db.prepare(
+        "DELETE FROM notifications WHERE user_id = ? AND type = 'comment_like' AND actor_id = ? AND comment_id = ?"
+      ).run(comment.user_id, user.id, comment.id)
+    } else {
+      db.prepare(
+        'INSERT INTO comment_likes (comment_id, user_id, created_at) VALUES (?, ?, ?)'
+      ).run(comment.id, user.id, Date.now())
+      if (comment.user_id && comment.user_id !== user.id) {
+        notifyUser({
+          userId: comment.user_id,
+          type: 'comment_like',
+          actorId: user.id,
+          actorName: user.display_name,
+          postId: post.id,
+          commentId: comment.id,
+          text: `${user.display_name} 赞了你在《${post.title}》下的评论`,
+          dedupe: true
+        })
+      }
+    }
+    const row = db
+      .prepare('SELECT COUNT(*) AS count FROM comment_likes WHERE comment_id = ?')
+      .get(comment.id) as { count: number }
+    return { ok: true, liked: !existing, likeCount: Number(row.count) }
+  })
+
+  app.post('/api/posts/:id/appeal', async (request, reply) => {
+    const payload = requireUser(request, reply)
+    if (!payload) return
+    const user = getUser(payload.uid)
+    if (!user) return sendError(reply, 401, 'AUTH_USER_MISSING', '账号不存在')
+    if (!allowRequest(`appeal:${user.id}`, 10, 60 * 60 * 1000)) {
+      return sendError(reply, 429, 'RATE_LIMITED', '提交太频繁，请稍后再试')
+    }
+    const post = getPost(String((request.params as { id?: string }).id ?? ''))
+    if (!post) return sendError(reply, 404, 'POST_NOT_FOUND', '帖子不存在')
+    if (post.user_id !== user.id) {
+      return sendError(reply, 403, 'FORBIDDEN', '只能申诉自己的帖子')
+    }
+    if (post.status !== 'hidden') {
+      return sendError(reply, 400, 'APPEAL_NOT_ALLOWED', '只有被隐藏的帖子可以申诉')
+    }
+    const body = parseZod(appealCreateSchema, request.body, reply)
+    if (!body) return
+
+    const open = db
+      .prepare("SELECT id FROM appeals WHERE post_id = ? AND status = 'open'")
+      .get(post.id)
+    if (open) {
+      return sendError(reply, 409, 'APPEAL_PENDING', '这条帖子已有一条申诉正在处理中')
+    }
+    db.prepare(
+      `INSERT INTO appeals (id, post_id, user_id, reason, status, created_at)
+       VALUES (?, ?, ?, ?, 'open', ?)`
+    ).run(randomUUID(), post.id, user.id, body.reason, Date.now())
     return { ok: true }
   })
 
