@@ -8,6 +8,58 @@ export type UserRow = {
   display_name: string
   role: string
   created_at: number
+  token_version: number
+  avatar: string
+  bio: string
+  disabled: number
+}
+
+export type DeviceRow = {
+  id: string
+  user_id: string
+  name: string
+  platform: string
+  last_seen_at: number | null
+  created_at: number
+  revoked: number
+}
+
+export type NotificationRow = {
+  id: string
+  user_id: string
+  type: string
+  actor_id: string
+  actor_name: string
+  post_id: string
+  comment_id: string
+  text: string
+  read: number
+  created_at: number
+}
+
+export type AdminLogRow = {
+  id: string
+  admin_id: string
+  admin_name: string
+  action: string
+  target_type: string
+  target_id: string
+  detail: string
+  created_at: number
+}
+
+export type SyncLogRow = {
+  id: string
+  user_id: string
+  uploaded: number
+  downloaded: number
+  updated: number
+  deleted: number
+  conflicts: number
+  failed: number
+  duration_ms: number
+  device_name: string
+  created_at: number
 }
 
 export type AssetRow = {
@@ -112,7 +164,11 @@ db.exec(`
     password_hash TEXT NOT NULL,
     display_name TEXT NOT NULL,
     role TEXT NOT NULL DEFAULT 'user',
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    token_version INTEGER NOT NULL DEFAULT 0,
+    avatar TEXT NOT NULL DEFAULT '',
+    bio TEXT NOT NULL DEFAULT '',
+    disabled INTEGER NOT NULL DEFAULT 0
   );
 
   CREATE TABLE IF NOT EXISTS devices (
@@ -121,7 +177,8 @@ db.exec(`
     name TEXT NOT NULL,
     platform TEXT NOT NULL,
     last_seen_at INTEGER,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    revoked INTEGER NOT NULL DEFAULT 0
   );
 
   CREATE TABLE IF NOT EXISTS user_state (
@@ -272,6 +329,50 @@ db.exec(`
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
   );
+
+  CREATE TABLE IF NOT EXISTS notifications (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    type TEXT NOT NULL,
+    actor_id TEXT NOT NULL DEFAULT '',
+    actor_name TEXT NOT NULL DEFAULT '',
+    post_id TEXT NOT NULL DEFAULT '',
+    comment_id TEXT NOT NULL DEFAULT '',
+    text TEXT NOT NULL DEFAULT '',
+    read INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS notifications_by_user ON notifications (user_id, created_at);
+
+  CREATE TABLE IF NOT EXISTS admin_logs (
+    id TEXT PRIMARY KEY,
+    admin_id TEXT NOT NULL,
+    admin_name TEXT NOT NULL DEFAULT '',
+    action TEXT NOT NULL,
+    target_type TEXT NOT NULL DEFAULT '',
+    target_id TEXT NOT NULL DEFAULT '',
+    detail TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS admin_logs_by_time ON admin_logs (created_at);
+
+  CREATE TABLE IF NOT EXISTS sync_logs (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    uploaded INTEGER NOT NULL DEFAULT 0,
+    downloaded INTEGER NOT NULL DEFAULT 0,
+    updated INTEGER NOT NULL DEFAULT 0,
+    deleted INTEGER NOT NULL DEFAULT 0,
+    conflicts INTEGER NOT NULL DEFAULT 0,
+    failed INTEGER NOT NULL DEFAULT 0,
+    duration_ms INTEGER NOT NULL DEFAULT 0,
+    device_name TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS sync_logs_by_user ON sync_logs (user_id, created_at);
 `)
 
 const assetColumns = db.prepare('PRAGMA table_info(assets)').all() as { name: string }[]
@@ -293,6 +394,38 @@ if (!commentColumns.some((column) => column.name === 'author_name')) {
 }
 if (!commentColumns.some((column) => column.name === 'parent_id')) {
   db.exec('ALTER TABLE comments ADD COLUMN parent_id TEXT')
+}
+
+const userColumns = db.prepare('PRAGMA table_info(users)').all() as { name: string }[]
+if (!userColumns.some((column) => column.name === 'token_version')) {
+  db.exec('ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0')
+}
+if (!userColumns.some((column) => column.name === 'avatar')) {
+  db.exec("ALTER TABLE users ADD COLUMN avatar TEXT NOT NULL DEFAULT ''")
+}
+if (!userColumns.some((column) => column.name === 'bio')) {
+  db.exec("ALTER TABLE users ADD COLUMN bio TEXT NOT NULL DEFAULT ''")
+}
+if (!userColumns.some((column) => column.name === 'disabled')) {
+  db.exec('ALTER TABLE users ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0')
+}
+
+const deviceColumns = db.prepare('PRAGMA table_info(devices)').all() as { name: string }[]
+if (!deviceColumns.some((column) => column.name === 'revoked')) {
+  db.exec('ALTER TABLE devices ADD COLUMN revoked INTEGER NOT NULL DEFAULT 0')
+}
+
+export function getDeviceById(id: string): DeviceRow | undefined {
+  return db.prepare('SELECT * FROM devices WHERE id = ?').get(id) as DeviceRow | undefined
+}
+
+export function unrevokeDevice(userId: string, deviceId: string | undefined): void {
+  if (!deviceId) return
+  db.prepare('UPDATE devices SET revoked = 0, last_seen_at = ? WHERE id = ? AND user_id = ?').run(
+    Date.now(),
+    deviceId,
+    userId
+  )
 }
 
 export function getRevision(userId: string): number {

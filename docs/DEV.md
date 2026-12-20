@@ -1,6 +1,6 @@
 # 开发手册（交接给未来的老大）
 
-- 更新时间：2026-12-18
+- 更新时间：2026-12-20
 - 用途：恢复开发上下文：怎么跑、代码在哪、数据怎么存、关键实现与踩坑。
 - 先看：已有功能见 [功能清单.md](./功能清单.md)，未完成与后续见 [待办.md](./待办.md)。
 
@@ -13,9 +13,13 @@ npm run build         # 构建到 out/
 npm run package:win   # NSIS 安装包，产物在 release/
 npm run android:sync  # 构建 Web 并同步到 android/app/src/main/assets/public
 npm run android:build # 生成 debug APK：android/app/build/outputs/apk/debug/app-debug.apk
+npm run android:release # 生成自签名 release APK：android/app/build/outputs/apk/release/app-release.apk
 npm run pixel:build   # 重新构建内置像素工坊并复制到 src/renderer/public/pixel-studio
 npm run server:dev    # 启动本地后端（server/，默认 127.0.0.1:8787）
 npm run server:smoke  # 后端冒烟测试（需先启动服务）
+npm --prefix server test  # 后端自动化测试（构建后 node --test test/api.test.mjs，临时数据目录，无需先起服务）
+bash deploy/scripts/issue-cert.sh  # 服务器首次签证书并切 HTTPS（需 Docker）
+bash deploy/scripts/backup.sh      # 服务器在线备份（SQLite 快照 + blob，保留 14 份）
 ```
 
 环境备忘：
@@ -42,7 +46,8 @@ npm run server:smoke  # 后端冒烟测试（需先启动服务）
 | 发送与交互 | `lib/send.ts` 复制/分享/另存；`lib/drag.ts` 拖出资产缓存与内部 MIME；`platform/`（`index.ts`/`electron.ts`/`capacitor.ts`/`types.ts`）平台适配 |
 | 同步与社区 | `lib/cloud.ts` 云 API/会话；`lib/cloudSync.ts` 云同步；`lib/sync.ts` 同步公共逻辑；`components/ProfilePage.tsx` 我的；`lib/community.ts` + `CommunityPage.tsx` 社区 |
 | Android 原生 | `android/app/src/main/java/com/happyemoji/app/ReceiveSharePlugin.java`（系统分享）、`HappyGalleryPlugin.java`（保存相册）、`RecentGalleryPlugin.java`（微信/QQ 相册扫描）、`OcrPlugin.java`（ML Kit 文字识别） |
-| 服务端 | `server/` 独立 npm 包：Fastify 5 + `node:sqlite`；`src/db.ts` 迁移；`src/app.ts` 路由；`scripts/smoke.mjs` 冒烟 |
+| 服务端 | `server/` 独立 npm 包：Fastify 5 + `node:sqlite`；`src/db.ts` 迁移与表类型；`src/auth.ts` JWT/密码/鉴权；`src/helpers.ts` 校验 schema、行转换、通知、审计、删帖/删号、孤儿 blob 清理；`src/rateLimit.ts` 进程内滑动窗口限流；`src/openapi.ts` OpenAPI 规范与 `/docs` 页面；`src/routes/`（auth/sync/community/notifications/admin/share）；`src/app.ts` 只做组装；`scripts/smoke.mjs` 冒烟、`test/api.test.mjs` node:test 自动化测试；`Dockerfile` 镜像 |
+| 部署 | `deploy/`：`docker-compose.yml`（api + nginx + certbot）、`.env.example`、`nginx/bootstrap.conf.template`（HTTP 引导）与 `https.conf.template`、`scripts/issue-cert.sh`、`scripts/backup.sh` |
 | 配置与文档 | `electron-builder.yml`、`capacitor.config.ts`、`build/icon.png`、`resources/tessdata/`、`docs/`（本手册、功能清单、待办） |
 
 ## 数据与存储
@@ -135,22 +140,29 @@ npm run server:smoke  # 后端冒烟测试（需先启动服务）
 
 ### 云端同步与后端
 
-- `server/`：Fastify 5 + Node 24 内置 `node:sqlite`，数据落 `server/data/`；`.env`：`PORT`、`DATA_DIR`、`JWT_SECRET`、`MAX_BLOB_BYTES` 等。密码 `scrypt` 加盐；token 为 HMAC-SHA256 自签 JWT（7 天），支持 `/api/auth/refresh`；`users.role` 为 `user/admin`，空库首个注册用户自动管理员，`ADMIN_USERNAMES`（逗号分隔不区分大小写）也会提升。
-- 同步接口：`GET /api/sync/manifest?since=` 返回 `rev > since` 的资产与墓碑，并**始终返回完整合集小表与全量 active hash 索引**（合集按名称重映射 id，增量漏合集会导致 `collectionIds` 丢失；全量 hash 索引让客户端只上传云端没有的资产）；`PUT/GET /api/sync/blobs/:hash` 重算 SHA-256 校验；`POST /api/sync/metadata` 合并资产/合集/墓碑，收到更旧但内容不同的资料返回完整 `conflicts`；`POST /api/sync/delete` 提交墓碑；另有设备登记、健康检查、管理统计。
-- 服务端数据模型：按 `user_id` 隔离；`assets` 带 `tags`/`collection_ids` JSON 文本、`updated_at`、`deleted_at`、`rev`、`ocr_text`（旧库启动迁移补列）；`tombstones` 存不在资产表的删除 hash；`user_state.revision` 为用户级单调修订号，每次写入 +1。
-- 客户端 `lib/cloud.ts`（API/会话/设备）、`lib/cloudSync.ts`（清单/下载/上传/合并）、`lib/sync.ts`（时间戳/资料比较/冲突元数据/上传差异）。按 服务器+账号 存 `lastSyncRev`，只拉变更；本地空库或服务端 revision < 本地记录时回退 `since=0`；下载失败不推进 `lastSyncRev`。自动同步默认开启：启动/回前台/聚焦时静默检查，间隔至少 5 分钟。token 剩余 <48 小时先刷新；401 清会话提示重登。
+- `server/`：Fastify 5 + Node 24 内置 `node:sqlite`，数据落 `server/data/`；`.env`：`PORT`、`DATA_DIR`、`JWT_SECRET`、`MAX_BLOB_BYTES`、`STORAGE_QUOTA_BYTES`（默认 512MB，仅展示用量）等。密码 `scrypt` 加盐；token 为 HMAC-SHA256 自签 JWT（7 天），payload `{ uid, ver, did?, exp }`，支持 `/api/auth/refresh`；`users.role` 为 `user/admin`，空库首个注册用户自动管理员，`ADMIN_USERNAMES`（逗号分隔不区分大小写）也会提升。
+- 账号闭环：`users` 新增 `token_version`、`avatar`、`bio`、`disabled`；`devices` 新增 `revoked`。`requireUser` 校验账号存在、`disabled`、`payload.ver === token_version`、以及 `did` 对应设备未被下线，失败分别返回 `AUTH_*` / `ACCOUNT_DISABLED` / `DEVICE_REVOKED`。注册/登录可带 `deviceId` 写入 token；`POST /api/auth/logout` 下线当前设备（无 `did` 时自增 `token_version` 失效全部）；`POST /api/auth/password` 校验旧密码后 `token_version+1` 并返回当前设备新 token；`PATCH /api/me` 改昵称/头像/简介；`DELETE /api/me` 校验密码后 `deleteUserData`（事务内删帖子与 post-blobs、评论并回写计数、点赞收藏、举报、通知、设备、资产/合集/墓碑/blob 行与用户，最后删 `blobs/<uid>` 目录）。设备管理：`GET /api/devices`（含 `current`）、`DELETE /api/devices/:id`（置 `revoked=1`），被下线设备旧 token 401，重新登录时 `unrevokeDevice` 恢复。
+- 自定义头像：`avatar` 字段支持空串、≤8 字符 emoji，或 `data:image/(png|jpeg|webp);base64,...`（整串 ≤80000 字符，`avatarSchema` refine 校验）；客户端 `lib/avatar.ts` 的 `fileToAvatarDataUrl` 用 `createImageBitmap` + canvas 居中裁方形并压成 96×96 WebP（0.82）data URL，个人页头像选择器 = 昵称首字 + 上传图片（实时预览）+ 16 个 emoji；`isImageAvatar` 判断后个人页、Feed 卡片、详情作者、评论、作者主页、用户管理统一渲染 `<img>` 或文字。头像随用户资料内嵌返回，不占 blob，不做独立头像文件。
+- 限流（`rateLimit.ts` 进程内滑动窗口，单实例够用）：注册 20 次/小时/IP；登录 30 次/10 分钟/IP + 10 次/10 分钟/(IP+用户名)，成功后清计数；改密 10 次/10 分钟/用户；发帖 20 次/小时、评论 60 次/10 分钟、举报 30 次/小时；分享页匿名评论 20 次/10 分钟/IP；超限统一 429 `RATE_LIMITED`。
+- 错误与文档：统一 `{ ok:false, error, code }`（`parseZod` → `INVALID_INPUT`、全局错误处理 → `INTERNAL_ERROR`/`PAYLOAD_TOO_LARGE`/`REQUEST_ERROR`，业务错误用 `sendError`）；`GET /api/openapi.json` 返回手写 OpenAPI 3.0.3 规范，`GET /docs` 是零依赖的自包含文档页（按标签分组、可搜索）；路由拆在 `src/routes/*`，`app.ts` 只注册插件与路由。
+- 同步接口：`GET /api/sync/manifest?since=` 返回 `rev > since` 的资产与墓碑，并**始终返回完整合集小表与全量 active hash 索引**（合集按名称重映射 id，增量漏合集会导致 `collectionIds` 丢失；全量 hash 索引让客户端只上传云端没有的资产）；`PUT/GET /api/sync/blobs/:hash` 重算 SHA-256 校验；`POST /api/sync/metadata` 合并资产/合集/墓碑，收到更旧但内容不同的资料返回完整 `conflicts`；`POST /api/sync/delete` 提交墓碑并触发孤儿 blob 清理；`GET /api/sync/usage` 返回资产/墓碑/blob 数、字节与配额；`POST/GET /api/sync/logs` 记录与读取客户端同步历史（每用户保留 100 条，客户端同步成功后异步上报）。
+- 孤儿 blob 清理 `purgeOrphanBlobs`：删除「已墓碑化（墓碑表或资产 `deleted_at`）且无 active 资产」的 blob，以及「无任何资产行且创建超过 24 小时」的上传残留；在 `sync/metadata`、`sync/delete` 后自动执行，另有 `POST /api/sync/gc` 手动触发。注意：永久删除后 blob 会被清掉，恢复需要客户端重新上传（客户端 hash 差集会自动补传；冒烟脚本已模拟重新上传）。
+- 服务端数据模型：按 `user_id` 隔离；`assets` 带 `tags`/`collection_ids` JSON 文本、`updated_at`、`deleted_at`、`rev`、`ocr_text`；`tombstones` 存不在资产表的删除 hash；`user_state.revision` 为用户级单调修订号，每次写入 +1；新增 `notifications`（`type/actor_id/actor_name/post_id/comment_id/text/read/created_at`，每用户最多 300 条）、`admin_logs`（管理员操作审计）、`sync_logs`。旧库启动时 `PRAGMA table_info` 检测缺列并 `ALTER TABLE` 补齐，`CREATE TABLE IF NOT EXISTS` 建新表。
+- 客户端 `lib/cloud.ts`（API/会话/设备/资料/改密/注销/用量/日志/通知）、`lib/cloudSync.ts`（清单/下载/上传/合并）、`lib/sync.ts`（时间戳/资料比较/冲突元数据/上传差异）。`library.ts` 的 `cloudLogout` 先调服务端下线当前设备再清本地；`cloudUpdateProfile`/`cloudChangePassword`/`cloudDeleteAccount` 同步更新本地会话；`cloudSyncNow` 成功后异步 `postSyncLog`。`ProfilePage` 改为两列 `.profile-col`：左列「当前账号 / 个人资料（头像首字 + 上传图片 + emoji、昵称、简介）/ 账号安全（改密/注销）」，右列「云端同步（状态、按钮、自动同步、用量条、最近同步历史，监听 `cloudSyncing` 结束后刷新）/ 登录设备（云端设备列表 + 本机信息）」。按 服务器+账号 存 `lastSyncRev`，只拉变更；本地空库或服务端 revision < 本地记录时回退 `since=0`；下载失败不推进 `lastSyncRev`。自动同步默认开启：启动/回前台/聚焦时静默检查，间隔至少 5 分钟。token 剩余 <48 小时先刷新；401 清会话提示重登。
 - 冲突副本：云端覆盖与 LAN 跳过都写 `conflicts`，`ProfilePage` 展示「云端版本/我的版本」或「对方版本/我的版本」，可保留或恢复（恢复刷新 `updatedAt` 并立即同步）。
-- 本地端到端已验证：写入 → 注册 → 上传 → 清空本地 → 下载 → 删除墓碑 → 墓碑拉回；Android 通过 `adb reverse` 验证注册、上传、自动同步与退出。
+- 本地端到端已验证：写入 → 注册 → 上传 → 清空本地 → 下载 → 删除墓碑 → 墓碑拉回；Android 通过 `adb reverse` 验证注册、上传、自动同步与退出。新账号/通知/管理/用量链路由 `server/test/api.test.mjs` 覆盖（11 组用例，`X-Forwarded-For` 隔离限流桶）。
 
 ### 社区
 
-- 服务端表：`posts`、`post_items`、`post_likes`、`post_favorites`、`comments`、`post_views`、`reports`、`app_settings` 等；发布时把原图复制到 `post-blobs/<postId>/`（快照独立于用户图库），WebP 封面 `cover.webp`；`posts` 有 `view_count`/`import_count`，`comments` 有 `author_name` 与可空 `parent_id`。
-- 接口：`POST /api/posts` 支持 `collectionId` 或 `assetHashes`；`GET /api/feed` 支持搜索、`tag`、`before` 游标、`sort=popular`（点赞 + 收藏×2 + 评论×3 + 导入×4，`offset` 分页）；详情、封面/图片、点赞/收藏、评论/回复、删除自己的帖子、`/api/my/posts`、`/api/my/favorites`（按收藏时间倒序公开帖最多 200）、`/api/tags/popular`（扫描公开帖 `tags` 计数）、`/api/posts/:id/package`（兼容整库 zip）、`PUT /api/posts/:id/cover`、举报。管理接口：`PATCH /api/posts/:id`、`GET /api/admin/posts`、`POST /api/admin/posts/:id/status`（`published/pending/hidden`）、`GET /api/admin/stats`、`GET /api/admin/reports`、`POST /api/admin/reports/:id/resolve`、`GET/POST /api/admin/settings`（`post_review`）、`DELETE /api/admin/comments/:id`。
-- 评论回复：`parentId` 校验属于同一帖子且可见；返回 `parentId`/`replyToName`；客户端按 `parentId` 归到最近根评论只展示一层缩进；管理员删除评论用 `commentThreadIds` 递归删除子孙并按可见条数扣 `comment_count`，举报隐藏父评论同样级联隐藏。
-- 公开分享：`GET /share/:id` 自包含 HTML（标题/作者/日期/标签/图片网格/OG meta/评论区），`GET /share/:id/image/:itemId` 输出图片，`GET/POST /share/:id/comments` 匿名昵称评论（按 IP 10 分钟 20 条）；仅 `status='published'` 可访问，隐藏/删除 404；文本 `escapeHtml`；`CDN_BASE_URL` 可替换图片前缀；图片缓存头公开 1 小时/登录态 1 天。
-- 客户端：`lib/community.ts` + `CommunityPage.tsx`；页签「最新/热门/我的收藏/我的发布/管理/举报」（后两个仅管理员）；点标签统一回「最新」并按 `tag` 筛选；发布后自动取本地缩略图上传封面。
+- 服务端表：`posts`、`post_items`、`post_likes`、`post_favorites`、`comments`、`post_views`、`reports`、`app_settings`、`notifications`、`admin_logs` 等；发布时把原图复制到 `post-blobs/<postId>/`（快照独立于用户图库），WebP 封面 `cover.webp`；`posts` 有 `view_count`/`import_count`，`comments` 有 `author_name` 与可空 `parent_id`。
+- 接口：`POST /api/posts` 支持 `collectionId` 或 `assetHashes`；`GET /api/feed` 支持搜索、`tag`、`before` 游标、`sort=popular`（热度 = 点赞 + 收藏×2 + 评论×3 + 导入×4，再除以 `(小时数+2)^0.6` 做时间衰减；在 JS 里算分排序后按 `offset` 分页）；详情、封面/图片、点赞/收藏、评论/回复、删除自己的帖子、`/api/my/posts`、`/api/my/favorites`（按收藏时间倒序公开帖最多 200）、`/api/tags/popular`（扫描公开帖 `tags` 计数）、`/api/posts/:id/package`（兼容整库 zip）、`PUT /api/posts/:id/cover`、举报、`GET /api/users/:id`（作者主页：资料、公开统计、公开帖子最多 30）。管理接口：`PATCH /api/posts/:id`、`GET /api/admin/posts`、`POST /api/admin/posts/:id/status`（`published/pending/hidden`）、`GET /api/admin/stats`（新增 `disabledUsers`）、`GET /api/admin/reports`、`POST /api/admin/reports/:id/resolve`、`GET/POST /api/admin/settings`（`post_review`）、`DELETE /api/admin/comments/:id`、`GET /api/admin/users`（搜索 + 资产/帖子数/最近活跃）、`POST /api/admin/users/:id/role`、`POST /api/admin/users/:id/status`（停用会 `token_version+1` 立即踢下线，不能操作自己）、`POST /api/admin/users/:id/password`、`GET /api/admin/logs`。所有管理写操作都写 `admin_logs`（`logAdmin`）。
+- 评论回复：`parentId` 校验属于同一帖子且可见；返回 `parentId`/`replyToName` 与作者 `avatar`；客户端按 `parentId` 归到最近根评论只展示一层缩进；管理员删除评论用 `commentThreadIds` 递归删除子孙并按可见条数扣 `comment_count`，举报隐藏父评论同样级联隐藏。
+- 通知中心：`notifyUser` 在评论（通知作者）、回复（通知被回复者，作者非同一人再通知作者）、点赞/收藏（通知作者，取消时删除对应通知）、导入帖子（通知作者）、分享页匿名评论（通知作者）、举报处理结果（通知举报人，`allowSelf`）时写入；点赞/收藏/导入用 `dedupe` 按 `type+actor+post` 去重并重新置未读。`GET /api/notifications?before=&limit=` 返回列表、未读数、`nextBefore`（附带帖子标题）；`GET /api/notifications/unread` 轻量轮询；`POST /api/notifications/read` 传 `ids` 部分已读或不传全部已读。客户端 `CommunityPage` 顶部铃铛 + 未读角标（60 秒轮询 + 进入页面拉取），展开面板列表、全部已读、加载更早，点击单条标已读并跳转帖子。
+- 作者主页：`CommunityPage` 点 Feed 卡片/详情/评论里的作者名打开弹窗（头像、昵称、@用户名、角色、加入时间、简介、发布/获赞/被收藏/被导入统计、公开帖子列表，点帖子直接进详情）；Feed 封面沿用 `coverUrls` 缓存。
+- 公开分享：`GET /share/:id` 自包含 HTML（标题/作者/日期/标签/图片网格/OG meta/评论区），`GET /share/:id/image/:itemId` 输出图片，`GET/POST /share/:id/comments` 匿名昵称评论（`allowRequest` 按 IP 10 分钟 20 条，通知作者）；仅 `status='published'` 可访问，隐藏/删除 404；文本 `escapeHtml`；`CDN_BASE_URL` 可替换图片前缀；图片缓存头公开 1 小时/登录态 1 天。
+- 客户端：`lib/community.ts` + `CommunityPage.tsx`；页签「最新/热门/我的收藏/我的发布/管理/举报」（后两个仅管理员）；管理页签内再分「帖子审核 / 用户管理 / 审计日志」三个子视图；点标签统一回「最新」并按 `tag` 筛选；发布后自动取本地缩略图上传封面。
 - 导入：`/api/posts/:id/package` 下载 zip → 客户端 `restoreBackup` 合并；多图按标题建合集，单图未分类。帖子是快照，编辑只改标题/描述/标签。
-- 冒烟：`server/scripts/smoke.mjs` 覆盖注册→上传→资料→清单→冲突→下载→删除→恢复→增量→`sync/delete`→社区发布/Feed/互动/导入包/单张→编辑→分享页/评论→统计→封面→鉴权/跨账号→管理员隐藏/恢复/级联评论→举报/待审/统计；`SMOKE_USERNAME` 配合 `ADMIN_USERNAMES` 跑管理员链路。
+- 冒烟：`server/scripts/smoke.mjs` 覆盖注册→上传→资料→清单→冲突→下载→删除→恢复→增量→`sync/delete`→社区发布/Feed/互动/导入包/单张→编辑→分享页/评论→统计→封面→鉴权/跨账号→管理员隐藏/恢复/级联评论→举报/待审/统计；`SMOKE_USERNAME` 配合 `ADMIN_USERNAMES` 跑管理员链路。`server/test/api.test.mjs`（node:test，`npm --prefix server test`）覆盖资料修改、设备下线与重登、改密旧 token 失效、登录失败限流、互动通知/已读/去重、举报结果通知、审计日志、用户管理（角色/停用/重置密码/自操作保护）、同步用量/历史/孤儿 blob 清理、注销账号级联清理、OpenAPI 与 `/docs`。
 
 ### Android
 
@@ -160,7 +172,8 @@ npm run server:smoke  # 后端冒烟测试（需先启动服务）
 - `RecentGalleryPlugin`：`READ_MEDIA_IMAGES`（≤32 用 `READ_EXTERNAL_STORAGE`）；按 `DATE_ADDED > 基线` 查 MediaStore，默认只匹配 `Pictures/WeiXin`、`WeiChat`、`MicroMsg`、`QQ`、`Tencent`（可选 `Screenshots`/`截图`），排除自己的 `HappyEmoji`；返回元数据后按 `_ID` 读字节；JS 用 localStorage 存扫描基线，启动与 `resume` 时调用。
 - `OcrPlugin`：`recognize({ data: base64 PNG })` 用 ML Kit 内置中文模型（`text-recognition-chinese:16.0.1`）离线识别；`MainActivity` 先注册插件；`capacitor.ts` 的 `capabilities.ocr = true` 并代理 `ocrImage`。插件依赖：`android/app/build.gradle` 的 `com.google.mlkit:text-recognition-chinese:16.0.1`。APK 增大主要来自 ML Kit 各 ABI 的 native 库；若需缩小可加 ABI 过滤/按 ABI 拆包（目前未做）。
 - 四个插件（ReceiveShare / HappyGallery / RecentGallery / Ocr）都在 `MainActivity.onCreate` 的 `super.onCreate` 之前 `registerPlugin`。
-- 构建：`capacitor.config.ts` 的 `webDir=out/renderer`；`android:sync` 先 build 再 `cap sync android`；`android:build` 出 debug APK（当前约 50MB）。
+- 构建：`capacitor.config.ts` 的 `webDir=out/renderer`；`android:sync` 先 build 再 `cap sync android`；`android:build` 出 debug APK（约 50MB，因 ML Kit 多 ABI）；`android:release` 出 `app-release.apk`（约 18MB，仅 `arm64-v8a`，v1.1 / versionCode 2，复制一份到 `release/HappyEmoji-Android-1.1.apk`）。
+- Release 签名：`android/keystore/happyemoji-release.jks`（PKCS12，alias `happyemoji`，RSA 2048，有效期 10000 天）+ `android/keystore.properties`（storeFile/storePassword/keyAlias/keyPassword）；两者都被 `.gitignore` 忽略，不要提交、不要丢；丢失后将无法对同包名做覆盖升级。`android/app/build.gradle` 自动读取 properties（启动时文件缺失则 release 不签名）；当前 `minifyEnabled=false`、未开资源压缩；证书 SHA-256 `0dbefc0547be0c7cd714c0fa2988b803c0239e5861056790d42f27fbf04bebd6`（v2 签名）。`abiFilters 'arm64-v8a'` 写在 `defaultConfig`，所以 debug 包也只剩 arm64；需要老机型可在该处加 `armeabi-v7a`，或用 ABI split 分别出包。
 - 限制：WebView IndexedDB 可能被回收（启动请求 `navigator.storage.persist()`，迁移仍靠 zip/云）；WebView 不能写位图剪贴板（复制图片入口隐藏）；无像素工坊/压感；相册自动收图只在启动/回前台；视频转 GIF 入口在 Android 也有（Motion Photo），编解码受 WebView/Chromium 限制。
 - 真机回归（2026-12-18，MAA-AN00 / Android 17）：用 `npm run android:build` 同步覆盖旧版安装（原库保留，DB v6 正常）；搜索语法、体检、拼图 2×2、批量描边、GIF 编辑器与帧节奏自由控制点、回收站容量清理、设置项、保存到相册、系统分享前台/冷启动入库、详情单张 OCR 与批量 OCR 自动打标均通过（含中英混排，如「无语 打工人 收到 / OK 123 test」；置信度约 73%）。WebView 上拼图/大图处理明显慢于桌面（720×720 四图约数秒），无进度条；OCR 约 3–5 秒/张。
 
@@ -187,7 +200,7 @@ npm run server:smoke  # 后端冒烟测试（需先启动服务）
 
 ## 验证与调试
 
-- 必过：`npm run typecheck`、`npm run build`；改服务端跑 `npm --prefix server run typecheck`、`npm run server:build`，冒烟用 `npm run server:smoke`（需先启动服务）。
+- 必过：`npm run typecheck`、`npm run build`；改服务端跑 `npm --prefix server run typecheck`、`npm --prefix server test`（构建 + node:test 自动化测试，自带临时数据目录）、`npm run server:smoke`（需先启动服务）。
 - 纯函数（`lib/collage.ts`、`frameCurve.ts`、`outline.ts`、`health.ts`、`search.ts` 等）可直接用 `npx tsc <file> --ignoreConfig --outDir <tmp> --module commonjs --target es2020 --lib es2020,dom --skipLibCheck` 编译后 Node 断言；`outline.ts` 的 `dilateAlpha`/`alphaBounds` 可脱离 DOM 测。
 - 真实 Electron：`$env:HAPPY_DEBUG_PORT='9225'; npx electron . --user-data-dir=<独立临时 profile>`（生产预览用 `npm run preview`），用 Node 内置 `WebSocket` 连 CDP；注入种数据时**先在事务外准备好 Blob**（在 IDB 事务里 `await canvas.toBlob` 会让事务失效报 `TransactionInactiveError`），`assets` 与 `blobs` 同一事务 put。
 - UI 回归优先覆盖：
@@ -197,18 +210,31 @@ npm run server:smoke  # 后端冒烟测试（需先启动服务）
   - 体检：六类计数、GIF 超 3 秒修复后实测 ≤3000ms、修复原图进回收站、无标签批量打标。
   - 回收站：3×100MB 资产在上限 200MB 时启动自动清到 2 张；设置行显示当前张数/占用。
   - 搜索语法：`tag:猫`、`fav:`/`fav:false`、`gif:`、`size:>500k`、`before:2026-01` 及组合，无效值回退普通关键词。
+  - 账号与通知：个人页改昵称/头像/简介后社区帖子与评论作者名同步；改密后另一设备同步被踢（401 清会话提示重登）；设备列表下线非本机设备后该设备失效、下线本机触发退出；注销账号需密码且本地图库保留；B 点赞/评论/回复/收藏/导入 A 的帖子后 A 铃铛出现未读，点开标已读并跳到帖子；点作者名打开主页弹窗；管理员在「用户管理」停用/重置密码后对方掉线、在「审计日志」看到对应记录；`/docs` 可搜索并列出全部接口。
 - Android 真机：用 `adb shell am start -a android.intent.action.SEND -t image/png --eu android.intent.extra.STREAM content://media/external/images/media/<id> -n com.happyemoji.app/.MainActivity -f 0x1` 模拟系统分享时，需先 `adb shell pm grant com.happyemoji.app android.permission.READ_MEDIA_IMAGES`（真实应用分享会自带 URI 授权）；验证完记得清理测试资产、相册/Download 文件与 localStorage 偏好。
 - 服务端：`npm run server:smoke`；需要管理员链路时设 `SMOKE_USERNAME` 并让服务端 `ADMIN_USERNAMES` 包含同名账号。
 - 端到端手工：桌面备份往返（导出→清空→导入/替换）、云同步（清本地→拉回墓碑）、社区发布/导入、Android 真机分享/相册自动收图/保存相册/`adb reverse` 云同步。
 - 调试小技巧：Electron CDP 用 `Input.dispatchMouseEvent` 可验证普通拖动与指针捕获；HTML5 拖拽在 CDP 下可能不触发 `drop`，可用 `new DataTransfer()` + 合成 `DragEvent('dragstart'/'dragover'/'drop')` 验证 handler，并用真实鼠标验证指针拖动（如曲线控制点）。
 - 手工验证完关闭后台 Electron 进程并清理临时 `--user-data-dir`；测试数据不要写进用户真实 profile。
 
-## 部署现状（尚未上云）
+## 部署（测试机已上线，正式 HTTPS 待做）
 
-- 当前 `server/` 只在本机跑；没有 Dockerfile/compose、Nginx/HTTPS、域名与生产备份脚本。
-- 计划：Docker Compose 起 `nginx`（443 反代）+ `api`（Fastify + SQLite），挂 `data/` 卷（`happyemoji.db`、`blobs/`、`post-blobs/`）；Certbot 签 HTTPS；环境变量 `PORT`、`DATA_DIR`、`JWT_SECRET`、`MAX_BLOB_BYTES`；停服备份 SQLite + blob（或 `sqlite3 .backup`）。
-- 资源：2 核 2G 单机足够；不跑 Redis/MinIO/Postgres/K8s。单文件 50MB、JSON 请求 12MB；仅 LAN 保留 `usesCleartextTraffic`，云端全 HTTPS。之后需要多实例再迁 Postgres。
-- Android 正式分发还需 release 签名与商店/侧载配置。
+- 当前测试环境（2026-12-20）：阿里云 ECS 华北2（北京），Ubuntu 22.04，2 核 2G，公网 IP `123.57.180.21`；代码在 `/opt/happyemoji`（`release/happyemoji-server-test.zip` 的 `dist` + `src` + `package*.json`），Node 24（nodesource），`npm ci --omit=dev --registry=https://registry.npmmirror.com`，`.env` 里 `PORT=8787`、`DATA_DIR=/opt/happyemoji/data`、随机 `JWT_SECRET`；systemd 单元 `happyemoji.service`（`Restart=always`、`journalctl -u happyemoji`），备份脚本 `/opt/happyemoji/backup.sh` + crontab 每天 03:30，数据在 `/opt/happyemoji/data`。客户端服务器地址填 `http://123.57.180.21:8787`（公网 IP + 非 80/443 端口，大陆地域不需要备案；客户端 `normalizeServer` 允许 http，Android 清单 `usesCleartextTraffic=true` 所以能直连）。桌面 dev 已走通注册、上传、同步。**仅测试用**：明文 HTTP、无域名/证书。FinalShell 终端一次粘多行会被吞行，需一行一行粘。
+- 测试机更新到新版本（2026-12-20 账号/通知/管理 + 自定义头像）：新包 `release/happyemoji-server-update.zip`（含 `dist`、`dist/routes`、`src`、`test`、`package*.json`）；上传后逐行执行 `unzip -o ~/happyemoji-server-update.zip -d /opt/happyemoji` → `cd /opt/happyemoji && npm ci --omit=dev --registry=https://registry.npmmirror.com`（依赖未变可跳过）→ `systemctl restart happyemoji` → `curl http://127.0.0.1:8787/api/health`。旧库启动会自动 `ALTER TABLE` 补 `token_version/avatar/bio/disabled/revoked` 并建新表，无需手动迁移；旧 token 无 `ver`/`did` 仍按版本 0 有效。**打 zip 时注意递归打包 `dist/routes/` 与 `src/routes/`，漏了会启动报 ERR_MODULE_NOT_FOUND 并循环重启（`activating`）。**
+- 测试机运维（文件在 `deploy/systemd/happyemoji.service`、`deploy/scripts/backup-node.sh`，打包为 `release/happyemoji-ops.zip`，解压到 `/opt/happyemoji/ops`）：systemd 单元 `WorkingDirectory=/opt/happyemoji`、`ExecStart=/usr/bin/node dist/index.js`、`Restart=always`，日志走 `journalctl -u happyemoji`；备份脚本（无 Docker 版，`APP_DIR` 默认 `/opt/happyemoji`）用 `VACUUM INTO` 出快照 + `cp -a` 复制 `blobs`/`post-blobs` 到 `/opt/happyemoji/backups/<时间戳>/`，保留最近 14 份；crontab 每天 03:30 跑一次，日志追加到 `/opt/happyemoji/backup.log`。已在本地复制开发库干跑通过（快照可读、表数据完整）。
+- 组成：`server/Dockerfile`（node:24-alpine 多阶段构建，`npm prune --omit=dev`，内置 `HEALTHCHECK` 打 `/api/health`）；`deploy/docker-compose.yml` 起 `api`（构建 `../server`）、`nginx:1.27-alpine`（80/443）、`certbot/certbot`（续期循环）。
+- 目录与数据：宿主机 `deploy/data` 挂容器 `/data`（`happyemoji.db`、`blobs/`、`post-blobs/`）；SQLite 里 blob 存的是容器内绝对路径 `/data/...`，**卷挂载点不要改**。容器内固定 `HOST=0.0.0.0`、`PORT=8787`、`DATA_DIR=/data`，其余变量（`JWT_SECRET`、`TOKEN_TTL_SECONDS`、`MAX_BLOB_BYTES`、`ADMIN_USERNAMES`、`CDN_BASE_URL`）与 `DOMAIN`、`CERTBOT_EMAIL` 都写在 `deploy/.env`（模板 `deploy/.env.example`，已被 `.gitignore` 忽略）。api 不对宿主机暴露端口，只走 nginx。
+- Nginx 两套模板：`bootstrap.conf.template` 仅 80（ACME 校验 + 反代，证书未签发时用）；`https.conf.template` 80 校验并 301 跳 443 + 443 反代。nginx 启动命令按 `/etc/letsencrypt/live/$DOMAIN/fullchain.pem` 是否存在自动选模板并 `envsubst` 渲染；每 6 小时 `nginx -s reload` 一次加载续期后的证书。`client_max_body_size 64m`（≥ 单文件 50MB 与 JSON 12MB；调大 `MAX_BLOB_BYTES` 时同步调大）。
+- 反代真实 IP：`server/src/app.ts` 的 Fastify 开了 `trustProxy: true`，匿名评论限流（`request.ip`）按 `X-Forwarded-For` 计，不再全站共用 nginx 容器 IP 一个桶。
+- 上线步骤（Linux 服务器，装 Docker + compose 插件；安全组放行 22/80/443；域名 A 记录指到服务器；大陆地域需先 ICP 备案）：
+  1. 拉代码到服务器，`cp deploy/.env.example deploy/.env`，改 `DOMAIN`、`CERTBOT_EMAIL`、`JWT_SECRET`、`ADMIN_USERNAMES`。
+  2. `cd deploy && docker compose up -d api nginx`（先以 HTTP 引导配置跑起来）。
+  3. `bash deploy/scripts/issue-cert.sh`：确认 api/nginx 已起 → `docker compose run --rm --entrypoint certbot certbot certonly --webroot` 签证书 → 重启 nginx 自动切 HTTPS。
+  4. `docker compose up -d` 把 certbot 续期容器也拉起来；桌面/Android 的服务器地址填 `https://<DOMAIN>`。
+- 备份：`bash deploy/scripts/backup.sh`（api 在跑也可执行）：在 api 容器里用 `node:sqlite` 的 `VACUUM INTO` 生成一致性快照（WAL 模式安全）→ 移到 `deploy/backups/<时间戳>/happyemoji.db`，再 `cp -a` 复制 `blobs`、`post-blobs`；默认保留最近 14 份（`KEEP` 可覆盖），放服务器 crontab 每天跑一次。恢复：停 api，把备份的 `happyemoji.db`、`blobs`、`post-blobs` 覆盖回 `deploy/data` 再起。脚本默认以有权限写 `deploy/data`（root/sudo）的账号执行。
+- 资源：2 核 2G 单机足够；不跑 Redis/MinIO/Postgres/K8s。仅 LAN 保留 `usesCleartextTraffic`，云端全 HTTPS；之后需要多实例再迁 Postgres。
+- 验证状态：本机没有 Docker，`deploy/` 的容器未实跑；已验证 `server` typecheck/build、冒烟全通过（含 trustProxy 改动）、`VACUUM INTO` 快照脚本在本地 Node 24 跑通、compose YAML 可解析、两个 shell 脚本 `bash -n` 通过、nginx 启动命令 `$$` 转义核对。测试机（直跑 Node，不经过 nginx）已验证公网 `/api/health` 与桌面 dev 注册/同步。正式上线后还需补做：systemd 开机自启与日志、每日备份 cron 与恢复演练、证书签发/续期、`https://<DOMAIN>/api/health`、桌面与 Android 真机连云端同步/社区/分享页。
+- Android 已配置自签名 release APK（arm64-v8a，约 18MB，v1.1 / versionCode 2），可直接侧载分给同学朋友；上架商店、发布签名密钥保管、32 位老机型兼容与整库导入/视频转 GIF 真机回归按需再补。
 
 ## 文档约定
 

@@ -1,0 +1,421 @@
+import type { FastifyInstance } from 'fastify'
+import {
+  db,
+  getUser,
+  type AdminLogRow,
+  type CommentRow,
+  type PostRow,
+  type ReportRow,
+  type UserRow
+} from '../db.js'
+import { hashPassword } from '../auth.js'
+import {
+  adminPasswordSchema,
+  adminRoleSchema,
+  adminSettingsSchema,
+  adminStatusSchema,
+  commentThreadIds,
+  getPost,
+  isPostReviewEnabled,
+  logAdmin,
+  notifyUser,
+  parseZod,
+  postStatusSchema,
+  postSummary,
+  reportResolveSchema,
+  reportTargetInfo,
+  requireAdmin,
+  sendError,
+  setSetting
+} from '../helpers.js'
+
+export function registerAdminRoutes(app: FastifyInstance): void {
+  app.get('/api/admin/posts', async (request, reply) => {
+    const admin = requireAdmin(request, reply)
+    if (!admin) return
+    const query = request.query as {
+      q?: string
+      status?: string
+      before?: string
+      limit?: string
+    }
+    const q = String(query.q ?? '').trim().slice(0, 80)
+    const status = String(query.status ?? '').trim()
+    const before = Number(query.before) || 0
+    const limit = Math.min(Math.max(Number(query.limit) || 20, 1), 30)
+
+    let sql = 'SELECT * FROM posts WHERE 1 = 1'
+    const params: (string | number)[] = []
+    if (status === 'published' || status === 'pending' || status === 'hidden') {
+      sql += ' AND status = ?'
+      params.push(status)
+    }
+    if (q) {
+      sql += ' AND (title LIKE ? OR description LIKE ? OR tags LIKE ?)'
+      params.push(`%${q}%`, `%${q}%`, `%${q}%`)
+    }
+    if (before > 0) {
+      sql += ' AND created_at < ?'
+      params.push(before)
+    }
+    sql += ' ORDER BY created_at DESC LIMIT ?'
+    params.push(limit)
+
+    const rows = db.prepare(sql).all(...params) as PostRow[]
+    const nextBefore =
+      rows.length === limit ? Number(rows[rows.length - 1].created_at) : null
+    return {
+      ok: true,
+      items: rows.map((row) => postSummary(row, admin.id)),
+      nextBefore
+    }
+  })
+
+  app.post('/api/admin/posts/:id/status', async (request, reply) => {
+    const admin = requireAdmin(request, reply)
+    if (!admin) return
+    const body = parseZod(postStatusSchema, request.body, reply)
+    if (!body) return
+    const post = getPost(String((request.params as { id?: string }).id ?? ''))
+    if (!post) return sendError(reply, 404, 'POST_NOT_FOUND', '帖子不存在')
+
+    db.prepare('UPDATE posts SET status = ?, updated_at = ? WHERE id = ?').run(
+      body.status,
+      Date.now(),
+      post.id
+    )
+    logAdmin(admin, 'post.status', 'post', post.id, `《${post.title}》→ ${body.status}`)
+    return { ok: true, status: body.status }
+  })
+
+  app.delete('/api/admin/comments/:id', async (request, reply) => {
+    const admin = requireAdmin(request, reply)
+    if (!admin) return
+    const commentId = String((request.params as { id?: string }).id ?? '')
+    const comment = db
+      .prepare('SELECT * FROM comments WHERE id = ?')
+      .get(commentId) as CommentRow | undefined
+    if (!comment) return sendError(reply, 404, 'COMMENT_NOT_FOUND', '评论不存在')
+
+    const ids = commentThreadIds(comment.id)
+    const placeholders = ids.map(() => '?').join(',')
+    const visible = db
+      .prepare(
+        `SELECT COUNT(*) AS count FROM comments WHERE id IN (${placeholders}) AND status = 'visible'`
+      )
+      .get(...ids) as { count: number }
+    const remove = db.prepare('DELETE FROM comments WHERE id = ?')
+    for (const id of ids) remove.run(id)
+    db.prepare(
+      'UPDATE posts SET comment_count = MAX(comment_count - ?, 0) WHERE id = ?'
+    ).run(Number(visible?.count ?? 0), comment.post_id)
+    const row = db
+      .prepare('SELECT comment_count FROM posts WHERE id = ?')
+      .get(comment.post_id) as { comment_count: number } | undefined
+    logAdmin(
+      admin,
+      'comment.delete',
+      'comment',
+      comment.id,
+      `删除评论：${comment.content.slice(0, 60)}`
+    )
+    return { ok: true, commentCount: Number(row?.comment_count ?? 0) }
+  })
+
+  app.get('/api/admin/settings', async (request, reply) => {
+    const admin = requireAdmin(request, reply)
+    if (!admin) return
+    return { ok: true, postReview: isPostReviewEnabled() }
+  })
+
+  app.post('/api/admin/settings', async (request, reply) => {
+    const admin = requireAdmin(request, reply)
+    if (!admin) return
+    const body = parseZod(adminSettingsSchema, request.body, reply)
+    if (!body) return
+    setSetting('post_review', body.postReview ? '1' : '0')
+    logAdmin(admin, 'settings.update', 'settings', 'post_review', body.postReview ? '开启先审后发' : '关闭先审后发')
+    return { ok: true, postReview: body.postReview }
+  })
+
+  app.get('/api/admin/stats', async (request, reply) => {
+    const admin = requireAdmin(request, reply)
+    if (!admin) return
+    const count = (sql: string): number =>
+      Number((db.prepare(sql).get() as { count: number }).count)
+    const blobRow = db
+      .prepare('SELECT COUNT(*) AS count, COALESCE(SUM(size), 0) AS bytes FROM blobs')
+      .get() as { count: number; bytes: number }
+
+    return {
+      ok: true,
+      users: count('SELECT COUNT(*) AS count FROM users'),
+      disabledUsers: count('SELECT COUNT(*) AS count FROM users WHERE disabled = 1'),
+      assets: count('SELECT COUNT(*) AS count FROM assets WHERE deleted_at IS NULL'),
+      posts: count('SELECT COUNT(*) AS count FROM posts'),
+      pendingPosts: count("SELECT COUNT(*) AS count FROM posts WHERE status = 'pending'"),
+      hiddenPosts: count("SELECT COUNT(*) AS count FROM posts WHERE status = 'hidden'"),
+      comments: count("SELECT COUNT(*) AS count FROM comments WHERE status = 'visible'"),
+      reports: count("SELECT COUNT(*) AS count FROM reports WHERE status = 'open'"),
+      postItems: count('SELECT COUNT(*) AS count FROM post_items'),
+      blobCount: Number(blobRow.count),
+      blobBytes: Number(blobRow.bytes)
+    }
+  })
+
+  app.get('/api/admin/reports', async (request, reply) => {
+    const admin = requireAdmin(request, reply)
+    if (!admin) return
+    const query = request.query as { status?: string; limit?: string; offset?: string }
+    const status = ['open', 'resolved', 'all'].includes(String(query.status ?? ''))
+      ? String(query.status)
+      : 'open'
+    const limit = Math.min(Math.max(Number(query.limit) || 20, 1), 50)
+    const offset = Math.min(Math.max(Number(query.offset) || 0, 0), 1000)
+
+    let sql = 'SELECT * FROM reports'
+    const params: (string | number)[] = []
+    if (status !== 'all') {
+      sql += ' WHERE status = ?'
+      params.push(status)
+    }
+    sql += ' ORDER BY created_at ASC LIMIT ? OFFSET ?'
+    params.push(limit, offset)
+
+    const rows = db.prepare(sql).all(...params) as ReportRow[]
+    const items = rows.map((row) => {
+      const reporter = getUser(row.reporter_id)
+      return {
+        id: row.id,
+        targetType: row.target_type,
+        targetId: row.target_id,
+        reason: row.reason,
+        detail: row.detail,
+        status: row.status,
+        createdAt: Number(row.created_at),
+        resolvedAt: row.resolved_at ? Number(row.resolved_at) : null,
+        reporter: {
+          id: row.reporter_id,
+          displayName: reporter?.display_name ?? '匿名用户'
+        },
+        target: reportTargetInfo(row)
+      }
+    })
+    const nextOffset = rows.length === limit ? offset + rows.length : null
+    return { ok: true, items, nextOffset }
+  })
+
+  app.post('/api/admin/reports/:id/resolve', async (request, reply) => {
+    const admin = requireAdmin(request, reply)
+    if (!admin) return
+    const body = parseZod(reportResolveSchema, request.body, reply)
+    if (!body) return
+    const report = db
+      .prepare('SELECT * FROM reports WHERE id = ?')
+      .get(String((request.params as { id?: string }).id ?? '')) as ReportRow | undefined
+    if (!report) return sendError(reply, 404, 'REPORT_NOT_FOUND', '举报不存在')
+    if (report.status !== 'open') return { ok: true }
+
+    const now = Date.now()
+    let resolved: ReportRow[] = []
+    if (body.action === 'hide') {
+      resolved = db
+        .prepare(
+          "SELECT * FROM reports WHERE target_type = ? AND target_id = ? AND status = 'open'"
+        )
+        .all(report.target_type, report.target_id) as ReportRow[]
+      if (report.target_type === 'post') {
+        db.prepare('UPDATE posts SET status = ?, updated_at = ? WHERE id = ?').run(
+          'hidden',
+          now,
+          report.target_id
+        )
+      } else {
+        const comment = db
+          .prepare('SELECT * FROM comments WHERE id = ?')
+          .get(report.target_id) as CommentRow | undefined
+        if (comment && comment.status === 'visible') {
+          const ids = commentThreadIds(comment.id, true)
+          const hide = db.prepare("UPDATE comments SET status = 'hidden' WHERE id = ?")
+          for (const id of ids) hide.run(id)
+          db.prepare(
+            'UPDATE posts SET comment_count = MAX(comment_count - ?, 0) WHERE id = ?'
+          ).run(ids.length, comment.post_id)
+        }
+      }
+      db.prepare(
+        `UPDATE reports SET status = 'resolved', resolved_at = ?, resolved_by = ?
+         WHERE target_type = ? AND target_id = ? AND status = 'open'`
+      ).run(now, admin.id, report.target_type, report.target_id)
+    } else {
+      resolved = [report]
+      db.prepare(
+        `UPDATE reports SET status = 'resolved', resolved_at = ?, resolved_by = ?
+         WHERE id = ? AND status = 'open'`
+      ).run(now, admin.id, report.id)
+    }
+
+    logAdmin(
+      admin,
+      'report.resolve',
+      report.target_type,
+      report.target_id,
+      body.action === 'hide' ? '举报成立并隐藏内容' : '举报驳回'
+    )
+
+    for (const item of resolved) {
+      let postId = item.target_type === 'post' ? item.target_id : ''
+      if (item.target_type === 'comment') {
+        const comment = db
+          .prepare('SELECT post_id FROM comments WHERE id = ?')
+          .get(item.target_id) as { post_id: string } | undefined
+        postId = comment?.post_id ?? ''
+      }
+      const title = getPost(postId)?.title ?? '帖子'
+      notifyUser({
+        userId: item.reporter_id,
+        type: 'report_result',
+        actorId: admin.id,
+        actorName: admin.display_name,
+        postId,
+        text:
+          body.action === 'hide'
+            ? `你对《${title}》的举报已处理：内容已隐藏`
+            : `你对《${title}》的举报已核实，暂未发现违规`,
+        allowSelf: true
+      })
+    }
+
+    return { ok: true }
+  })
+
+  app.get('/api/admin/users', async (request, reply) => {
+    const admin = requireAdmin(request, reply)
+    if (!admin) return
+    const query = request.query as { q?: string; limit?: string; offset?: string }
+    const q = String(query.q ?? '').trim().slice(0, 60)
+    const limit = Math.min(Math.max(Number(query.limit) || 20, 1), 50)
+    const offset = Math.min(Math.max(Number(query.offset) || 0, 0), 1000)
+
+    let sql = `SELECT u.*,
+        (SELECT COUNT(*) FROM assets a WHERE a.user_id = u.id AND a.deleted_at IS NULL) AS asset_count,
+        (SELECT COUNT(*) FROM posts p WHERE p.user_id = u.id) AS post_count,
+        (SELECT MAX(last_seen_at) FROM devices d WHERE d.user_id = u.id) AS last_seen_at
+      FROM users u`
+    const params: (string | number)[] = []
+    if (q) {
+      sql += ' WHERE u.username LIKE ? OR u.display_name LIKE ?'
+      params.push(`%${q}%`, `%${q}%`)
+    }
+    sql += ' ORDER BY u.created_at DESC LIMIT ? OFFSET ?'
+    params.push(limit, offset)
+
+    const rows = db.prepare(sql).all(...params) as (UserRow & {
+      asset_count: number
+      post_count: number
+      last_seen_at: number | null
+    })[]
+    const total = Number(
+      (db.prepare('SELECT COUNT(*) AS count FROM users').get() as { count: number }).count
+    )
+    return {
+      ok: true,
+      total,
+      nextOffset: rows.length === limit ? offset + rows.length : null,
+      items: rows.map((row) => ({
+        id: row.id,
+        username: row.username,
+        displayName: row.display_name,
+        avatar: row.avatar ?? '',
+        bio: row.bio ?? '',
+        role: row.role,
+        disabled: Number(row.disabled) === 1,
+        createdAt: Number(row.created_at),
+        assetCount: Number(row.asset_count),
+        postCount: Number(row.post_count),
+        lastSeenAt: row.last_seen_at ? Number(row.last_seen_at) : null,
+        isSelf: row.id === admin.id
+      }))
+    }
+  })
+
+  app.post('/api/admin/users/:id/role', async (request, reply) => {
+    const admin = requireAdmin(request, reply)
+    if (!admin) return
+    const body = parseZod(adminRoleSchema, request.body, reply)
+    if (!body) return
+    const target = getUser(String((request.params as { id?: string }).id ?? ''))
+    if (!target) return sendError(reply, 404, 'USER_NOT_FOUND', '用户不存在')
+    if (target.id === admin.id) {
+      return sendError(reply, 400, 'SELF_ACTION', '不能修改自己的角色')
+    }
+    db.prepare('UPDATE users SET role = ? WHERE id = ?').run(body.role, target.id)
+    logAdmin(admin, 'user.role', 'user', target.id, `@${target.username} → ${body.role}`)
+    return { ok: true, role: body.role }
+  })
+
+  app.post('/api/admin/users/:id/status', async (request, reply) => {
+    const admin = requireAdmin(request, reply)
+    if (!admin) return
+    const body = parseZod(adminStatusSchema, request.body, reply)
+    if (!body) return
+    const target = getUser(String((request.params as { id?: string }).id ?? ''))
+    if (!target) return sendError(reply, 404, 'USER_NOT_FOUND', '用户不存在')
+    if (target.id === admin.id) {
+      return sendError(reply, 400, 'SELF_ACTION', '不能停用自己的账号')
+    }
+    if (body.disabled) {
+      db.prepare('UPDATE users SET disabled = 1, token_version = token_version + 1 WHERE id = ?').run(
+        target.id
+      )
+    } else {
+      db.prepare('UPDATE users SET disabled = 0 WHERE id = ?').run(target.id)
+    }
+    logAdmin(
+      admin,
+      body.disabled ? 'user.disable' : 'user.enable',
+      'user',
+      target.id,
+      `@${target.username}`
+    )
+    return { ok: true, disabled: body.disabled }
+  })
+
+  app.post('/api/admin/users/:id/password', async (request, reply) => {
+    const admin = requireAdmin(request, reply)
+    if (!admin) return
+    const body = parseZod(adminPasswordSchema, request.body, reply)
+    if (!body) return
+    const target = getUser(String((request.params as { id?: string }).id ?? ''))
+    if (!target) return sendError(reply, 404, 'USER_NOT_FOUND', '用户不存在')
+    db.prepare(
+      'UPDATE users SET password_hash = ?, token_version = token_version + 1 WHERE id = ?'
+    ).run(hashPassword(body.newPassword), target.id)
+    logAdmin(admin, 'user.password', 'user', target.id, `重置 @${target.username} 的密码`)
+    return { ok: true }
+  })
+
+  app.get('/api/admin/logs', async (request, reply) => {
+    const admin = requireAdmin(request, reply)
+    if (!admin) return
+    const query = request.query as { limit?: string; offset?: string }
+    const limit = Math.min(Math.max(Number(query.limit) || 30, 1), 100)
+    const offset = Math.min(Math.max(Number(query.offset) || 0, 0), 2000)
+    const rows = db
+      .prepare('SELECT * FROM admin_logs ORDER BY created_at DESC LIMIT ? OFFSET ?')
+      .all(limit, offset) as AdminLogRow[]
+    return {
+      ok: true,
+      nextOffset: rows.length === limit ? offset + rows.length : null,
+      items: rows.map((row) => ({
+        id: row.id,
+        admin: { id: row.admin_id, name: row.admin_name },
+        action: row.action,
+        targetType: row.target_type,
+        targetId: row.target_id,
+        detail: row.detail,
+        createdAt: Number(row.created_at)
+      }))
+    }
+  })
+}

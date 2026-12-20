@@ -4,11 +4,15 @@ import { platform } from '../platform'
 import { applyMetadataPatch, backupFileName, createBackup, restoreBackup } from './backup'
 import {
   CloudError,
+  changeCloudPassword,
   clearCloudSession,
   clearCollectionDeletions,
   cloudTokenNeedsRefresh,
+  deleteCloudAccount,
   forgetCollectionDeletion,
   loginAccount,
+  logoutCloudAccount,
+  postSyncLog,
   readCloudAutoSync,
   readCloudSession,
   refreshCloudToken,
@@ -19,6 +23,7 @@ import {
   saveCloudSession,
   saveLastCloudRev,
   saveLastCloudSync,
+  updateCloudProfile,
   type CloudSession
 } from './cloud'
 import { syncCloud } from './cloudSync'
@@ -172,7 +177,10 @@ type LibraryState = {
   cloudError: string | null
   cloudLogin: (server: string, username: string, password: string) => Promise<void>
   cloudRegister: (server: string, username: string, password: string) => Promise<void>
-  cloudLogout: () => void
+  cloudLogout: () => Promise<void>
+  cloudUpdateProfile: (patch: { displayName?: string; avatar?: string; bio?: string }) => Promise<void>
+  cloudChangePassword: (currentPassword: string, newPassword: string) => Promise<void>
+  cloudDeleteAccount: (password: string) => Promise<void>
   cloudSyncNow: (options?: { silent?: boolean }) => Promise<void>
   maybeAutoSync: () => Promise<void>
   dismissConflict: (hash: string) => Promise<void>
@@ -396,9 +404,46 @@ export const useLibrary = create<LibraryState>((set, get) => {
       }
     },
 
-    cloudLogout: () => {
+    cloudLogout: async () => {
+      const session = get().cloudSession
+      if (session) {
+        try {
+          await logoutCloudAccount(session)
+        } catch {
+          // 服务端不可达时仍清掉本地会话
+        }
+      }
       clearCloudSession()
       set({ cloudSession: null, cloudError: null, message: '已退出云端账号' })
+    },
+
+    cloudUpdateProfile: async (patch) => {
+      const session = get().cloudSession
+      if (!session) return
+      const user = await updateCloudProfile(session, patch)
+      const next: CloudSession = { ...session, user: { ...session.user, ...user } }
+      saveCloudSession(next)
+      set({ cloudSession: next, message: '个人资料已更新' })
+    },
+
+    cloudChangePassword: async (currentPassword, newPassword) => {
+      const session = get().cloudSession
+      if (!session) return
+      const next = await changeCloudPassword(session, currentPassword, newPassword)
+      saveCloudSession(next)
+      set({ cloudSession: next, message: '密码已修改，其他设备需要重新登录' })
+    },
+
+    cloudDeleteAccount: async (password) => {
+      const session = get().cloudSession
+      if (!session) return
+      await deleteCloudAccount(session, password)
+      clearCloudSession()
+      set({
+        cloudSession: null,
+        cloudError: null,
+        message: '云端账号已注销，云端数据已删除；本地图库保留'
+      })
     },
 
     cloudSyncNow: async (options) => {
@@ -416,6 +461,14 @@ export const useLibrary = create<LibraryState>((set, get) => {
         set({ cloudSyncing: true, cloudError: null, message: '正在连接云端…' })
       }
 
+      const startedAt = Date.now()
+      const deviceName =
+        platform.runtime === 'android'
+          ? 'Android 手机'
+          : platform.runtime === 'desktop'
+            ? 'Windows 桌面端'
+            : '浏览器'
+
       try {
         if (cloudTokenNeedsRefresh(session.token)) {
           try {
@@ -429,13 +482,7 @@ export const useLibrary = create<LibraryState>((set, get) => {
         }
 
         try {
-          const name =
-            platform.runtime === 'android'
-              ? 'Android 手机'
-              : platform.runtime === 'desktop'
-                ? 'Windows 桌面端'
-                : '浏览器'
-          await registerCloudDevice(session, name, platform.runtime)
+          await registerCloudDevice(session, deviceName, platform.runtime)
         } catch {
           // 设备登记失败不影响同步
         }
@@ -447,6 +494,16 @@ export const useLibrary = create<LibraryState>((set, get) => {
         saveLastCloudSync(session)
         saveLastCloudRev(session, result.revision)
         lastAutoSyncAt = Date.now()
+        void postSyncLog(session, {
+          uploaded: result.uploaded,
+          downloaded: result.downloaded,
+          updated: result.updated,
+          deleted: result.deleted,
+          conflicts: result.conflicts,
+          failed: result.failed,
+          durationMs: Date.now() - startedAt,
+          deviceName
+        }).catch(() => {})
         await refresh()
         void ensurePhashes()
 

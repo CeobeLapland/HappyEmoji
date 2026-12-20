@@ -9,3 +9,9 @@ release
 server/data
 server/.data
 server/.env
+deploy/.env
+deploy/data
+deploy/backups
+deploy/certbot
+android/keystore.properties
+android/keystore/

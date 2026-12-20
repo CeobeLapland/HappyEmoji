@@ -141,6 +141,14 @@ async function main() {
   assert(afterDelete.body.tombstones.length === 1, '删除后墓碑缺失')
   assert(afterDelete.body.tombstones[0].hash === hash, '墓碑 hash 不正确')
 
+  // 永久删除会清理孤儿 blob，恢复前需要像真实客户端一样重新上传图片
+  const reuploaded = await request(
+    `/api/sync/blobs/${hash}`,
+    { method: 'PUT', body: image },
+    token
+  )
+  assert(reuploaded.status === 200 && reuploaded.body?.ok, '删除后重新上传失败')
+
   const restoredAsset = { ...asset, updatedAt: deletedAt + 1 }
   const restored = await request(
     '/api/sync/metadata',

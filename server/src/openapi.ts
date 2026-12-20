@@ -1,0 +1,259 @@
+type RouteDoc = {
+  method: 'get' | 'post' | 'put' | 'patch' | 'delete'
+  path: string
+  tag: string
+  summary: string
+  isPublic?: boolean
+  query?: [name: string, description: string][]
+  body?: string
+  rawBody?: boolean
+}
+
+const ROUTES: RouteDoc[] = [
+  // 账号与设备
+  { method: 'post', path: '/api/auth/register', tag: 'auth', summary: '注册并登录（空库首个用户自动成为管理员）', isPublic: true, body: '{ username, password, displayName?, deviceId? }' },
+  { method: 'post', path: '/api/auth/login', tag: 'auth', summary: '登录，签发带 token_version 与设备 id 的 JWT', isPublic: true, body: '{ username, password, deviceId? }' },
+  { method: 'post', path: '/api/auth/refresh', tag: 'auth', summary: '续期当前 token' },
+  { method: 'post', path: '/api/auth/logout', tag: 'auth', summary: '退出登录（下线当前设备；无设备信息时失效全部 token）' },
+  { method: 'post', path: '/api/auth/password', tag: 'auth', summary: '修改密码，旧 token 全部失效并返回新 token', body: '{ currentPassword, newPassword }' },
+  { method: 'get', path: '/api/me', tag: 'auth', summary: '当前用户资料与云端 revision' },
+  { method: 'patch', path: '/api/me', tag: 'auth', summary: '修改昵称 / 头像 / 简介', body: '{ displayName?, avatar?, bio? }' },
+  { method: 'delete', path: '/api/me', tag: 'auth', summary: '注销账号并删除该用户的云端数据与图片', body: '{ password }' },
+  { method: 'post', path: '/api/devices', tag: 'auth', summary: '登记或刷新设备信息', body: '{ id, name, platform }' },
+  { method: 'get', path: '/api/devices', tag: 'auth', summary: '当前账号的已登录设备列表' },
+  { method: 'delete', path: '/api/devices/{id}', tag: 'auth', summary: '下线指定设备（该设备的 token 立即失效）' },
+
+  // 云端同步
+  { method: 'get', path: '/api/sync/manifest', tag: 'sync', summary: '拉取增量清单（资产、合集、墓碑与全量 active hash）', query: [['since', '上次同步的 revision']] },
+  { method: 'put', path: '/api/sync/blobs/{hash}', tag: 'sync', summary: '上传图片字节（application/octet-stream，服务端重算 SHA-256 校验）', rawBody: true },
+  { method: 'get', path: '/api/sync/blobs/{hash}', tag: 'sync', summary: '下载图片字节' },
+  { method: 'post', path: '/api/sync/metadata', tag: 'sync', summary: '合并资产资料、合集与墓碑，返回缺失 hash 与冲突', body: '{ assets, collections, tombstones }' },
+  { method: 'post', path: '/api/sync/delete', tag: 'sync', summary: '提交永久删除墓碑并清理孤儿 blob', body: '{ tombstones }' },
+  { method: 'post', path: '/api/sync/gc', tag: 'sync', summary: '手动清理该用户的孤儿 blob（已墓碑化或超过 24 小时未被引用的上传）' },
+  { method: 'get', path: '/api/sync/usage', tag: 'sync', summary: '云端用量：资产 / 墓碑 / blob 数与字节、帖子数、配额' },
+  { method: 'post', path: '/api/sync/logs', tag: 'sync', summary: '记录一次客户端同步结果（用于同步历史）', body: '{ uploaded, downloaded, updated, deleted, conflicts, failed, durationMs, deviceName? }' },
+  { method: 'get', path: '/api/sync/logs', tag: 'sync', summary: '最近的同步历史', query: [['limit', '返回条数，默认 10，最大 50']] },
+
+  // 社区
+  { method: 'post', path: '/api/posts', tag: 'community', summary: '发布合集或选中资产为帖子（支持先审后发）', body: '{ title, description?, tags?, collectionId?, assetHashes? }' },
+  { method: 'get', path: '/api/feed', tag: 'community', summary: '社区 Feed：最新 / 热门（时间衰减）/ 搜索 / 标签', query: [['q', '关键词'], ['tag', '标签'], ['sort', 'latest | popular'], ['before', '最新排序游标'], ['offset', '热门排序分页'], ['limit', '每页条数']] },
+  { method: 'get', path: '/api/tags/popular', tag: 'community', summary: '热门标签统计' },
+  { method: 'get', path: '/api/posts/{id}', tag: 'community', summary: '帖子详情（含图片列表，按用户去重累计浏览量）' },
+  { method: 'patch', path: '/api/posts/{id}', tag: 'community', summary: '编辑帖子标题 / 描述 / 标签', body: '{ title, description?, tags? }' },
+  { method: 'delete', path: '/api/posts/{id}', tag: 'community', summary: '删除帖子（作者或管理员）' },
+  { method: 'get', path: '/api/posts/{id}/cover', tag: 'community', summary: '帖子封面图' },
+  { method: 'put', path: '/api/posts/{id}/cover', tag: 'community', summary: '上传 WebP 封面（≤2MB）', rawBody: true },
+  { method: 'get', path: '/api/posts/{id}/items/{itemId}', tag: 'community', summary: '帖子图片原图' },
+  { method: 'post', path: '/api/posts/{id}/like', tag: 'community', summary: '点赞 / 取消点赞（通知作者）' },
+  { method: 'post', path: '/api/posts/{id}/favorite', tag: 'community', summary: '收藏 / 取消收藏（通知作者）' },
+  { method: 'get', path: '/api/posts/{id}/comments', tag: 'community', summary: '帖子评论列表' },
+  { method: 'post', path: '/api/posts/{id}/comments', tag: 'community', summary: '发表评论或回复（通知被回复者与作者）', body: '{ content, parentId? }' },
+  { method: 'post', path: '/api/posts/{id}/report', tag: 'community', summary: '举报帖子', body: '{ reason, detail? }' },
+  { method: 'post', path: '/api/comments/{id}/report', tag: 'community', summary: '举报评论', body: '{ reason, detail? }' },
+  { method: 'get', path: '/api/my/posts', tag: 'community', summary: '我发布的帖子（含待审 / 隐藏）' },
+  { method: 'get', path: '/api/my/favorites', tag: 'community', summary: '我收藏的公开帖子' },
+  { method: 'get', path: '/api/posts/{id}/package', tag: 'community', summary: '下载帖子整包 zip 用于导入（通知作者导入数）' },
+  { method: 'get', path: '/api/users/{id}', tag: 'community', summary: '作者公开主页：资料、统计与公开帖子' },
+
+  // 通知
+  { method: 'get', path: '/api/notifications', tag: 'notifications', summary: '通知列表与未读数', query: [['before', '按时间游标翻页'], ['limit', '每页条数，默认 20']] },
+  { method: 'get', path: '/api/notifications/unread', tag: 'notifications', summary: '仅取未读通知数量（轮询用）' },
+  { method: 'post', path: '/api/notifications/read', tag: 'notifications', summary: '标记通知已读（不传 ids 表示全部已读）', body: '{ ids? }' },
+
+  // 管理
+  { method: 'get', path: '/api/admin/posts', tag: 'admin', summary: '管理端帖子列表（按状态 / 关键词筛选）', query: [['status', 'published | pending | hidden'], ['q', '关键词'], ['before', '游标'], ['limit', '每页条数']] },
+  { method: 'post', path: '/api/admin/posts/{id}/status', tag: 'admin', summary: '修改帖子状态（published / pending / hidden）', body: '{ status }' },
+  { method: 'delete', path: '/api/admin/comments/{id}', tag: 'admin', summary: '删除评论及其子孙回复' },
+  { method: 'get', path: '/api/admin/settings', tag: 'admin', summary: '读取管理设置（先审后发）' },
+  { method: 'post', path: '/api/admin/settings', tag: 'admin', summary: '更新管理设置', body: '{ postReview }' },
+  { method: 'get', path: '/api/admin/stats', tag: 'admin', summary: '管理统计（用户 / 资产 / 帖子 / 评论 / 举报 / blob）' },
+  { method: 'get', path: '/api/admin/reports', tag: 'admin', summary: '举报列表', query: [['status', 'open | resolved | all'], ['limit', '每页条数'], ['offset', '偏移']] },
+  { method: 'post', path: '/api/admin/reports/{id}/resolve', tag: 'admin', summary: '处理举报（驳回或隐藏内容，并通知举报人）', body: '{ action: dismiss | hide }' },
+  { method: 'get', path: '/api/admin/users', tag: 'admin', summary: '用户管理列表（含资产 / 帖子 / 最近活跃）', query: [['q', '用户名或昵称'], ['limit', '每页条数'], ['offset', '偏移']] },
+  { method: 'post', path: '/api/admin/users/{id}/role', tag: 'admin', summary: '设置用户角色（user / admin）', body: '{ role }' },
+  { method: 'post', path: '/api/admin/users/{id}/status', tag: 'admin', summary: '停用或恢复账号（停用会立即踢下线）', body: '{ disabled }' },
+  { method: 'post', path: '/api/admin/users/{id}/password', tag: 'admin', summary: '管理员重置用户密码', body: '{ newPassword }' },
+  { method: 'get', path: '/api/admin/logs', tag: 'admin', summary: '管理操作审计日志', query: [['limit', '每页条数'], ['offset', '偏移']] },
+
+  // 公开分享页
+  { method: 'get', path: '/share/{id}', tag: 'share', summary: '公开分享页（HTML，带 OG meta 与评论区）', isPublic: true },
+  { method: 'get', path: '/share/{id}/comments', tag: 'share', summary: '公开分享页评论列表', isPublic: true },
+  { method: 'post', path: '/share/{id}/comments', tag: 'share', summary: '公开分享页匿名评论（按 IP 限流，通知作者）', isPublic: true, body: '{ name, content }' },
+  { method: 'get', path: '/share/{id}/image/{itemId}', tag: 'share', summary: '公开分享页图片', isPublic: true },
+
+  // 基础
+  { method: 'get', path: '/api/health', tag: 'system', summary: '健康检查', isPublic: true },
+  { method: 'get', path: '/api/openapi.json', tag: 'system', summary: 'OpenAPI 3 文档 JSON', isPublic: true }
+]
+
+const TAG_DESCRIPTIONS: Record<string, string> = {
+  auth: '账号、资料、密码、设备管理',
+  sync: '云端同步、用量与同步历史',
+  community: '帖子、Feed、互动、评论、作者主页',
+  notifications: '社区通知与未读数',
+  admin: '管理后台：审核、举报、用户管理、审计日志',
+  share: '公开分享页与匿名评论',
+  system: '健康检查与 API 文档'
+}
+
+function buildPaths(): Record<string, Record<string, unknown>> {
+  const paths: Record<string, Record<string, unknown>> = {}
+  for (const route of ROUTES) {
+    const parameters: Record<string, unknown>[] = []
+    for (const match of route.path.matchAll(/\{([^}]+)\}/g)) {
+      parameters.push({ name: match[1], in: 'path', required: true, schema: { type: 'string' } })
+    }
+    for (const [name, description] of route.query ?? []) {
+      parameters.push({ name, in: 'query', required: false, description, schema: { type: 'string' } })
+    }
+    const operation: Record<string, unknown> = {
+      tags: [route.tag],
+      summary: route.summary,
+      responses: { '200': { description: '成功（JSON 或文件流）' } }
+    }
+    if (route.isPublic) operation.security = []
+    if (parameters.length > 0) operation.parameters = parameters
+    if (route.rawBody) {
+      operation.requestBody = {
+        required: true,
+        content: { 'application/octet-stream': { schema: { type: 'string', format: 'binary' } } }
+      }
+    } else if (route.body) {
+      operation.requestBody = {
+        required: true,
+        content: {
+          'application/json': {
+            schema: { type: 'object' },
+            description: route.body
+          }
+        }
+      }
+    }
+    paths[route.path] = { ...(paths[route.path] ?? {}), [route.method]: operation }
+  }
+  return paths
+}
+
+export const openApiSpec = {
+  openapi: '3.0.3',
+  info: {
+    title: 'HappyEmoji Server API',
+    version: '0.2.0',
+    description:
+      'HappyEmoji 云端同步、社区与管理后端。除标注公开的接口外都需要 Bearer JWT；错误响应统一为 { ok: false, error, code }。'
+  },
+  tags: Object.entries(TAG_DESCRIPTIONS).map(([name, description]) => ({ name, description })),
+  components: {
+    securitySchemes: {
+      bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' }
+    }
+  },
+  security: [{ bearerAuth: [] }],
+  paths: buildPaths()
+}
+
+export function renderDocsHtml(): string {
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>HappyEmoji API Docs</title>
+<style>
+  :root { color-scheme: light; }
+  body { margin: 0; background: #f6f3ec; color: #2f2a24; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 1040px; margin: 0 auto; padding: 32px 20px 64px; }
+  header h1 { margin: 0 0 6px; font-size: 26px; }
+  header p { margin: 0; color: #7d7466; line-height: 1.6; }
+  header a { color: #c45c4a; }
+  section { margin-top: 28px; }
+  section h2 { font-size: 16px; margin: 0 0 4px; }
+  section > p { margin: 0 0 12px; color: #8d8578; font-size: 13px; }
+  .op { background: #fffdf8; border: 1px solid #e6dfd2; border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; }
+  .op-line { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .method { font-size: 11px; font-weight: 700; letter-spacing: .04em; padding: 3px 8px; border-radius: 6px; color: #fff; min-width: 52px; text-align: center; }
+  .get { background: #2f7d5b; } .post { background: #c45c4a; } .put { background: #a06c10; } .patch { background: #6b5b95; } .delete { background: #a33a3a; }
+  .path { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 13px; font-weight: 600; }
+  .summary { color: #5b544a; font-size: 13px; flex: 1; min-width: 220px; }
+  .pub { font-size: 11px; color: #2f7d5b; border: 1px solid #b9dccb; border-radius: 999px; padding: 1px 8px; }
+  details { margin-top: 8px; font-size: 12.5px; color: #6b6355; }
+  summary { cursor: pointer; color: #8d8578; }
+  pre { margin: 8px 0 0; padding: 10px; background: #f6f1e6; border-radius: 8px; overflow-x: auto; font-size: 12px; }
+  .search { width: 100%; margin-top: 16px; padding: 10px 12px; border: 1px solid #e3dccf; border-radius: 10px; font: inherit; background: #fffdf8; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>HappyEmoji Server API</h1>
+    <p>除标注「公开」的接口外都需要 <code>Authorization: Bearer &lt;token&gt;</code>；错误统一返回 <code>{ ok: false, error, code }</code>。原始规范见 <a href="/api/openapi.json">/api/openapi.json</a>。</p>
+    <input class="search" id="search" placeholder="搜索接口路径或说明…" />
+  </header>
+  <div id="root">加载中…</div>
+</main>
+<script>
+(function () {
+  var root = document.getElementById('root')
+  var search = document.getElementById('search')
+  var spec = null
+  var TAG_ORDER = ['auth', 'sync', 'community', 'notifications', 'admin', 'share', 'system']
+  function methodRank(m) { return ['get', 'post', 'put', 'patch', 'delete'].indexOf(m) }
+  function render() {
+    if (!spec) return
+    var keyword = (search.value || '').trim().toLowerCase()
+    var byTag = {}
+    Object.keys(spec.paths).forEach(function (path) {
+      Object.keys(spec.paths[path]).forEach(function (method) {
+        var op = spec.paths[path][method]
+        var tag = (op.tags && op.tags[0]) || 'other'
+        var haystack = (method + ' ' + path + ' ' + (op.summary || '')).toLowerCase()
+        if (keyword && haystack.indexOf(keyword) === -1) return
+        if (!byTag[tag]) byTag[tag] = []
+        byTag[tag].push({ method: method, path: path, op: op })
+      })
+    })
+    var html = ''
+    TAG_ORDER.concat(Object.keys(byTag).filter(function (t) { return TAG_ORDER.indexOf(t) === -1 })).forEach(function (tag) {
+      var list = byTag[tag]
+      if (!list || !list.length) return
+      var tagInfo = (spec.tags || []).filter(function (t) { return t.name === tag })[0]
+      list.sort(function (a, b) { return methodRank(a.method) - methodRank(b.method) || a.path.localeCompare(b.path) })
+      html += '<section><h2>' + tag + '</h2><p>' + (tagInfo ? tagInfo.description : '') + '</p>'
+      list.forEach(function (item) {
+        var op = item.op
+        var isPublic = op.security && op.security.length === 0
+        html += '<div class="op"><div class="op-line">' +
+          '<span class="method ' + item.method + '">' + item.method.toUpperCase() + '</span>' +
+          '<span class="path">' + item.path + '</span>' +
+          '<span class="summary">' + (op.summary || '') + '</span>' +
+          (isPublic ? '<span class="pub">公开</span>' : '') +
+          '</div>'
+        var details = ''
+        if (op.parameters && op.parameters.length) {
+          details += '<div>参数：' + op.parameters.map(function (p) { return p.in + ' <code>' + p.name + '</code>' + (p.description ? '（' + p.description + '）' : '') }).join('、') + '</div>'
+        }
+        if (op.requestBody && op.requestBody.content) {
+          var content = op.requestBody.content
+          var type = Object.keys(content)[0]
+          var desc = content[type] && content[type].description
+          details += '<div>请求体：<code>' + type + '</code>' + (desc ? ' ' + desc : '') + '</div>'
+        }
+        if (details) html += '<details><summary>查看参数</summary>' + details + '</details>'
+        html += '</div>'
+      })
+      html += '</section>'
+    })
+    root.innerHTML = html || '<p>没有匹配的接口</p>'
+  }
+  fetch('/api/openapi.json').then(function (r) { return r.json() }).then(function (data) {
+    spec = data
+    render()
+    search.addEventListener('input', render)
+  }).catch(function () {
+    root.textContent = '加载 API 文档失败，请直接访问 /api/openapi.json'
+  })
+})()
+</script>
+</body>
+</html>`
+}

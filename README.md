@@ -13,7 +13,7 @@
 ## 现在做到哪了
 
 - Windows 桌面端图库、搜索、标签/合集、回收站、编辑器、动图编辑、像素工坊、批量处理与体检、拼图/制作动图/制作套图/视频转 GIF、备份与自动备份、托盘、社区与云同步均已可用，可打 NSIS 安装包（未签名）。
-- Android 支持系统分享收图、相册多选、微信/QQ 保存到手机后自动收图、搜索、编辑器、保存到相册/系统分享、双端互传、云同步与社区；没有 OCR、像素工坊与视频转 GIF，只有 debug APK。
+- Android 支持系统分享收图、相册多选、微信/QQ 保存到手机后自动收图、搜索、OCR 与自动标签、编辑器、视频转 GIF、保存到相册/系统分享、双端互传、云同步与社区；没有像素工坊、托盘、剪贴板监听与全局热键。提供自签名 release APK（约 18MB，arm64-v8a）与 debug 包。
 - 本地后端 `server/`（Fastify + SQLite）提供账号、云同步与社区；尚未部署到公网。
 
 完整清单看 [功能清单.md](docs/功能清单.md)，剩余项看 [待办.md](docs/待办.md)。
@@ -34,11 +34,12 @@ npm run package:win   # Windows 安装包（release/HappyEmoji-Setup-0.0.1.exe�
 npm run pixel:build   # 重新构建内置像素工坊（改 pixel-studio/ 后执行）
 npm run android:sync  # 构建 Web 并同步到 Android 工程
 npm run android:build # 生成 debug APK
+npm run android:release # 生成自签名 release APK：android/app/build/outputs/apk/release/app-release.apk
 npm run server:dev    # 启动本地后端（server/）
 npm run server:smoke  # 后端冒烟测试
 ```
 
-Windows 安装包未签名，系统可能提示 SmartScreen 警告。
+Windows 安装包未签名，系统可能提示 SmartScreen 警告；Android release APK 为自签名，侧载安装需允许「未知来源」，保留好 `android/keystore/` 与 `android/keystore.properties` 才能后续覆盖升级。
 
 ## 目录
 

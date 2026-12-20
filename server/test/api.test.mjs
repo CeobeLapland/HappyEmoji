@@ -1,0 +1,610 @@
+import test, { after, before } from 'node:test'
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+
+const dataDir = mkdtempSync(path.join(tmpdir(), 'happyemoji-test-'))
+process.env.DATA_DIR = dataDir
+process.env.JWT_SECRET = 'happyemoji-test-secret-0123456789'
+process.env.STORAGE_QUOTA_BYTES = '1048576'
+
+let app
+let base
+
+before(async () => {
+  const { buildApp } = await import('../dist/app.js')
+  app = await buildApp({ logger: false })
+  await app.listen({ port: 0, host: '127.0.0.1' })
+  const address = app.server.address()
+  base = `http://127.0.0.1:${address.port}`
+})
+
+after(async () => {
+  await app.close()
+  try {
+    rmSync(dataDir, { recursive: true, force: true })
+  } catch {
+    // Windows 上 SQLite 文件仍被进程占用时忽略
+  }
+})
+
+async function api(pathname, options = {}) {
+  const { method = 'GET', token, json, raw, ip = '10.0.0.1', headers = {} } = options
+  const finalHeaders = { 'X-Forwarded-For': ip, ...headers }
+  let body
+  if (token) finalHeaders.Authorization = `Bearer ${token}`
+  if (json !== undefined) {
+    finalHeaders['Content-Type'] = 'application/json'
+    body = JSON.stringify(json)
+  } else if (raw !== undefined) {
+    finalHeaders['Content-Type'] = 'application/octet-stream'
+    body = raw
+  }
+  const response = await fetch(`${base}${pathname}`, { method, headers: finalHeaders, body })
+  const text = await response.text()
+  let payload = null
+  try {
+    payload = text ? JSON.parse(text) : null
+  } catch {
+    payload = text
+  }
+  return { status: response.status, body: payload }
+}
+
+function sha256(data) {
+  return createHash('sha256').update(data).digest('hex')
+}
+
+const state = {}
+
+test('注册、资料修改与角色初始化', async () => {
+  const alice = await api('/api/auth/register', {
+    method: 'POST',
+    json: { username: 'alice', password: 'alice-pass', displayName: '爱丽丝' },
+    ip: '10.0.0.1'
+  })
+  assert.equal(alice.status, 200)
+  assert.equal(alice.body.user.role, 'admin')
+  state.alice = { token: alice.body.token, id: alice.body.user.id }
+
+  const bob = await api('/api/auth/register', {
+    method: 'POST',
+    json: { username: 'bob', password: 'bob-pass', displayName: '鲍勃' },
+    ip: '10.0.0.2'
+  })
+  assert.equal(bob.status, 200)
+  assert.equal(bob.body.user.role, 'user')
+  state.bob = { token: bob.body.token, id: bob.body.user.id }
+
+  const dup = await api('/api/auth/register', {
+    method: 'POST',
+    json: { username: 'alice', password: 'whatever' },
+    ip: '10.0.0.9'
+  })
+  assert.equal(dup.status, 409)
+  assert.equal(dup.body.code, 'USERNAME_TAKEN')
+
+  const updated = await api('/api/me', {
+    method: 'PATCH',
+    token: state.alice.token,
+    json: { displayName: '爱丽丝喵', avatar: '😺', bio: '爱发表情' }
+  })
+  assert.equal(updated.status, 200)
+  assert.equal(updated.body.user.displayName, '爱丽丝喵')
+  assert.equal(updated.body.user.avatar, '😺')
+  assert.equal(updated.body.user.bio, '爱发表情')
+
+  const me = await api('/api/me', { token: state.alice.token })
+  assert.equal(me.body.user.displayName, '爱丽丝喵')
+
+  const customAvatar = `data:image/webp;base64,${Buffer.from('fake-webp-avatar').toString('base64')}`
+  const uploadedAvatar = await api('/api/me', {
+    method: 'PATCH',
+    token: state.alice.token,
+    json: { avatar: customAvatar }
+  })
+  assert.equal(uploadedAvatar.status, 200)
+  assert.equal(uploadedAvatar.body.user.avatar, customAvatar)
+
+  const badAvatar = await api('/api/me', {
+    method: 'PATCH',
+    token: state.alice.token,
+    json: { avatar: 'data:text/html;base64,AAAA' }
+  })
+  assert.equal(badAvatar.status, 400)
+  assert.equal(badAvatar.body.code, 'INVALID_INPUT')
+
+  const restoredEmoji = await api('/api/me', {
+    method: 'PATCH',
+    token: state.alice.token,
+    json: { avatar: '😺' }
+  })
+  assert.equal(restoredEmoji.status, 200)
+  assert.equal(restoredEmoji.body.user.avatar, '😺')
+
+  const empty = await api('/api/me', { method: 'PATCH', token: state.alice.token, json: {} })
+  assert.equal(empty.status, 400)
+  assert.equal(empty.body.code, 'INVALID_INPUT')
+})
+
+test('设备管理与下线', async () => {
+  const loginA = await api('/api/auth/login', {
+    method: 'POST',
+    json: { username: 'alice', password: 'alice-pass', deviceId: 'dev-a' },
+    ip: '10.0.0.1'
+  })
+  assert.equal(loginA.status, 200)
+  const tokenA = loginA.body.token
+
+  await api('/api/devices', {
+    method: 'POST',
+    token: tokenA,
+    json: { id: 'dev-a', name: '办公电脑', platform: 'desktop' }
+  })
+  const loginB = await api('/api/auth/login', {
+    method: 'POST',
+    json: { username: 'alice', password: 'alice-pass', deviceId: 'dev-b' },
+    ip: '10.0.0.1'
+  })
+  const tokenB = loginB.body.token
+  await api('/api/devices', {
+    method: 'POST',
+    token: tokenB,
+    json: { id: 'dev-b', name: '安卓手机', platform: 'android' }
+  })
+
+  const devices = await api('/api/devices', { token: tokenB })
+  assert.equal(devices.status, 200)
+  assert.equal(devices.body.items.length, 2)
+  const current = devices.body.items.find((item) => item.id === 'dev-b')
+  assert.equal(current.current, true)
+
+  const revoked = await api('/api/devices/dev-a', { method: 'DELETE', token: tokenB })
+  assert.equal(revoked.status, 200)
+
+  const stale = await api('/api/me', { token: tokenA })
+  assert.equal(stale.status, 401)
+  assert.equal(stale.body.code, 'DEVICE_REVOKED')
+
+  const stillOk = await api('/api/me', { token: tokenB })
+  assert.equal(stillOk.status, 200)
+
+  const relogin = await api('/api/auth/login', {
+    method: 'POST',
+    json: { username: 'alice', password: 'alice-pass', deviceId: 'dev-a' },
+    ip: '10.0.0.1'
+  })
+  assert.equal(relogin.status, 200)
+  const tokenA2 = relogin.body.token
+  assert.equal((await api('/api/me', { token: tokenA2 })).status, 200)
+
+  const logoutB = await api('/api/auth/logout', { method: 'POST', token: tokenB })
+  assert.equal(logoutB.status, 200)
+  assert.equal((await api('/api/me', { token: tokenB })).status, 401)
+  assert.equal((await api('/api/me', { token: tokenA2 })).status, 200)
+
+  state.alice.token = tokenA2
+  state.alice.deviceId = 'dev-a'
+})
+
+test('修改密码后旧 token 失效', async () => {
+  const before = state.alice.token
+  const wrong = await api('/api/auth/password', {
+    method: 'POST',
+    token: before,
+    json: { currentPassword: 'wrong-pass', newPassword: 'alice-new-pass' }
+  })
+  assert.equal(wrong.status, 400)
+  assert.equal(wrong.body.code, 'PASSWORD_WRONG')
+
+  const changed = await api('/api/auth/password', {
+    method: 'POST',
+    token: before,
+    json: { currentPassword: 'alice-pass', newPassword: 'alice-new-pass' }
+  })
+  assert.equal(changed.status, 200)
+  assert.ok(changed.body.token)
+  state.alice.token = changed.body.token
+  state.alice.password = 'alice-new-pass'
+
+  const stale = await api('/api/me', { token: before })
+  assert.equal(stale.status, 401)
+  assert.equal(stale.body.code, 'AUTH_REVOKED')
+  assert.equal((await api('/api/me', { token: state.alice.token })).status, 200)
+})
+
+test('登录失败限流', async () => {
+  let last
+  for (let i = 0; i < 11; i += 1) {
+    last = await api('/api/auth/login', {
+      method: 'POST',
+      json: { username: 'nobody', password: 'bad-pass' },
+      ip: '10.9.9.9'
+    })
+  }
+  assert.equal(last.status, 429)
+  assert.equal(last.body.code, 'RATE_LIMITED')
+})
+
+test('上传资产并发布帖子', async () => {
+  const bytes = Buffer.from('fake-png-bytes-alice-1')
+  const hash = sha256(bytes)
+  state.alice.hash = hash
+
+  const upload = await api(`/api/sync/blobs/${hash}`, {
+    method: 'PUT',
+    token: state.alice.token,
+    raw: bytes
+  })
+  assert.equal(upload.status, 200)
+
+  const now = Date.now()
+  const metadata = await api('/api/sync/metadata', {
+    method: 'POST',
+    token: state.alice.token,
+    json: {
+      assets: [
+        {
+          id: 'asset-1',
+          hash,
+          name: '测试表情',
+          type: 'static',
+          format: 'png',
+          width: 240,
+          height: 240,
+          bytes: bytes.length,
+          createdAt: now,
+          updatedAt: now,
+          tags: ['测试']
+        }
+      ],
+      collections: [],
+      tombstones: []
+    }
+  })
+  assert.equal(metadata.status, 200)
+  assert.equal(metadata.body.added, 1)
+
+  const created = await api('/api/posts', {
+    method: 'POST',
+    token: state.alice.token,
+    json: { title: '爱丽丝的测试帖', description: '通知测试', tags: ['测试'], assetHashes: [hash] }
+  })
+  assert.equal(created.status, 200)
+  state.postId = created.body.post.id
+})
+
+test('社区互动产生通知、已读与去重', async () => {
+  const like = await api(`/api/posts/${state.postId}/like`, {
+    method: 'POST',
+    token: state.bob.token
+  })
+  assert.equal(like.status, 200)
+  assert.equal(like.body.liked, true)
+
+  await api(`/api/posts/${state.postId}/favorite`, { method: 'POST', token: state.bob.token })
+  const comment = await api(`/api/posts/${state.postId}/comments`, {
+    method: 'POST',
+    token: state.bob.token,
+    json: { content: '好图！' }
+  })
+  assert.equal(comment.status, 200)
+  state.bobCommentId = comment.body.comment.id
+
+  const reply = await api(`/api/posts/${state.postId}/comments`, {
+    method: 'POST',
+    token: state.alice.token,
+    json: { content: '谢谢夸奖', parentId: state.bobCommentId }
+  })
+  assert.equal(reply.status, 200)
+
+  const imported = await api(`/api/posts/${state.postId}/package`, { token: state.bob.token })
+  assert.equal(imported.status, 200)
+  const importedAgain = await api(`/api/posts/${state.postId}/package`, { token: state.bob.token })
+  assert.equal(importedAgain.status, 200)
+
+  const aliceNotes = await api('/api/notifications', { token: state.alice.token })
+  assert.equal(aliceNotes.status, 200)
+  const types = aliceNotes.body.items.map((item) => item.type)
+  assert.ok(types.includes('like'))
+  assert.ok(types.includes('favorite'))
+  assert.ok(types.includes('comment'))
+  assert.ok(types.includes('import'))
+  assert.equal(
+    aliceNotes.body.items.filter((item) => item.type === 'import').length,
+    1,
+    '同一用户重复导入应去重'
+  )
+  assert.ok(aliceNotes.body.unread >= 4)
+
+  const bobNotes = await api('/api/notifications', { token: state.bob.token })
+  const replyNote = bobNotes.body.items.find((item) => item.type === 'reply')
+  assert.ok(replyNote)
+  assert.equal(replyNote.postId, state.postId)
+
+  const likeNote = aliceNotes.body.items.find((item) => item.type === 'like')
+  const readOne = await api('/api/notifications/read', {
+    method: 'POST',
+    token: state.alice.token,
+    json: { ids: [likeNote.id] }
+  })
+  assert.equal(readOne.body.unread, aliceNotes.body.unread - 1)
+
+  const readAll = await api('/api/notifications/read', {
+    method: 'POST',
+    token: state.alice.token,
+    json: {}
+  })
+  assert.equal(readAll.body.unread, 0)
+
+  const unread = await api('/api/notifications/unread', { token: state.alice.token })
+  assert.equal(unread.body.unread, 0)
+
+  const profile = await api(`/api/users/${state.alice.id}`, { token: state.bob.token })
+  assert.equal(profile.status, 200)
+  assert.equal(profile.body.user.displayName, '爱丽丝喵')
+  assert.equal(profile.body.user.avatar, '😺')
+  assert.equal(profile.body.user.bio, '爱发表情')
+  assert.ok(profile.body.user.stats.posts >= 1)
+  assert.ok(profile.body.posts.some((post) => post.id === state.postId))
+})
+
+test('举报处理通知与管理审计日志', async () => {
+  const report = await api(`/api/posts/${state.postId}/report`, {
+    method: 'POST',
+    token: state.bob.token,
+    json: { reason: 'ads', detail: '测试举报' }
+  })
+  assert.equal(report.status, 200)
+
+  const reports = await api('/api/admin/reports?status=open', { token: state.alice.token })
+  const target = reports.body.items.find((item) => item.targetId === state.postId)
+  assert.ok(target)
+
+  const resolved = await api(`/api/admin/reports/${target.id}/resolve`, {
+    method: 'POST',
+    token: state.alice.token,
+    json: { action: 'dismiss' }
+  })
+  assert.equal(resolved.status, 200)
+
+  const bobNotes = await api('/api/notifications', { token: state.bob.token })
+  const resultNote = bobNotes.body.items.find((item) => item.type === 'report_result')
+  assert.ok(resultNote)
+  assert.ok(resultNote.text.includes('爱丽丝的测试帖'))
+
+  const logs = await api('/api/admin/logs', { token: state.alice.token })
+  assert.equal(logs.status, 200)
+  assert.ok(logs.body.items.some((item) => item.action === 'report.resolve'))
+})
+
+test('管理后台用户管理', async () => {
+  const list = await api('/api/admin/users?q=bob', { token: state.alice.token })
+  assert.equal(list.status, 200)
+  const bob = list.body.items.find((item) => item.username === 'bob')
+  assert.ok(bob)
+  assert.equal(bob.isSelf, false)
+
+  const self = await api(`/api/admin/users/${state.alice.id}/role`, {
+    method: 'POST',
+    token: state.alice.token,
+    json: { role: 'user' }
+  })
+  assert.equal(self.status, 400)
+  assert.equal(self.body.code, 'SELF_ACTION')
+
+  const promote = await api(`/api/admin/users/${bob.id}/role`, {
+    method: 'POST',
+    token: state.alice.token,
+    json: { role: 'admin' }
+  })
+  assert.equal(promote.status, 200)
+  const demote = await api(`/api/admin/users/${bob.id}/role`, {
+    method: 'POST',
+    token: state.alice.token,
+    json: { role: 'user' }
+  })
+  assert.equal(demote.status, 200)
+
+  const disabled = await api(`/api/admin/users/${bob.id}/status`, {
+    method: 'POST',
+    token: state.alice.token,
+    json: { disabled: true }
+  })
+  assert.equal(disabled.status, 200)
+
+  const kicked = await api('/api/me', { token: state.bob.token })
+  assert.equal(kicked.status, 403)
+  assert.equal(kicked.body.code, 'ACCOUNT_DISABLED')
+
+  const deniedLogin = await api('/api/auth/login', {
+    method: 'POST',
+    json: { username: 'bob', password: 'bob-pass' },
+    ip: '10.0.0.2'
+  })
+  assert.equal(deniedLogin.status, 403)
+
+  await api(`/api/admin/users/${bob.id}/status`, {
+    method: 'POST',
+    token: state.alice.token,
+    json: { disabled: false }
+  })
+  const reset = await api(`/api/admin/users/${bob.id}/password`, {
+    method: 'POST',
+    token: state.alice.token,
+    json: { newPassword: 'bob-new-pass' }
+  })
+  assert.equal(reset.status, 200)
+
+  const oldLogin = await api('/api/auth/login', {
+    method: 'POST',
+    json: { username: 'bob', password: 'bob-pass' },
+    ip: '10.0.0.2'
+  })
+  assert.equal(oldLogin.status, 401)
+  const newLogin = await api('/api/auth/login', {
+    method: 'POST',
+    json: { username: 'bob', password: 'bob-new-pass' },
+    ip: '10.0.0.2'
+  })
+  assert.equal(newLogin.status, 200)
+  state.bob.token = newLogin.body.token
+  state.bob.password = 'bob-new-pass'
+
+  const logs = await api('/api/admin/logs', { token: state.alice.token })
+  const actions = logs.body.items.map((item) => item.action)
+  assert.ok(actions.includes('user.disable'))
+  assert.ok(actions.includes('user.password'))
+})
+
+test('同步用量、历史与孤儿 blob 清理', async () => {
+  const bytes = Buffer.from('fake-png-bytes-alice-2')
+  const hash = sha256(bytes)
+  const upload = await api(`/api/sync/blobs/${hash}`, {
+    method: 'PUT',
+    token: state.alice.token,
+    raw: bytes
+  })
+  assert.equal(upload.status, 200)
+  const now = Date.now()
+  await api('/api/sync/metadata', {
+    method: 'POST',
+    token: state.alice.token,
+    json: {
+      assets: [
+        {
+          id: 'asset-2',
+          hash,
+          name: '待删除表情',
+          type: 'static',
+          format: 'png',
+          width: 120,
+          height: 120,
+          bytes: bytes.length,
+          createdAt: now,
+          updatedAt: now
+        }
+      ],
+      collections: [],
+      tombstones: []
+    }
+  })
+
+  const before = await api('/api/sync/usage', { token: state.alice.token })
+  assert.equal(before.body.quotaBytes, 1048576)
+  assert.equal(before.body.blobs, 2)
+  assert.equal(before.body.assets, 2)
+
+  const log = await api('/api/sync/logs', {
+    method: 'POST',
+    token: state.alice.token,
+    json: { uploaded: 1, downloaded: 2, durationMs: 321, deviceName: '测试设备' }
+  })
+  assert.equal(log.status, 200)
+  const logs = await api('/api/sync/logs?limit=5', { token: state.alice.token })
+  assert.equal(logs.body.items[0].uploaded, 1)
+  assert.equal(logs.body.items[0].downloaded, 2)
+  assert.equal(logs.body.items[0].deviceName, '测试设备')
+
+  const deleted = await api('/api/sync/delete', {
+    method: 'POST',
+    token: state.alice.token,
+    json: { tombstones: [{ hash, deletedAt: now + 10000 }] }
+  })
+  assert.equal(deleted.status, 200)
+  assert.equal(deleted.body.purged, 1)
+
+  const after = await api('/api/sync/usage', { token: state.alice.token })
+  assert.equal(after.body.blobs, 1)
+  assert.equal(after.body.tombstones, 1)
+  assert.equal(after.body.assets, 1)
+})
+
+test('注销账号并清理云端数据', async () => {
+  const charlie = await api('/api/auth/register', {
+    method: 'POST',
+    json: { username: 'charlie', password: 'charlie-pass' },
+    ip: '10.0.0.3'
+  })
+  assert.equal(charlie.status, 200)
+  const token = charlie.body.token
+
+  const bytes = Buffer.from('fake-png-bytes-charlie')
+  const hash = sha256(bytes)
+  await api(`/api/sync/blobs/${hash}`, { method: 'PUT', token, raw: bytes })
+  const now = Date.now()
+  await api('/api/sync/metadata', {
+    method: 'POST',
+    token,
+    json: {
+      assets: [
+        {
+          id: 'asset-c',
+          hash,
+          name: '注销测试',
+          type: 'static',
+          format: 'png',
+          width: 100,
+          height: 100,
+          bytes: bytes.length,
+          createdAt: now,
+          updatedAt: now
+        }
+      ],
+      collections: [],
+      tombstones: []
+    }
+  })
+  const post = await api('/api/posts', {
+    method: 'POST',
+    token,
+    json: { title: '查理的帖子', assetHashes: [hash] }
+  })
+  assert.equal(post.status, 200)
+  const postId = post.body.post.id
+
+  const wrong = await api('/api/me', {
+    method: 'DELETE',
+    token,
+    json: { password: 'wrong-pass' }
+  })
+  assert.equal(wrong.status, 400)
+  assert.equal(wrong.body.code, 'PASSWORD_WRONG')
+
+  const removed = await api('/api/me', {
+    method: 'DELETE',
+    token,
+    json: { password: 'charlie-pass' }
+  })
+  assert.equal(removed.status, 200)
+
+  assert.equal((await api('/api/me', { token })).status, 401)
+  const relogin = await api('/api/auth/login', {
+    method: 'POST',
+    json: { username: 'charlie', password: 'charlie-pass' },
+    ip: '10.0.0.3'
+  })
+  assert.equal(relogin.status, 401)
+
+  const gone = await api(`/api/posts/${postId}`, { token: state.alice.token })
+  assert.equal(gone.status, 404)
+})
+
+test('API 文档与健康检查', async () => {
+  const health = await api('/api/health')
+  assert.equal(health.body.ok, true)
+
+  const spec = await api('/api/openapi.json')
+  assert.equal(spec.status, 200)
+  assert.equal(spec.body.openapi, '3.0.3')
+  assert.ok(spec.body.paths['/api/notifications'])
+  assert.ok(spec.body.paths['/api/admin/users'])
+  assert.ok(spec.body.paths['/api/sync/usage'])
+  assert.ok(spec.body.paths['/api/devices/{id}'])
+
+  const docs = await api('/docs')
+  assert.equal(docs.status, 200)
+  assert.ok(String(docs.body).includes('HappyEmoji API Docs'))
+})

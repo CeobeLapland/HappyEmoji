@@ -6,10 +6,12 @@ import {
 } from 'node:crypto'
 import type { FastifyReply, FastifyRequest } from 'fastify'
 import { config } from './config.js'
-import { getUser, type UserRow } from './db.js'
+import { getDeviceById, getUser, type UserRow } from './db.js'
 
-type TokenPayload = {
+export type TokenPayload = {
   uid: string
+  ver: number
+  did?: string
   exp: number
 }
 
@@ -21,11 +23,13 @@ function signature(input: string): string {
   return createHmac('sha256', config.jwtSecret).update(input).digest('base64url')
 }
 
-export function signToken(userId: string): string {
+export function signToken(userId: string, tokenVersion = 0, deviceId?: string): string {
   const header = base64url(JSON.stringify({ alg: 'HS256', typ: 'JWT' }))
   const payload = base64url(
     JSON.stringify({
       uid: userId,
+      ver: tokenVersion,
+      ...(deviceId ? { did: deviceId } : {}),
       exp: Math.floor(Date.now() / 1000) + config.tokenTtlSeconds
     })
   )
@@ -42,10 +46,20 @@ export function verifyToken(token: string): TokenPayload | null {
   if (!timingSafeEqual(Buffer.from(expected), Buffer.from(actual))) return null
 
   try {
-    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as TokenPayload
-    if (!payload.uid || !payload.exp) return null
-    if (payload.exp <= Math.floor(Date.now() / 1000)) return null
-    return payload
+    const raw = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as {
+      uid?: string
+      ver?: number
+      did?: string
+      exp?: number
+    }
+    if (!raw.uid || !raw.exp) return null
+    if (raw.exp <= Math.floor(Date.now() / 1000)) return null
+    return {
+      uid: raw.uid,
+      ver: Number.isFinite(raw.ver) ? Number(raw.ver) : 0,
+      ...(typeof raw.did === 'string' && raw.did ? { did: raw.did } : {}),
+      exp: raw.exp
+    }
   } catch {
     return null
   }
@@ -71,20 +85,35 @@ export function requireUser(
 ): TokenPayload | null {
   const header = request.headers.authorization
   if (!header?.startsWith('Bearer ')) {
-    reply.code(401).send({ ok: false, error: '需要登录' })
+    reply.code(401).send({ ok: false, code: 'AUTH_REQUIRED', error: '需要登录' })
     return null
   }
 
   const payload = verifyToken(header.slice('Bearer '.length))
   if (!payload) {
-    reply.code(401).send({ ok: false, error: '登录已失效，请重新登录' })
+    reply.code(401).send({ ok: false, code: 'AUTH_INVALID', error: '登录已失效，请重新登录' })
     return null
   }
 
   const user = getUser(payload.uid)
   if (!user) {
-    reply.code(401).send({ ok: false, error: '账号不存在' })
+    reply.code(401).send({ ok: false, code: 'AUTH_USER_MISSING', error: '账号不存在' })
     return null
+  }
+  if (Number(user.disabled) === 1) {
+    reply.code(403).send({ ok: false, code: 'ACCOUNT_DISABLED', error: '账号已被停用，请联系管理员' })
+    return null
+  }
+  if (payload.ver !== Number(user.token_version ?? 0)) {
+    reply.code(401).send({ ok: false, code: 'AUTH_REVOKED', error: '登录已失效，请重新登录' })
+    return null
+  }
+  if (payload.did) {
+    const device = getDeviceById(payload.did)
+    if (device && device.user_id === payload.uid && Number(device.revoked) === 1) {
+      reply.code(401).send({ ok: false, code: 'DEVICE_REVOKED', error: '该设备已被下线，请重新登录' })
+      return null
+    }
   }
 
   return payload
@@ -95,11 +124,17 @@ export function publicUser(user: UserRow): {
   username: string
   displayName: string
   role: string
+  avatar: string
+  bio: string
+  createdAt: number
 } {
   return {
     id: user.id,
     username: user.username,
     displayName: user.display_name,
-    role: user.role
+    role: user.role,
+    avatar: user.avatar ?? '',
+    bio: user.bio ?? '',
+    createdAt: Number(user.created_at)
   }
 }

@@ -10,6 +10,8 @@ export type CloudUser = {
   username: string
   displayName: string
   role: string
+  avatar: string
+  bio: string
 }
 
 export type CloudSession = {
@@ -98,7 +100,9 @@ export function readCloudSession(): CloudSession | null {
         id: String(parsed.user.id ?? ''),
         username: String(parsed.user.username),
         displayName: String(parsed.user.displayName ?? parsed.user.username),
-        role: String(parsed.user.role ?? 'user')
+        role: String(parsed.user.role ?? 'user'),
+        avatar: String(parsed.user.avatar ?? ''),
+        bio: String(parsed.user.bio ?? '')
       }
     }
   } catch {
@@ -276,7 +280,7 @@ export async function registerAccount(
     {
       method: 'POST',
       contentType: 'application/json',
-      body: JSON.stringify({ username: username.trim(), password })
+      body: JSON.stringify({ username: username.trim(), password, deviceId: cloudDeviceId() })
     }
   )
   return authSession(server, payload)
@@ -293,7 +297,7 @@ export async function loginAccount(
     {
       method: 'POST',
       contentType: 'application/json',
-      body: JSON.stringify({ username: username.trim(), password })
+      body: JSON.stringify({ username: username.trim(), password, deviceId: cloudDeviceId() })
     }
   )
   return authSession(server, payload)
@@ -461,4 +465,150 @@ export async function registerCloudDevice(
     contentType: 'application/json',
     body: JSON.stringify({ id: cloudDeviceId(), name, platform })
   })
+}
+
+export type CloudDevice = {
+  id: string
+  name: string
+  platform: string
+  lastSeenAt: number | null
+  createdAt: number
+  current: boolean
+}
+
+export async function fetchCloudDevices(session: CloudSession): Promise<CloudDevice[]> {
+  const payload = await requestJson<{ ok: true; items: CloudDevice[] }>(
+    session.server,
+    '/api/devices',
+    { token: session.token }
+  )
+  return Array.isArray(payload.items) ? payload.items : []
+}
+
+export async function revokeCloudDevice(session: CloudSession, deviceId: string): Promise<void> {
+  await requestJson<{ ok: true }>(
+    session.server,
+    `/api/devices/${encodeURIComponent(deviceId)}`,
+    { method: 'DELETE', token: session.token }
+  )
+}
+
+export async function logoutCloudAccount(session: CloudSession): Promise<void> {
+  await requestJson<{ ok: true }>(session.server, '/api/auth/logout', {
+    method: 'POST',
+    token: session.token
+  })
+}
+
+export async function updateCloudProfile(
+  session: CloudSession,
+  patch: { displayName?: string; avatar?: string; bio?: string }
+): Promise<CloudUser> {
+  const payload = await requestJson<{ ok: true; user: CloudUser }>(session.server, '/api/me', {
+    method: 'PATCH',
+    token: session.token,
+    contentType: 'application/json',
+    body: JSON.stringify(patch)
+  })
+  return payload.user
+}
+
+export async function changeCloudPassword(
+  session: CloudSession,
+  currentPassword: string,
+  newPassword: string
+): Promise<CloudSession> {
+  const payload = await requestJson<{ ok: true; token: string }>(
+    session.server,
+    '/api/auth/password',
+    {
+      method: 'POST',
+      token: session.token,
+      contentType: 'application/json',
+      body: JSON.stringify({ currentPassword, newPassword })
+    }
+  )
+  return { ...session, token: payload.token }
+}
+
+export async function deleteCloudAccount(
+  session: CloudSession,
+  password: string
+): Promise<void> {
+  await requestJson<{ ok: true }>(session.server, '/api/me', {
+    method: 'DELETE',
+    token: session.token,
+    contentType: 'application/json',
+    body: JSON.stringify({ password })
+  })
+}
+
+export type CloudSyncUsage = {
+  assets: number
+  trashed: number
+  tombstones: number
+  blobs: number
+  blobBytes: number
+  posts: number
+  quotaBytes: number
+}
+
+export async function fetchSyncUsage(session: CloudSession): Promise<CloudSyncUsage> {
+  const payload = await requestJson<{ ok: true } & CloudSyncUsage>(
+    session.server,
+    '/api/sync/usage',
+    { token: session.token }
+  )
+  return {
+    assets: Number(payload.assets) || 0,
+    trashed: Number(payload.trashed) || 0,
+    tombstones: Number(payload.tombstones) || 0,
+    blobs: Number(payload.blobs) || 0,
+    blobBytes: Number(payload.blobBytes) || 0,
+    posts: Number(payload.posts) || 0,
+    quotaBytes: Number(payload.quotaBytes) || 0
+  }
+}
+
+export type CloudSyncLog = {
+  id: string
+  uploaded: number
+  downloaded: number
+  updated: number
+  deleted: number
+  conflicts: number
+  failed: number
+  durationMs: number
+  deviceName: string
+  createdAt: number
+}
+
+export async function postSyncLog(
+  session: CloudSession,
+  log: {
+    uploaded: number
+    downloaded: number
+    updated: number
+    deleted: number
+    conflicts: number
+    failed: number
+    durationMs: number
+    deviceName?: string
+  }
+): Promise<void> {
+  await requestJson<{ ok: true }>(session.server, '/api/sync/logs', {
+    method: 'POST',
+    token: session.token,
+    contentType: 'application/json',
+    body: JSON.stringify(log)
+  })
+}
+
+export async function fetchSyncLogs(session: CloudSession, limit = 8): Promise<CloudSyncLog[]> {
+  const payload = await requestJson<{ ok: true; items: CloudSyncLog[] }>(
+    session.server,
+    `/api/sync/logs?limit=${Math.max(1, Math.min(50, limit))}`,
+    { token: session.token }
+  )
+  return Array.isArray(payload.items) ? payload.items : []
 }

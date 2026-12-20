@@ -1,0 +1,16 @@
+[Unit]
+Description=HappyEmoji server
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/happyemoji
+ExecStart=/usr/bin/node dist/index.js
+Environment=NODE_ENV=production
+Restart=always
+RestartSec=3
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

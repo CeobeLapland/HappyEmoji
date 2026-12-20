@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
+  Bell,
   Check,
   Compass,
   Download,
   Eye,
   EyeOff,
+  FileText,
   Flag,
   Heart,
   Link,
@@ -17,8 +19,10 @@ import {
   Star,
   Tag,
   Trash2,
+  Users,
   X
 } from 'lucide-react'
+import { avatarInitial, isImageAvatar } from '../lib/avatar'
 import { restoreBackup } from '../lib/backup'
 import {
   addCommunityComment,
@@ -27,33 +31,46 @@ import {
   deleteCommunityPost,
   downloadCommunityPackage,
   fetchAdminCommunityPosts,
+  fetchAdminLogs,
   fetchAdminReports,
   fetchAdminSettings,
   fetchAdminStats,
+  fetchAdminUsers,
   fetchCommunityComments,
   fetchCommunityCover,
   fetchCommunityFeed,
   fetchCommunityItem,
+  fetchCommunityNotifications,
   fetchCommunityPost,
+  fetchCommunityUnread,
+  fetchCommunityUser,
   fetchMyCommunityFavorites,
   fetchMyCommunityPosts,
   fetchPopularCommunityTags,
+  markCommunityNotificationsRead,
   reportCommunityComment,
   reportCommunityPost,
+  resetAdminUserPassword,
   resolveAdminReport,
+  setAdminUserDisabled,
+  setAdminUserRole,
   setCommunityPostStatus,
   toggleCommunityFavorite,
   toggleCommunityLike,
   updateAdminSettings,
   updateCommunityPost,
   uploadCommunityCover,
+  type CommunityAdminLog,
+  type CommunityAdminUser,
   type CommunityComment,
+  type CommunityNotification,
   type CommunityPost,
   type CommunityPostDetail,
   type CommunityReport,
   type CommunityReportReason,
   type CommunityAdminStats,
-  type CommunityTag
+  type CommunityTag,
+  type CommunityUserProfile
 } from '../lib/community'
 import { getThumb } from '../lib/db'
 import { useLibrary } from '../lib/library'
@@ -89,6 +106,19 @@ function formatSize(bytes: number): string {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
   if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`
   return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`
+}
+
+function AuthorAvatar({
+  author
+}: {
+  author: { displayName: string; avatar?: string }
+}) {
+  const initial = avatarInitial(author.displayName)
+  return (
+    <span className="community-inline-avatar" aria-hidden="true">
+      {isImageAvatar(author.avatar) ? <img src={author.avatar} alt="" /> : author.avatar || initial}
+    </span>
+  )
 }
 
 function AssetPickThumb({ assetId }: { assetId: string }) {
@@ -189,6 +219,28 @@ export default function CommunityPage({ onOpenProfile }: Props) {
   const [publishTags, setPublishTags] = useState('')
   const [publishing, setPublishing] = useState(false)
 
+  const [unreadCount, setUnreadCount] = useState(0)
+  const [notifyOpen, setNotifyOpen] = useState(false)
+  const [notifications, setNotifications] = useState<CommunityNotification[]>([])
+  const [notifyLoading, setNotifyLoading] = useState(false)
+  const [notifyNextBefore, setNotifyNextBefore] = useState<number | null>(null)
+
+  const [authorView, setAuthorView] = useState<{
+    user: CommunityUserProfile
+    posts: CommunityPost[]
+  } | null>(null)
+
+  const [adminView, setAdminView] = useState<'overview' | 'users' | 'logs'>('overview')
+  const [adminUsers, setAdminUsers] = useState<CommunityAdminUser[]>([])
+  const [adminUsersTotal, setAdminUsersTotal] = useState(0)
+  const [adminUserQuery, setAdminUserQuery] = useState('')
+  const [adminUsersLoading, setAdminUsersLoading] = useState(false)
+  const [adminUserBusy, setAdminUserBusy] = useState<string | null>(null)
+  const [resetPwdFor, setResetPwdFor] = useState<string | null>(null)
+  const [resetPwdValue, setResetPwdValue] = useState('')
+  const [adminLogs, setAdminLogs] = useState<CommunityAdminLog[]>([])
+  const [adminLogsLoading, setAdminLogsLoading] = useState(false)
+
   const coverUrlsRef = useRef(new Map<string, string>())
   const postImageUrlsRef = useRef(new Map<string, string>())
 
@@ -275,6 +327,36 @@ export default function CommunityPage({ onOpenProfile }: Props) {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [feedTab, isAdmin, cloudSession?.server])
+
+  useEffect(() => {
+    const session = cloudSession
+    if (!session) {
+      setUnreadCount(0)
+      return
+    }
+    let alive = true
+    const refresh = async (): Promise<void> => {
+      try {
+        const count = await fetchCommunityUnread(session)
+        if (alive) setUnreadCount(count)
+      } catch {
+        // 轮询失败静默忽略
+      }
+    }
+    void refresh()
+    const timer = window.setInterval(() => void refresh(), 60000)
+    return () => {
+      alive = false
+      window.clearInterval(timer)
+    }
+  }, [cloudSession?.server, cloudSession?.token, cloudSession?.user.id])
+
+  useEffect(() => {
+    if (feedTab !== 'admin' || !isAdmin) return
+    if (adminView === 'users') void loadAdminUsers()
+    if (adminView === 'logs') void loadAdminLogs()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [feedTab, isAdmin, adminView])
 
   async function loadFeed(
     reset: boolean,
@@ -363,6 +445,8 @@ export default function CommunityPage({ onOpenProfile }: Props) {
   ): void {
     setFeedTab(tab)
     setError('')
+    setNotifyOpen(false)
+    if (tab === 'admin') setAdminView('overview')
     if (tab === 'reports') {
       void loadReports(true)
       return
@@ -560,6 +644,178 @@ export default function CommunityPage({ onOpenProfile }: Props) {
     }
   }
 
+  async function openNotifications(): Promise<void> {
+    const session = cloudSession
+    if (!session) return
+    if (notifyOpen) {
+      setNotifyOpen(false)
+      return
+    }
+    setNotifyOpen(true)
+    setNotifyLoading(true)
+    try {
+      const result = await fetchCommunityNotifications(session, { limit: 20 })
+      setNotifications(result.items)
+      setUnreadCount(result.unread)
+      setNotifyNextBefore(result.nextBefore)
+    } catch (notifyError) {
+      notify(notifyError instanceof Error ? notifyError.message : '通知加载失败')
+    } finally {
+      setNotifyLoading(false)
+    }
+  }
+
+  async function loadMoreNotifications(): Promise<void> {
+    const session = cloudSession
+    if (!session || notifyLoading || !notifyNextBefore) return
+    setNotifyLoading(true)
+    try {
+      const result = await fetchCommunityNotifications(session, {
+        before: notifyNextBefore,
+        limit: 20
+      })
+      setNotifications((current) => [...current, ...result.items])
+      setUnreadCount(result.unread)
+      setNotifyNextBefore(result.nextBefore)
+    } catch (notifyError) {
+      notify(notifyError instanceof Error ? notifyError.message : '通知加载失败')
+    } finally {
+      setNotifyLoading(false)
+    }
+  }
+
+  async function markAllRead(): Promise<void> {
+    const session = cloudSession
+    if (!session) return
+    try {
+      const unread = await markCommunityNotificationsRead(session)
+      setUnreadCount(unread)
+      setNotifications((list) => list.map((item) => ({ ...item, read: true })))
+    } catch (readError) {
+      notify(readError instanceof Error ? readError.message : '操作失败')
+    }
+  }
+
+  async function clickNotification(note: CommunityNotification): Promise<void> {
+    const session = cloudSession
+    if (!session) return
+    if (!note.read) {
+      try {
+        const unread = await markCommunityNotificationsRead(session, [note.id])
+        setUnreadCount(unread)
+        setNotifications((list) =>
+          list.map((item) => (item.id === note.id ? { ...item, read: true } : item))
+        )
+      } catch {
+        // 已读失败不阻塞跳转
+      }
+    }
+    setNotifyOpen(false)
+    if (note.postId) {
+      setAuthorView(null)
+      await openPost(note.postId)
+    } else {
+      notify('原帖子已删除')
+    }
+  }
+
+  async function openAuthor(userId: string): Promise<void> {
+    const session = cloudSession
+    if (!session || !userId) return
+    try {
+      const result = await fetchCommunityUser(session, userId)
+      setAuthorView(result)
+      void loadCovers(result.posts)
+    } catch (authorError) {
+      notify(authorError instanceof Error ? authorError.message : '作者主页加载失败')
+    }
+  }
+
+  async function loadAdminUsers(keyword = adminUserQuery): Promise<void> {
+    const session = cloudSession
+    if (!session || !isAdmin) return
+    setAdminUsersLoading(true)
+    try {
+      const result = await fetchAdminUsers(session, { q: keyword, limit: 30 })
+      setAdminUsers(result.items)
+      setAdminUsersTotal(result.total)
+    } catch (usersError) {
+      notify(usersError instanceof Error ? usersError.message : '用户列表加载失败')
+    } finally {
+      setAdminUsersLoading(false)
+    }
+  }
+
+  async function loadAdminLogs(): Promise<void> {
+    const session = cloudSession
+    if (!session || !isAdmin) return
+    setAdminLogsLoading(true)
+    try {
+      const result = await fetchAdminLogs(session, { limit: 40 })
+      setAdminLogs(result.items)
+    } catch (logsError) {
+      notify(logsError instanceof Error ? logsError.message : '审计日志加载失败')
+    } finally {
+      setAdminLogsLoading(false)
+    }
+  }
+
+  async function toggleUserRole(user: CommunityAdminUser): Promise<void> {
+    const session = cloudSession
+    if (!session || adminUserBusy) return
+    const nextRole = user.role === 'admin' ? 'user' : 'admin'
+    setAdminUserBusy(user.id)
+    try {
+      await setAdminUserRole(session, user.id, nextRole)
+      setAdminUsers((list) =>
+        list.map((item) => (item.id === user.id ? { ...item, role: nextRole } : item))
+      )
+      notify(`@${user.username} 已设为${nextRole === 'admin' ? '管理员' : '普通用户'}`)
+    } catch (roleError) {
+      notify(roleError instanceof Error ? roleError.message : '修改角色失败')
+    } finally {
+      setAdminUserBusy(null)
+    }
+  }
+
+  async function toggleUserDisabled(user: CommunityAdminUser): Promise<void> {
+    const session = cloudSession
+    if (!session || adminUserBusy) return
+    const nextDisabled = !user.disabled
+    setAdminUserBusy(user.id)
+    try {
+      await setAdminUserDisabled(session, user.id, nextDisabled)
+      setAdminUsers((list) =>
+        list.map((item) => (item.id === user.id ? { ...item, disabled: nextDisabled } : item))
+      )
+      notify(nextDisabled ? `@${user.username} 已停用并下线` : `@${user.username} 已恢复`)
+    } catch (statusError) {
+      notify(statusError instanceof Error ? statusError.message : '操作失败')
+    } finally {
+      setAdminUserBusy(null)
+    }
+  }
+
+  async function submitResetPassword(user: CommunityAdminUser): Promise<void> {
+    const session = cloudSession
+    if (!session || adminUserBusy) return
+    if (resetPwdValue.length < 6) {
+      notify('新密码至少 6 位')
+      return
+    }
+    setAdminUserBusy(user.id)
+    try {
+      await resetAdminUserPassword(session, user.id, resetPwdValue)
+      setResetPwdFor(null)
+      setResetPwdValue('')
+      notify(`已重置 @${user.username} 的密码，对方需重新登录`)
+    } catch (resetError) {
+      notify(resetError instanceof Error ? resetError.message : '重置密码失败')
+    } finally {
+      setAdminUserBusy(null)
+    }
+  }
+
   function submitSearch(): void {
     const keyword = query.trim()
     setActiveQuery(keyword)
@@ -730,7 +986,22 @@ export default function CommunityPage({ onOpenProfile }: Props) {
         key={comment.id}
       >
         <div className="community-comment-meta">
-          <strong>{comment.author.displayName}</strong>
+          {comment.author.id ? (
+            <button
+              className="community-author-link"
+              type="button"
+              title={`查看 ${comment.author.displayName} 的主页`}
+              onClick={() => void openAuthor(comment.author.id)}
+            >
+              <AuthorAvatar author={comment.author} />
+              {comment.author.displayName}
+            </button>
+          ) : (
+            <strong>
+              <AuthorAvatar author={comment.author} />
+              {comment.author.displayName}
+            </strong>
+          )}
           {comment.replyToName && (
             <span className="community-reply-label">回复 @{comment.replyToName}</span>
           )}
@@ -1253,8 +1524,17 @@ export default function CommunityPage({ onOpenProfile }: Props) {
                   )}
                 </h1>
                 <span>
-                  {post.author.displayName} · {formatWhen(post.createdAt)} · {post.itemCount} 张 ·
-                  浏览 {post.viewCount} · 导入 {post.importCount}
+                  <button
+                    className="community-author-link"
+                    type="button"
+                    title={`查看 ${post.author.displayName} 的主页`}
+                    onClick={() => void openAuthor(post.author.id)}
+                  >
+                    <AuthorAvatar author={post.author} />
+                    {post.author.displayName}
+                  </button>{' '}
+                  · {formatWhen(post.createdAt)} · {post.itemCount} 张 · 浏览 {post.viewCount} ·
+                  导入 {post.importCount}
                 </span>
               </div>
               {post.description && <p className="community-detail-desc">{post.description}</p>}
@@ -1397,6 +1677,18 @@ export default function CommunityPage({ onOpenProfile }: Props) {
           )}
         </div>
         <button
+          className={`community-bell ${notifyOpen ? 'active' : ''}`}
+          type="button"
+          title="社区通知"
+          aria-label={`社区通知${unreadCount > 0 ? `，${unreadCount} 条未读` : ''}`}
+          onClick={() => void openNotifications()}
+        >
+          <Bell size={16} />
+          {unreadCount > 0 && (
+            <span className="community-bell-badge">{unreadCount > 99 ? '99+' : unreadCount}</span>
+          )}
+        </button>
+        <button
           className="profile-btn primary community-publish"
           type="button"
           onClick={openPublish}
@@ -1405,6 +1697,64 @@ export default function CommunityPage({ onOpenProfile }: Props) {
           发布内容
         </button>
       </div>
+
+      {notifyOpen && (
+        <div className="community-notify-panel">
+          <div className="community-notify-head">
+            <strong>
+              <Bell size={14} />
+              通知{unreadCount > 0 ? ` · ${unreadCount} 条未读` : ''}
+            </strong>
+            <div className="community-notify-head-actions">
+              {unreadCount > 0 && (
+                <button type="button" onClick={() => void markAllRead()}>
+                  全部已读
+                </button>
+              )}
+              <button type="button" title="关闭通知" onClick={() => setNotifyOpen(false)}>
+                <X size={13} />
+              </button>
+            </div>
+          </div>
+          {notifyLoading && notifications.length === 0 ? (
+            <p className="community-notify-empty">正在加载通知…</p>
+          ) : notifications.length === 0 ? (
+            <p className="community-notify-empty">
+              还没有通知。别人评论、回复、点赞、收藏或导入你的帖子时会出现在这里。
+            </p>
+          ) : (
+            <div className="community-notify-list">
+              {notifications.map((note) => (
+                <button
+                  type="button"
+                  key={note.id}
+                  className={`community-notify-item ${note.read ? '' : 'unread'}`}
+                  onClick={() => void clickNotification(note)}
+                >
+                  <span className="community-notify-dot" aria-hidden="true" />
+                  <span className="community-notify-text">
+                    <strong>{note.text}</strong>
+                    <em>
+                      {formatWhen(note.createdAt)}
+                      {note.postTitle ? ` · 《${note.postTitle}》` : ''}
+                    </em>
+                  </span>
+                </button>
+              ))}
+              {notifyNextBefore && (
+                <button
+                  className="community-more"
+                  type="button"
+                  disabled={notifyLoading}
+                  onClick={() => void loadMoreNotifications()}
+                >
+                  {notifyLoading ? '加载中…' : '加载更早'}
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       <div className="community-tabs">
         <button
@@ -1489,6 +1839,35 @@ export default function CommunityPage({ onOpenProfile }: Props) {
       )}
 
       {feedTab === 'admin' && (
+        <div className="community-admin-subtabs">
+          <button
+            className={adminView === 'overview' ? 'active' : ''}
+            type="button"
+            onClick={() => setAdminView('overview')}
+          >
+            <Shield size={13} />
+            帖子审核
+          </button>
+          <button
+            className={adminView === 'users' ? 'active' : ''}
+            type="button"
+            onClick={() => setAdminView('users')}
+          >
+            <Users size={13} />
+            用户管理
+          </button>
+          <button
+            className={adminView === 'logs' ? 'active' : ''}
+            type="button"
+            onClick={() => setAdminView('logs')}
+          >
+            <FileText size={13} />
+            审计日志
+          </button>
+        </div>
+      )}
+
+      {feedTab === 'admin' && adminView === 'overview' && (
         <div className="community-admin-bar">
           <div className="community-admin-filters">
             {(
@@ -1521,7 +1900,7 @@ export default function CommunityPage({ onOpenProfile }: Props) {
         </div>
       )}
 
-      {feedTab === 'admin' && adminStats && (
+      {feedTab === 'admin' && adminView === 'overview' && adminStats && (
         <div className="community-admin-stats">
           <span>用户 {adminStats.users}</span>
           <span>资产 {adminStats.assets}</span>
@@ -1618,6 +1997,167 @@ export default function CommunityPage({ onOpenProfile }: Props) {
             )}
           </>
         )
+      ) : feedTab === 'admin' && adminView === 'users' ? (
+        <>
+          <div className="community-admin-user-search">
+            <div className="community-search">
+              <Search size={15} />
+              <input
+                value={adminUserQuery}
+                onChange={(event) => setAdminUserQuery(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') {
+                    event.preventDefault()
+                    void loadAdminUsers()
+                  }
+                }}
+                placeholder="搜用户名或昵称，回车搜索"
+                aria-label="搜索用户"
+              />
+            </div>
+            <button
+              className="community-action"
+              type="button"
+              disabled={adminUsersLoading}
+              onClick={() => void loadAdminUsers()}
+            >
+              {adminUsersLoading ? '搜索中…' : '搜索'}
+            </button>
+            <span className="community-admin-user-total">共 {adminUsersTotal} 位用户</span>
+          </div>
+          {adminUsers.length === 0 ? (
+            <div className="hint">{adminUsersLoading ? '正在加载用户…' : '没有匹配的用户'}</div>
+          ) : (
+            <div className="community-user-list">
+              {adminUsers.map((user) => (
+                <div
+                  className={`community-user-card ${user.disabled ? 'disabled' : ''}`}
+                  key={user.id}
+                >
+                  <span
+                    className={`community-user-avatar ${
+                      isImageAvatar(user.avatar) ? 'has-image' : ''
+                    }`}
+                  >
+                    {isImageAvatar(user.avatar) ? (
+                      <img src={user.avatar} alt="" />
+                    ) : (
+                      user.avatar || avatarInitial(user.displayName)
+                    )}
+                  </span>
+                  <div className="community-user-copy">
+                    <strong>
+                      {user.displayName}
+                      {user.isSelf && <em className="community-user-self">我</em>}
+                      <span className={`community-user-role ${user.role === 'admin' ? 'admin' : ''}`}>
+                        {user.role === 'admin' ? '管理员' : '普通用户'}
+                      </span>
+                      {user.disabled && <span className="community-user-disabled">已停用</span>}
+                    </strong>
+                    <span>
+                      @{user.username} · {user.assetCount} 张表情 · {user.postCount} 条帖子 · 最近活跃{' '}
+                      {user.lastSeenAt ? formatWhen(user.lastSeenAt) : '—'}
+                    </span>
+                  </div>
+                  {!user.isSelf && (
+                    <div className="community-user-actions">
+                      <button
+                        className="community-action"
+                        type="button"
+                        disabled={adminUserBusy === user.id}
+                        onClick={() => void toggleUserRole(user)}
+                      >
+                        {user.role === 'admin' ? '设为普通' : '设为管理员'}
+                      </button>
+                      <button
+                        className="community-action"
+                        type="button"
+                        disabled={adminUserBusy === user.id}
+                        onClick={() => {
+                          setResetPwdFor(resetPwdFor === user.id ? null : user.id)
+                          setResetPwdValue('')
+                        }}
+                      >
+                        重置密码
+                      </button>
+                      <button
+                        className={`community-action ${user.disabled ? '' : 'danger'}`}
+                        type="button"
+                        disabled={adminUserBusy === user.id}
+                        onClick={() => void toggleUserDisabled(user)}
+                      >
+                        {user.disabled ? '恢复账号' : '停用账号'}
+                      </button>
+                    </div>
+                  )}
+                  {resetPwdFor === user.id && (
+                    <form
+                      className="community-user-reset"
+                      onSubmit={(event) => {
+                        event.preventDefault()
+                        void submitResetPassword(user)
+                      }}
+                    >
+                      <input
+                        className="profile-input"
+                        type="password"
+                        value={resetPwdValue}
+                        onChange={(event) => setResetPwdValue(event.target.value)}
+                        placeholder="新密码（至少 6 位）"
+                        aria-label="重置后的新密码"
+                      />
+                      <button
+                        className="community-action primary"
+                        type="submit"
+                        disabled={adminUserBusy === user.id}
+                      >
+                        {adminUserBusy === user.id ? '提交中…' : '确认重置'}
+                      </button>
+                      <button
+                        className="community-action"
+                        type="button"
+                        onClick={() => {
+                          setResetPwdFor(null)
+                          setResetPwdValue('')
+                        }}
+                      >
+                        取消
+                      </button>
+                    </form>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </>
+      ) : feedTab === 'admin' && adminView === 'logs' ? (
+        <>
+          <div className="community-admin-user-search">
+            <span className="community-admin-user-total">最近的管理操作</span>
+            <button
+              className="community-action"
+              type="button"
+              disabled={adminLogsLoading}
+              onClick={() => void loadAdminLogs()}
+            >
+              {adminLogsLoading ? '刷新中…' : '刷新'}
+            </button>
+          </div>
+          {adminLogs.length === 0 ? (
+            <div className="hint">{adminLogsLoading ? '正在加载日志…' : '还没有审计日志'}</div>
+          ) : (
+            <div className="community-log-list">
+              {adminLogs.map((log) => (
+                <div className="community-log-row" key={log.id}>
+                  <span className="community-log-time">{formatWhen(log.createdAt)}</span>
+                  <strong>{log.admin.name}</strong>
+                  <span className="community-log-action">{log.action}</span>
+                  <span className="community-log-detail">{log.detail || log.targetId}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </>
       ) : loadingFeed ? (
         <div className="hint">正在加载社区…</div>
       ) : feed.length === 0 ? (
@@ -1684,7 +2224,24 @@ export default function CommunityPage({ onOpenProfile }: Props) {
                       <span className="community-status-badge pending">待审核</span>
                     )}
                   </div>
-                  <span className="community-card-author">
+                  <span
+                    className="community-card-author community-author-link"
+                    role="button"
+                    tabIndex={0}
+                    title={`查看 ${item.author.displayName} 的主页`}
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      void openAuthor(item.author.id)
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault()
+                        event.stopPropagation()
+                        void openAuthor(item.author.id)
+                      }
+                    }}
+                  >
+                    <AuthorAvatar author={item.author} />
                     {item.author.displayName} · {formatWhen(item.createdAt)}
                   </span>
                   {item.tags.length > 0 && (
@@ -1750,6 +2307,97 @@ export default function CommunityPage({ onOpenProfile }: Props) {
             </button>
           ) : null}
         </>
+      )}
+
+      {authorView && (
+        <div
+          className="community-modal-overlay"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setAuthorView(null)
+          }}
+        >
+          <div className="community-modal community-author-modal">
+            <div className="community-modal-head">
+              <div className="community-author-head">
+                <span
+                  className={`community-author-avatar ${
+                    isImageAvatar(authorView.user.avatar) ? 'has-image' : ''
+                  }`}
+                >
+                  {isImageAvatar(authorView.user.avatar) ? (
+                    <img src={authorView.user.avatar} alt="" />
+                  ) : (
+                    authorView.user.avatar || avatarInitial(authorView.user.displayName)
+                  )}
+                </span>
+                <div>
+                  <h2>{authorView.user.displayName}</h2>
+                  <p>
+                    @{authorView.user.username} ·{' '}
+                    {authorView.user.role === 'admin' ? '管理员' : '社区成员'} ·{' '}
+                    {formatWhen(authorView.user.createdAt)} 加入
+                  </p>
+                </div>
+              </div>
+              <button
+                className="icon-button"
+                type="button"
+                title="关闭作者主页"
+                onClick={() => setAuthorView(null)}
+              >
+                <X size={16} />
+              </button>
+            </div>
+            {authorView.user.bio && (
+              <p className="community-author-bio">{authorView.user.bio}</p>
+            )}
+            <div className="community-author-stats">
+              <span>
+                <strong>{authorView.user.stats.posts}</strong> 发布
+              </span>
+              <span>
+                <strong>{authorView.user.stats.likes}</strong> 获赞
+              </span>
+              <span>
+                <strong>{authorView.user.stats.favorites}</strong> 被收藏
+              </span>
+              <span>
+                <strong>{authorView.user.stats.imports}</strong> 被导入
+              </span>
+            </div>
+            {authorView.posts.length === 0 ? (
+              <p className="community-modal-empty">还没有公开的帖子。</p>
+            ) : (
+              <div className="community-author-posts">
+                {authorView.posts.map((item) => (
+                  <button
+                    className="community-author-post"
+                    type="button"
+                    key={item.id}
+                    onClick={() => {
+                      setAuthorView(null)
+                      void openPost(item.id)
+                    }}
+                  >
+                    <span className="community-author-post-cover">
+                      {coverUrls[item.id] ? (
+                        <img src={coverUrls[item.id]} alt="" />
+                      ) : (
+                        <Compass size={16} />
+                      )}
+                    </span>
+                    <span className="community-author-post-copy">
+                      <strong>{item.title}</strong>
+                      <em>
+                        {formatWhen(item.createdAt)} · 赞 {item.likeCount} · 导入 {item.importCount}
+                      </em>
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
       )}
 
       {publishOpen && (

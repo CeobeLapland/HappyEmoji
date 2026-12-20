@@ -26,6 +26,7 @@ export const config = {
   tokenTtlSeconds: numberFromEnv('TOKEN_TTL_SECONDS', 7 * 24 * 60 * 60),
   maxBlobBytes: numberFromEnv('MAX_BLOB_BYTES', 50 * 1024 * 1024),
   maxJsonBytes: 12 * 1024 * 1024,
+  storageQuotaBytes: numberFromEnv('STORAGE_QUOTA_BYTES', 512 * 1024 * 1024),
   cdnBaseUrl: (process.env.CDN_BASE_URL ?? '').trim().replace(/\/+$/, ''),
   adminUsernames: (process.env.ADMIN_USERNAMES ?? '')
     .split(',')

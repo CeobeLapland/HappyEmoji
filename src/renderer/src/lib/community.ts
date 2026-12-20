@@ -3,6 +3,7 @@ import { CloudError, requestJson, type CloudSession } from './cloud'
 export type CommunityAuthor = {
   id: string
   displayName: string
+  avatar?: string
 }
 
 export type CommunityPost = {
@@ -82,6 +83,7 @@ export type CommunityReport = {
 
 export type CommunityAdminStats = {
   users: number
+  disabledUsers?: number
   assets: number
   posts: number
   pendingPosts: number
@@ -510,4 +512,194 @@ export async function downloadCommunityPackage(
 ): Promise<Uint8Array> {
   const blob = await fetchBlob(session, `/api/posts/${postId}/package`)
   return new Uint8Array(await blob.arrayBuffer())
+}
+
+export type CommunityNotification = {
+  id: string
+  type: 'comment' | 'reply' | 'like' | 'favorite' | 'import' | 'report_result' | 'system'
+  actor: { id: string; name: string }
+  postId: string
+  postTitle: string
+  commentId: string
+  text: string
+  read: boolean
+  createdAt: number
+}
+
+export async function fetchCommunityNotifications(
+  session: CloudSession,
+  params: { before?: number; limit?: number } = {}
+): Promise<{ items: CommunityNotification[]; unread: number; nextBefore: number | null }> {
+  const search = new URLSearchParams()
+  if (params.before && params.before > 0) search.set('before', String(params.before))
+  if (params.limit) search.set('limit', String(params.limit))
+  const query = search.toString()
+  const payload = await requestJson<{
+    ok: true
+    items: CommunityNotification[]
+    unread: number
+    nextBefore: number | null
+  }>(session.server, `/api/notifications${query ? `?${query}` : ''}`, { token: session.token })
+  return {
+    items: Array.isArray(payload.items) ? payload.items : [],
+    unread: Number(payload.unread) || 0,
+    nextBefore: Number(payload.nextBefore) || null
+  }
+}
+
+export async function fetchCommunityUnread(session: CloudSession): Promise<number> {
+  const payload = await requestJson<{ ok: true; unread: number }>(
+    session.server,
+    '/api/notifications/unread',
+    { token: session.token }
+  )
+  return Number(payload.unread) || 0
+}
+
+export async function markCommunityNotificationsRead(
+  session: CloudSession,
+  ids?: string[]
+): Promise<number> {
+  const payload = await requestJson<{ ok: true; unread: number }>(
+    session.server,
+    '/api/notifications/read',
+    {
+      method: 'POST',
+      token: session.token,
+      contentType: 'application/json',
+      body: JSON.stringify(ids && ids.length > 0 ? { ids } : {})
+    }
+  )
+  return Number(payload.unread) || 0
+}
+
+export type CommunityUserProfile = {
+  id: string
+  username: string
+  displayName: string
+  avatar: string
+  bio: string
+  role: string
+  createdAt: number
+  stats: { posts: number; likes: number; favorites: number; imports: number }
+}
+
+export async function fetchCommunityUser(
+  session: CloudSession,
+  userId: string
+): Promise<{ user: CommunityUserProfile; posts: CommunityPost[] }> {
+  const payload = await requestJson<{
+    ok: true
+    user: CommunityUserProfile
+    posts: CommunityPost[]
+  }>(session.server, `/api/users/${encodeURIComponent(userId)}`, { token: session.token })
+  return {
+    user: payload.user,
+    posts: Array.isArray(payload.posts) ? payload.posts : []
+  }
+}
+
+export type CommunityAdminUser = {
+  id: string
+  username: string
+  displayName: string
+  avatar: string
+  bio: string
+  role: string
+  disabled: boolean
+  createdAt: number
+  assetCount: number
+  postCount: number
+  lastSeenAt: number | null
+  isSelf: boolean
+}
+
+export async function fetchAdminUsers(
+  session: CloudSession,
+  params: { q?: string; limit?: number; offset?: number } = {}
+): Promise<{ items: CommunityAdminUser[]; total: number; nextOffset: number | null }> {
+  const search = new URLSearchParams()
+  if (params.q?.trim()) search.set('q', params.q.trim())
+  if (params.limit) search.set('limit', String(params.limit))
+  if (params.offset && params.offset > 0) search.set('offset', String(params.offset))
+  const query = search.toString()
+  const payload = await requestJson<{
+    ok: true
+    items: CommunityAdminUser[]
+    total: number
+    nextOffset: number | null
+  }>(session.server, `/api/admin/users${query ? `?${query}` : ''}`, { token: session.token })
+  return {
+    items: Array.isArray(payload.items) ? payload.items : [],
+    total: Number(payload.total) || 0,
+    nextOffset: Number(payload.nextOffset) || null
+  }
+}
+
+export async function setAdminUserRole(
+  session: CloudSession,
+  userId: string,
+  role: 'user' | 'admin'
+): Promise<void> {
+  await requestJson<{ ok: true }>(session.server, `/api/admin/users/${userId}/role`, {
+    method: 'POST',
+    token: session.token,
+    contentType: 'application/json',
+    body: JSON.stringify({ role })
+  })
+}
+
+export async function setAdminUserDisabled(
+  session: CloudSession,
+  userId: string,
+  disabled: boolean
+): Promise<void> {
+  await requestJson<{ ok: true }>(session.server, `/api/admin/users/${userId}/status`, {
+    method: 'POST',
+    token: session.token,
+    contentType: 'application/json',
+    body: JSON.stringify({ disabled })
+  })
+}
+
+export async function resetAdminUserPassword(
+  session: CloudSession,
+  userId: string,
+  newPassword: string
+): Promise<void> {
+  await requestJson<{ ok: true }>(session.server, `/api/admin/users/${userId}/password`, {
+    method: 'POST',
+    token: session.token,
+    contentType: 'application/json',
+    body: JSON.stringify({ newPassword })
+  })
+}
+
+export type CommunityAdminLog = {
+  id: string
+  admin: { id: string; name: string }
+  action: string
+  targetType: string
+  targetId: string
+  detail: string
+  createdAt: number
+}
+
+export async function fetchAdminLogs(
+  session: CloudSession,
+  params: { limit?: number; offset?: number } = {}
+): Promise<{ items: CommunityAdminLog[]; nextOffset: number | null }> {
+  const search = new URLSearchParams()
+  if (params.limit) search.set('limit', String(params.limit))
+  if (params.offset && params.offset > 0) search.set('offset', String(params.offset))
+  const query = search.toString()
+  const payload = await requestJson<{
+    ok: true
+    items: CommunityAdminLog[]
+    nextOffset: number | null
+  }>(session.server, `/api/admin/logs${query ? `?${query}` : ''}`, { token: session.token })
+  return {
+    items: Array.isArray(payload.items) ? payload.items : [],
+    nextOffset: Number(payload.nextOffset) || null
+  }
 }
