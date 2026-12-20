@@ -700,13 +700,13 @@ function DetailPanel({
             <Pencil size={14} />
             编辑
           </button>
-          {platform.runtime === 'desktop' && asset.type !== 'animated' && (
+          {platform.runtime !== 'android' && asset.type !== 'animated' && (
             <button className="action" type="button" onClick={() => onPixelEdit(asset.id)}>
               <Grid3X3 size={14} />
               像素编辑
             </button>
           )}
-          {platform.runtime === 'desktop' && asset.type !== 'animated' && (
+          {platform.runtime !== 'android' && asset.type !== 'animated' && (
             <button
               className="action"
               type="button"
@@ -717,7 +717,7 @@ function DetailPanel({
               一键像素化
             </button>
           )}
-          {platform.runtime === 'desktop' && asset.type === 'animated' && (
+          {platform.runtime !== 'android' && asset.type === 'animated' && (
             <button
               className="action"
               type="button"
@@ -728,7 +728,7 @@ function DetailPanel({
               动图像素化
             </button>
           )}
-          {platform.runtime === 'desktop' && asset.type === 'animated' && (
+          {platform.runtime !== 'android' && asset.type === 'animated' && (
             <button
               className="action"
               type="button"
@@ -1580,7 +1580,7 @@ export default function App() {
 
   function handlePixelEdit(id: string, quick = false, animated = false) {
     const asset = assets.find((item) => item.id === id)
-    if (!asset || platform.runtime !== 'desktop') return
+    if (!asset || platform.runtime === 'android') return
     if (asset.type === 'animated' && !animated) return
     if (asset.type !== 'animated' && animated) return
     setPixelQuick(quick)

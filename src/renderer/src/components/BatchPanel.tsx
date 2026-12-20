@@ -227,7 +227,7 @@ export default function BatchPanel({ ids, onClose, onDone }: Props) {
           </p>
         </section>
 
-        {platform.runtime === 'desktop' && (
+        {platform.runtime !== 'android' && (
           <section className="settings-section">
             <h5>像素表情</h5>
             <label className="batch-field">

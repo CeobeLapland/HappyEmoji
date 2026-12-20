@@ -1,4 +1,4 @@
-import { mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -31,8 +31,19 @@ export const config = {
   adminUsernames: (process.env.ADMIN_USERNAMES ?? '')
     .split(',')
     .map((value) => value.trim().toLowerCase())
-    .filter(Boolean)
+    .filter(Boolean),
+  // 网页端静态目录：显式 WEB_DIR > ./web > ../out/renderer（本地开发）
+  webDir: ''
 }
+
+const webDirCandidates = [
+  process.env.WEB_DIR ? path.resolve(serverRoot, process.env.WEB_DIR) : null,
+  path.resolve(serverRoot, 'web'),
+  path.resolve(serverRoot, '../out/renderer')
+].filter((value): value is string => Boolean(value))
+config.webDir =
+  webDirCandidates.find((dir) => existsSync(path.join(dir, 'index.html'))) ??
+  webDirCandidates[0]
 
 config.dbPath = path.join(config.dataDir, 'happyemoji.db')
 config.blobDir = path.join(config.dataDir, 'blobs')

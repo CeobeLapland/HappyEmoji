@@ -587,9 +587,9 @@ export default function ProfilePage({ onOpenSettings }: Props) {
                 </div>
 
                 <p className="profile-form-hint">
-                  本地后端默认 http://127.0.0.1:8787，在项目目录运行 npm run server:dev
-                  即可。手机 USB 模式先执行 adb reverse tcp:8787 tcp:8787，再填
-                  127.0.0.1:8787。
+                  {platform.runtime === 'web'
+                    ? '网页版同源部署时默认连接当前站点（已自动填入），也可以改成自己的云端地址；本地开发可填 http://127.0.0.1:8787。'
+                    : '本地后端默认 http://127.0.0.1:8787，在项目目录运行 npm run server:dev 即可。手机 USB 模式先执行 adb reverse tcp:8787 tcp:8787，再填 127.0.0.1:8787。'}
                 </p>
               </form>
             )}

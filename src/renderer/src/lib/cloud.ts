@@ -67,6 +67,24 @@ const AUTO_SYNC_KEY = 'happyemoji:cloud-auto-sync'
 
 const DEFAULT_SERVER = 'http://127.0.0.1:8787'
 
+// 网页端同源部署时默认连当前站点；Electron / Capacitor / vite 开发端口仍用本机 8787
+function defaultServer(): string {
+  try {
+    if (typeof window === 'undefined') return DEFAULT_SERVER
+    const { protocol, port, origin } = window.location
+    if (protocol !== 'http:' && protocol !== 'https:') return DEFAULT_SERVER
+    const native = Boolean(
+      (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor
+        ?.isNativePlatform?.()
+    )
+    if (native || window.happy) return DEFAULT_SERVER
+    if (port === '5173' || port === '5174' || port === '4173') return DEFAULT_SERVER
+    return origin
+  } catch {
+    return DEFAULT_SERVER
+  }
+}
+
 type CollectionDeletion = {
   name: string
   deletedAt: number
@@ -80,7 +98,7 @@ export function normalizeServer(value: string): string {
 }
 
 export function readCloudServer(): string {
-  return window.localStorage.getItem(SERVER_KEY) || DEFAULT_SERVER
+  return window.localStorage.getItem(SERVER_KEY) || defaultServer()
 }
 
 export function saveCloudServer(value: string): void {

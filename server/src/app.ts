@@ -9,6 +9,7 @@ import { registerNotificationRoutes } from './routes/notifications.js'
 import { registerAdminRoutes } from './routes/admin.js'
 import { registerShareRoutes } from './routes/share.js'
 import { registerEventRoutes } from './routes/events.js'
+import { registerWebRoutes } from './static.js'
 
 export async function buildApp(
   options: { logger?: boolean } = {}
@@ -46,6 +47,8 @@ export async function buildApp(
   registerAdminRoutes(app)
   registerShareRoutes(app)
   registerEventRoutes(app)
+  // 同源托管网页端（放最后，/api、/docs、/share 等已注册路由优先匹配）
+  registerWebRoutes(app)
 
   app.setErrorHandler((error, request, reply) => {
     const rawStatus =

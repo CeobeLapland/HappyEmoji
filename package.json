@@ -9,6 +9,7 @@
   "scripts": {
     "dev": "electron-vite dev",
     "build": "electron-vite build",
+    "web:build": "npm run build && node scripts/build-web-ocr.mjs",
     "preview": "electron-vite preview",
     "package:win": "electron-vite build && electron-builder --win",
     "android:sync": "npm run build && cap sync android",
