@@ -16,6 +16,58 @@ const LAN_PIN_KEY = 'happyemoji:lan-pin'
 
 export type ThemeMode = 'light' | 'dark' | 'system'
 
+export type FontScale = 'compact' | 'standard' | 'large' | 'xlarge'
+
+export const FONT_SCALE_OPTIONS: { value: FontScale; label: string }[] = [
+  { value: 'compact', label: '紧凑' },
+  { value: 'standard', label: '标准' },
+  { value: 'large', label: '大' },
+  { value: 'xlarge', label: '特大' }
+]
+
+const FONT_SCALE_KEY = 'happyemoji:font-scale'
+
+export function readFontScale(): FontScale {
+  const value = window.localStorage.getItem(FONT_SCALE_KEY)
+  return value === 'compact' || value === 'large' || value === 'xlarge' ? value : 'standard'
+}
+
+export function saveFontScale(value: FontScale): void {
+  window.localStorage.setItem(FONT_SCALE_KEY, value)
+}
+
+export function applyFontScale(value: FontScale = readFontScale()): void {
+  document.documentElement.dataset.fontScale = value
+}
+
+const PANE_WIDTH_KEYS = {
+  sidebar: 'happyemoji:layout-sidebar-width',
+  detail: 'happyemoji:layout-detail-width'
+} as const
+
+export function readPaneWidth(kind: 'sidebar' | 'detail', fallback: number): number {
+  const value = Number(window.localStorage.getItem(PANE_WIDTH_KEYS[kind]))
+  return Number.isFinite(value) && value > 0 ? value : fallback
+}
+
+export function savePaneWidth(kind: 'sidebar' | 'detail', width: number): void {
+  window.localStorage.setItem(PANE_WIDTH_KEYS[kind], String(Math.round(width)))
+}
+
+const OVERLAY_BLUR_KEY = 'happyemoji:overlay-blur'
+
+export function readOverlayBlur(): boolean {
+  return window.localStorage.getItem(OVERLAY_BLUR_KEY) !== '0'
+}
+
+export function saveOverlayBlur(value: boolean): void {
+  window.localStorage.setItem(OVERLAY_BLUR_KEY, value ? '1' : '0')
+}
+
+export function applyOverlayBlur(value: boolean = readOverlayBlur()): void {
+  document.documentElement.dataset.overlayBlur = value ? 'on' : 'off'
+}
+
 export const ACCENT_PRESETS = [
   { name: '朱砂', color: '#c4472b' },
   { name: '墨蓝', color: '#33566e' },
@@ -89,6 +141,8 @@ export function applyAppearance(
         : 'light'
       : mode
   root.dataset.theme = resolved
+  root.dataset.fontScale = readFontScale()
+  root.dataset.overlayBlur = readOverlayBlur() ? 'on' : 'off'
   root.style.setProperty('--accent', accent)
   window.dispatchEvent(
     new CustomEvent('happyemoji:appearance', { detail: { dark: resolved === 'dark' } })

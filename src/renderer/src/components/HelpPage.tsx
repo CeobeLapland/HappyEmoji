@@ -1,0 +1,209 @@
+export default function HelpPage() {
+  return (
+    <div className="page-embed help-page">
+      <section className="help-intro">
+        <h2>HappyEmoji 使用说明</h2>
+        <p>
+          本地优先的私人表情包库：收图、整理、轻编辑、批量制作、AI 生成、发送、备份同步与社区分享都在一个应用里完成。
+          桌面端功能最全，Android 负责随手收图，网页端是浏览器轻量版。
+        </p>
+        <div className="help-flow">
+          <span>
+            <strong>1</strong> 收图
+          </span>
+          <span>
+            <strong>2</strong> 整理与搜索
+          </span>
+          <span>
+            <strong>3</strong> 编辑 / 批量 / AI 生成
+          </span>
+          <span>
+            <strong>4</strong> 发送与分享
+          </span>
+        </div>
+      </section>
+
+      <section className="settings-section help-section">
+        <h5>快速上手</h5>
+        <div className="help-grid">
+          <article className="help-card">
+            <h3>收图入库</h3>
+            <ul>
+              <li>点右上角「导入图片」、把图片 / 文件夹拖进窗口，或按 Ctrl+V 粘贴剪贴板图片。</li>
+              <li>支持 PNG / JPG / GIF / WebP / HEIC / HEIF；按文件头识别，后缀不对也能导入；相同内容（SHA-256）自动去重。</li>
+              <li>桌面端全局热键默认 <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> 呼出导入；设置里可开启「剪贴板自动监听」。</li>
+              <li>桌面端同批选入同名 HEIC + MOV 会自动生成 Live Photo GIF；Android 支持系统分享、相册多选、微信 / QQ 保存后回来自动扫描。</li>
+            </ul>
+          </article>
+          <article className="help-card">
+            <h3>整理与查找</h3>
+            <ul>
+              <li>右侧详情可改名、加标签、写备注、放进合集、收藏、查看使用次数与相似表情。</li>
+              <li>把卡片拖到左侧合集或回收站即可整理；按住 Shift 拖动只做内部整理。</li>
+              <li>搜索框支持名称 / 标签 / 备注 / OCR 文字，空格分词全部命中；纯英文数字支持拼音全拼与首字母。</li>
+              <li>
+                搜索语法：<code>tag:猫</code>、<code>fav:</code>（<code>fav:false</code> 取反）、<code>gif:</code>、
+                <code>size:&gt;500k</code>、<code>before:2026-01</code>。
+              </li>
+            </ul>
+          </article>
+          <article className="help-card">
+            <h3>发送与导出</h3>
+            <ul>
+              <li>Windows：复制图片（GIF / WebP 只取首帧）、分享（复制文件，保留动画）、另存为；卡片可直接拖到微信 / QQ / 资源管理器。</li>
+              <li>Android：系统分享（保留原文件）、保存到相册；不提供复制图片。</li>
+              <li>微信表情规格：1:1、240×240、≤500KB、动图建议 ≤3 秒；编辑器与「表情包体检」里可一键修复。</li>
+            </ul>
+          </article>
+          <article className="help-card">
+            <h3>手动排序</h3>
+            <ul>
+              <li>
+                排序选「手动排序」后，<kbd>Shift</kbd> + 点击两张图片即可交换顺序；其他排序下第一次 Shift + 点击会自动切到手动排序并保持当前顺序。
+              </li>
+              <li>手动顺序只保存在本机，不随云同步 / 整库备份迁移；新入库图片会排在手动顺序末尾。</li>
+            </ul>
+          </article>
+        </div>
+      </section>
+
+      <section className="settings-section help-section">
+        <h5>编辑器与制作工具</h5>
+        <div className="help-grid">
+          <article className="help-card">
+            <h3>编辑器</h3>
+            <ul>
+              <li>裁剪、旋转 / 翻转、文字（多段、字体、描边、背景、模板）、贴纸、画笔（压感 / 自定义笔尖）、图层、马赛克、动图帧时间轴与节奏曲线。</li>
+              <li>导出可加描边 / 裁透明边；编辑结果另存为 <code>_编辑</code> 新资产，原图不动。</li>
+              <li>草稿自动保存，最多 50 步撤销；文字模板与自定义贴纸 / 笔尖只存本机。</li>
+            </ul>
+          </article>
+          <article className="help-card">
+            <h3>批量工具与像素工坊</h3>
+            <ul>
+              <li>点网格顶部「多选」、右键「多选 / 批量操作」或侧边栏「批量工具」进入图库多选模式；搜索、筛选、排序照常可用。</li>
+              <li>顶部批量栏：加 / 移除标签、收藏、合集、回收站、重命名、批量 OCR、批量像素化，以及批量处理 / 制作动图 / 制作套图 / 拼图。</li>
+              <li>「退出多选」或 <kbd>Esc</kbd> 返回普通图库；像素工坊从侧边栏进入后在图库里点选一张静态表情。</li>
+              <li>其他工具：表情包体检、找相似 / 相似图整理、视频转 GIF、新建空白。</li>
+            </ul>
+          </article>
+        </div>
+      </section>
+
+      <section className="settings-section help-section">
+        <h5>AI 表情工坊</h5>
+        <div className="help-grid">
+          <article className="help-card">
+            <h3>功能</h3>
+            <ul>
+              <li>文生表情：写一句描述或点情绪快捷词，选风格与张数，自动去白底、裁透明边、加描边并入库（自动打 <code>AI</code> 标签）。</li>
+              <li>参考图改图：上传 1–2 张参考图 + 修改指令，改表情 / 换风格 / 去背景 / 模板换角色；可把图 1 存为角色卡复用。</li>
+              <li>
+                服务端可插拔 Provider：<code>mock</code>（离线演示）、<code>comfyui</code>（本地 ComfyUI）、<code>openai</code>（OpenAI 兼容 API，待真实 Key 验证）。Key 只放服务端。
+              </li>
+            </ul>
+          </article>
+          <article className="help-card">
+            <h3>本地 ComfyUI 配置</h3>
+            <ul>
+              <li>
+                在 <code>server/.env</code> 配置 <code>AI_PROVIDER=comfyui</code>、<code>COMFYUI_BASE_URL=http://127.0.0.1:8188</code>，需要时指定{' '}
+                <code>COMFYUI_WORKFLOW</code> / <code>COMFYUI_WORKFLOW_EDIT</code>。
+              </li>
+              <li>本机 8GB 显存建议 512–768 尺寸、一次 1–2 张；生成慢时先在 ComfyUI 里释放显存。</li>
+              <li>未登录、服务离线、限流或超时都会在工坊里给出提示；演示模式无需联网与 Key。</li>
+            </ul>
+          </article>
+        </div>
+      </section>
+
+      <section className="settings-section help-section">
+        <h5>备份、同步与社区</h5>
+        <div className="help-grid">
+          <article className="help-card">
+            <h3>数据与同步</h3>
+            <ul>
+              <li>整库备份：导出 zip（manifest + images + thumbs，不含回收站）；导入可选合并或替换（替换不可撤销）。</li>
+              <li>桌面自动备份默认关闭，可设置保留份数；LAN 互传用 6 位 PIN + 自动 adb reverse，无 TLS，仅建议家庭 / 办公 Wi-Fi 或 USB。</li>
+              <li>云端同步：注册登录后手动或自动同步，增量拉取、hash 去重、冲突保存双版本；「我的」里可看用量、同步记录、设备与账号安全。</li>
+              <li>云端不同步使用次数 / 最近使用 / 手动排序；永久删除会清云端图片，恢复时需重新上传。</li>
+            </ul>
+          </article>
+          <article className="help-card">
+            <h3>社区与分享</h3>
+            <ul>
+              <li>可发布合集快照或单张 / 多选表情；支持点赞、收藏、评论与回复、评论点赞、@提及、通知中心（SSE 实时推送）、作者主页、申诉。</li>
+              <li>公开分享页支持 OG / Twitter 卡片与匿名评论；管理员可审核、处理举报与申诉、管理用户与查看审计日志。</li>
+              <li>帖子是发布时的快照，后续本地修改不会自动更新到社区。</li>
+            </ul>
+          </article>
+        </div>
+      </section>
+
+      <section className="settings-section help-section">
+        <h5>平台差异与快捷键</h5>
+        <div className="help-grid">
+          <article className="help-card">
+            <h3>三端差异</h3>
+            <ul>
+              <li>Windows 桌面端：功能完整，含托盘、全局热键、剪贴板监听、拖出、LAN 互传、自动备份、像素工坊与自定义标题栏。</li>
+              <li>Android：系统分享收图、相册多选、OCR、编辑、视频转 GIF、云同步、社区；没有像素工坊、托盘、剪贴板监听与全局热键。</li>
+              <li>网页端：服务端同源托管，支持上传 / 编辑 / OCR / 像素工坊 / 云同步 / 社区 / 整库 zip；IndexedDB 与桌面库隔离，复制图片与持久存储需 HTTPS 或 localhost。</li>
+            </ul>
+          </article>
+          <article className="help-card">
+            <h3>常用快捷键</h3>
+            <ul className="help-keys">
+              <li>
+                <kbd>←</kbd> / <kbd>→</kbd> 上一张 / 下一张
+              </li>
+              <li>
+                <kbd>↑</kbd> / <kbd>↓</kbd> 按行移动
+              </li>
+              <li>
+                <kbd>Enter</kbd> 编辑当前表情
+              </li>
+              <li>
+                <kbd>Delete</kbd> 移入回收站
+              </li>
+              <li>
+                <kbd>Ctrl</kbd>+<kbd>F</kbd> 聚焦搜索
+              </li>
+              <li>
+                <kbd>Esc</kbd> 关闭详情 / 退出多选 / 取消选择
+              </li>
+            </ul>
+          </article>
+        </div>
+      </section>
+
+      <section className="settings-section help-section">
+        <h5>常见问题</h5>
+        <div className="help-faq-list">
+          <details className="help-faq">
+            <summary>微信电脑版收藏的表情为什么拖不进来？</summary>
+            <p>微信电脑版收藏表情是私有格式，拖拽或复制都拿不到标准图片。可以截图、另存为，或用手机「保存到手机」后走 Android 收图。</p>
+          </details>
+          <details className="help-faq">
+            <summary>为什么复制图片后动图变成静态了？</summary>
+            <p>Windows 剪贴板复制图片只支持静态位图，GIF / WebP 会取首帧并提示。要保留动画请用「分享」或直接把卡片拖到微信 / QQ。</p>
+          </details>
+          <details className="help-faq">
+            <summary>为什么有些 HEIC / 视频转 GIF 失败？</summary>
+            <p>HEIC 只取第一张静态图，Live Photo 需要桌面端同批选入同名 HEIC + MOV/MP4/M4V 自动配对；视频转 GIF 依赖 Chromium 解码，HEVC/H.265、DRM 或部分 MOV 可能失败。</p>
+          </details>
+          <details className="help-faq">
+            <summary>数据存在哪里？换电脑怎么迁移？</summary>
+            <p>桌面端数据在默认数据目录（设置里可查看与打开），可用整库 zip 导出导入或云端同步迁移；手动排序、文字模板、自定义贴纸与笔尖只存本机，不随备份迁移。</p>
+          </details>
+          <details className="help-faq">
+            <summary>OCR / 相似图 / 搜索有什么边界？</summary>
+            <p>OCR 内置中英离线模型，复杂排版 / 手写 / 小字有限，支持框选、旋转与自动裁背景；相似图基于本地 dHash，只找视觉近重复，不是语义搜索；搜索无错字纠正与近义词。</p>
+          </details>
+        </div>
+      </section>
+
+      <p className="help-footer">更多细节见项目 docs 目录：功能清单、待办、DEV 与 AI 工坊说明。HappyEmoji v0.0.1。</p>
+    </div>
+  )
+}

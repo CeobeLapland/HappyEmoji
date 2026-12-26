@@ -25,6 +25,7 @@ import {
 type Props = {
   onClose: () => void
   onOpenAsset: (id: string) => void
+  embedded?: boolean
 }
 
 type Query = {
@@ -33,7 +34,7 @@ type Query = {
   url: string
 }
 
-export default function SimilarFinder({ onClose, onOpenAsset }: Props) {
+export default function SimilarFinder({ onClose, onOpenAsset, embedded = false }: Props) {
   const assets = useLibrary((state) => state.assets)
   const ensurePhashes = useLibrary((state) => state.ensurePhashes)
   const phashProgress = useLibrary((state) => state.phashProgress)
@@ -161,10 +162,14 @@ export default function SimilarFinder({ onClose, onOpenAsset }: Props) {
 
   return (
     <div
-      className="settings-overlay"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose()
-      }}
+      className={embedded ? 'page-embed' : 'settings-overlay'}
+      onMouseDown={
+        embedded
+          ? undefined
+          : (event) => {
+              if (event.target === event.currentTarget) onClose()
+            }
+      }
     >
       <div
         className="settings-panel similar-panel"

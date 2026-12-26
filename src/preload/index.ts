@@ -12,6 +12,15 @@ import type {
 } from '../shared/types'
 
 const api = {
+  minimizeWindow: (): Promise<void> => ipcRenderer.invoke('window:minimize'),
+  toggleMaximizeWindow: (): Promise<boolean> => ipcRenderer.invoke('window:toggle-maximize'),
+  closeWindow: (): Promise<void> => ipcRenderer.invoke('window:close'),
+  isWindowMaximized: (): Promise<boolean> => ipcRenderer.invoke('window:is-maximized'),
+  onWindowMaximized: (callback: (maximized: boolean) => void): (() => void) => {
+    const listener = (_event: IpcRendererEvent, maximized: boolean) => callback(maximized)
+    ipcRenderer.on('window:maximized', listener)
+    return () => ipcRenderer.removeListener('window:maximized', listener)
+  },
   pickImages: (): Promise<PickedImage[]> => ipcRenderer.invoke('dialog:pick-images'),
   ocrImage: (data: Uint8Array): Promise<OcrResult> =>
     ipcRenderer.invoke('ocr:recognize', data),

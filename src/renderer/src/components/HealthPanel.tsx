@@ -10,9 +10,10 @@ import { useLibrary } from '../lib/library'
 
 type Props = {
   onClose: () => void
+  embedded?: boolean
 }
 
-export default function HealthPanel({ onClose }: Props) {
+export default function HealthPanel({ onClose, embedded = false }: Props) {
   const assets = useLibrary((state) => state.assets)
   const batchConvert = useLibrary((state) => state.batchConvert)
   const batchAddTag = useLibrary((state) => state.batchAddTag)
@@ -131,10 +132,14 @@ export default function HealthPanel({ onClose }: Props) {
 
   return (
     <div
-      className="settings-overlay"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !busy) onClose()
-      }}
+      className={embedded ? 'page-embed' : 'settings-overlay'}
+      onMouseDown={
+        embedded
+          ? undefined
+          : (event) => {
+              if (event.target === event.currentTarget && !busy) onClose()
+            }
+      }
     >
       <div className="settings-panel health-panel">
         <div className="settings-head">
@@ -160,6 +165,12 @@ export default function HealthPanel({ onClose }: Props) {
         </div>
 
         <section className="settings-section">
+          {embedded && (
+            <p className="settings-note health-scan">
+              共 {assets.length} 张
+              {problemCount > 0 ? ` · ${problemCount} 张需要处理` : ' · 暂时没发现问题'}
+            </p>
+          )}
           {scanning && (
             <p className="settings-note health-scan">
               正在读取动图时长… {scanning.done}/{scanning.total}

@@ -8,13 +8,18 @@ import { runAutoBackup } from '../lib/autoBackup'
 import {
   ACCENT_PRESETS,
   applyAppearance,
+  applyFontScale,
+  applyOverlayBlur,
+  FONT_SCALE_OPTIONS,
   formatHotkey,
   readAccentColor,
   readAutoBackupPrefs,
   readAutoDraft,
   readDefaultExportPreset,
+  readFontScale,
   readLanAddress,
   readLanPin,
+  readOverlayBlur,
   readThemeMode,
   readTrashLimitMb,
   readTrashRetentionDays,
@@ -22,18 +27,22 @@ import {
   saveAutoBackupPrefs,
   saveAutoDraft,
   saveDefaultExportPreset,
+  saveFontScale,
   saveLanAddress,
   saveLanPin,
+  saveOverlayBlur,
   saveThemeMode,
   saveTrashLimitMb,
   saveTrashRetentionDays,
   type AutoBackupPrefs,
+  type FontScale,
   type GalleryScope,
   type ThemeMode
 } from '../lib/prefs'
 
 type Props = {
   onClose: () => void
+  embedded?: boolean
   showCardName: boolean
   onShowCardNameChange: (value: boolean) => void
   onHotkeyChange: (value: string) => void
@@ -71,6 +80,7 @@ function hotkeyFromEvent(event: KeyboardEvent): string | null {
 
 export default function SettingsPanel({
   onClose,
+  embedded = false,
   showCardName,
   onShowCardNameChange,
   onHotkeyChange,
@@ -107,6 +117,8 @@ export default function SettingsPanel({
   const [autoDraft, setAutoDraft] = useState(readAutoDraft)
   const [theme, setTheme] = useState<ThemeMode>(readThemeMode)
   const [accent, setAccent] = useState(readAccentColor)
+  const [fontScale, setFontScale] = useState<FontScale>(readFontScale)
+  const [overlayBlur, setOverlayBlur] = useState(readOverlayBlur)
   const [galleryAccess, setGalleryAccess] = useState<boolean | null>(null)
   const [galleryBusy, setGalleryBusy] = useState(false)
   const [lanInfo, setLanInfo] = useState<LanInfo | null>(null)
@@ -453,6 +465,18 @@ export default function SettingsPanel({
     applyAppearance(theme, next)
   }
 
+  function chooseFontScale(next: FontScale): void {
+    setFontScale(next)
+    saveFontScale(next)
+    applyFontScale(next)
+  }
+
+  function chooseOverlayBlur(next: boolean): void {
+    setOverlayBlur(next)
+    saveOverlayBlur(next)
+    applyOverlayBlur(next)
+  }
+
   function chooseTrashRetention(days: number): void {
     setTrashRetention(days)
     saveTrashRetentionDays(days)
@@ -467,10 +491,14 @@ export default function SettingsPanel({
 
   return (
     <div
-      className="settings-overlay"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose()
-      }}
+      className={embedded ? 'page-embed' : 'settings-overlay'}
+      onMouseDown={
+        embedded
+          ? undefined
+          : (event) => {
+              if (event.target === event.currentTarget) onClose()
+            }
+      }
     >
       <div className="settings-panel">
         <div className="settings-head">
@@ -711,6 +739,38 @@ export default function SettingsPanel({
                 跟随系统
               </button>
             </div>
+          </div>
+          <div className="settings-row">
+            <div>
+              <strong>界面字号</strong>
+              <p>整体放大或缩小界面文字，按钮与间距会一起适配；立即生效。</p>
+            </div>
+            <div className="settings-segment">
+              {FONT_SCALE_OPTIONS.map((option) => (
+                <button
+                  className={fontScale === option.value ? 'active' : ''}
+                  key={option.value}
+                  type="button"
+                  onClick={() => chooseFontScale(option.value)}
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="settings-row">
+            <div>
+              <strong>弹窗背景虚化</strong>
+              <p>关闭后弹窗只保留浅色遮罩，不再模糊背后的界面；大功能已改为页面，不受影响。</p>
+            </div>
+            <button
+              className={`settings-btn ${overlayBlur ? 'active' : ''}`}
+              type="button"
+              onClick={() => chooseOverlayBlur(!overlayBlur)}
+              aria-pressed={overlayBlur}
+            >
+              {overlayBlur ? '已开启' : '已关闭'}
+            </button>
           </div>
           <div className="settings-row">
             <div>

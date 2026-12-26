@@ -25,6 +25,7 @@ type Props = {
   onClose: () => void
   onOpenProfile: () => void
   onOpenEditor: (id: string) => void
+  embedded?: boolean
 }
 
 type Preview = { blob: Blob; url: string }
@@ -49,7 +50,7 @@ function aiFileName(text: string, label: string, index: number): string {
   return `AI_${clean || label}_${index + 1}.png`
 }
 
-export default function AiStudio({ onClose, onOpenProfile, onOpenEditor }: Props) {
+export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedded = false }: Props) {
   const saveExport = useLibrary((state) => state.saveExport)
   const addTag = useLibrary((state) => state.addTag)
   const notify = useLibrary((state) => state.notify)
@@ -439,10 +440,14 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor }: Props
 
   return (
     <div
-      className="settings-overlay"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !busy) onClose()
-      }}
+      className={embedded ? 'page-embed' : 'settings-overlay'}
+      onMouseDown={
+        embedded
+          ? undefined
+          : (event) => {
+              if (event.target === event.currentTarget && !busy) onClose()
+            }
+      }
     >
       <div className="settings-panel ai-studio-panel">
         <div className="settings-head">

@@ -80,8 +80,9 @@ type AssetGridProps = {
   showName: boolean
   selectedId: string | null
   selectedIds: string[]
+  swapSourceId?: string | null
   resetKey: string
-  onSelect: (id: string) => void
+  onSelect: (id: string, event: MouseEvent<HTMLButtonElement>) => void
   onColumnsChange: (columns: number) => void
   onPointerEnterCard: (id: string) => void
   onPointerDownCard: (event: PointerEvent<HTMLButtonElement>, id: string) => void
@@ -97,6 +98,7 @@ export default function AssetGrid({
   showName,
   selectedId,
   selectedIds,
+  swapSourceId = null,
   resetKey,
   onSelect,
   onColumnsChange,
@@ -220,7 +222,7 @@ export default function AssetGrid({
               <button
                 className={`card ${
                   (selectMode ? checked : selectedId === asset.id) ? 'selected' : ''
-                } ${selectMode ? 'selecting' : ''}`}
+                } ${selectMode ? 'selecting' : ''} ${swapSourceId === asset.id ? 'swap-source' : ''}`}
                 key={asset.id}
                 type="button"
                 title={asset.name}
@@ -229,7 +231,7 @@ export default function AssetGrid({
                 onPointerDown={(event) => onPointerDownCard(event, asset.id)}
                 onDragStart={(event) => onDragStartCard(event, asset.id)}
                 onContextMenu={(event) => onContextMenuCard(event, asset.id)}
-                onClick={() => onSelect(asset.id)}
+                onClick={(event) => onSelect(asset.id, event)}
               >
                 <Thumb id={asset.id} />
                 {showName && <span className="card-name">{asset.name}</span>}

@@ -5,23 +5,43 @@ export const TILE_SIZE_MIN = 96
 export const TILE_SIZE_MAX = 208
 export const TILE_SIZE_DEFAULT = 148
 
-export type SortKey = 'newest' | 'oldest' | 'name' | 'size' | 'used'
+export type SortKey = 'newest' | 'oldest' | 'name' | 'size' | 'used' | 'manual'
 
 export const SORT_OPTIONS: { value: SortKey; label: string }[] = [
   { value: 'newest', label: '最新' },
   { value: 'oldest', label: '最早' },
   { value: 'name', label: '名称' },
   { value: 'size', label: '体积' },
-  { value: 'used', label: '最常用' }
+  { value: 'used', label: '最常用' },
+  { value: 'manual', label: '手动排序' }
 ]
 
 function sortTime(asset: Asset): number {
   return asset.deletedAt ?? asset.createdAt
 }
 
-export function sortAssets(assets: Asset[], sort: SortKey): Asset[] {
+export function sortAssets(
+  assets: Asset[],
+  sort: SortKey,
+  manualOrder: string[] = []
+): Asset[] {
   const items = [...assets]
 
+  if (sort === 'manual') {
+    const index = new Map<string, number>()
+    manualOrder.forEach((id, position) => {
+      if (!index.has(id)) index.set(id, position)
+    })
+    const fallback = items.sort((a, b) => sortTime(b) - sortTime(a))
+    return fallback.sort((a, b) => {
+      const aIndex = index.get(a.id)
+      const bIndex = index.get(b.id)
+      if (aIndex !== undefined && bIndex !== undefined) return aIndex - bIndex
+      if (aIndex !== undefined) return -1
+      if (bIndex !== undefined) return 1
+      return 0
+    })
+  }
   if (sort === 'name') {
     return items.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
   }

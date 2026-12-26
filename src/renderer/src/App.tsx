@@ -3,11 +3,12 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type DragEvent,
   type MouseEvent,
   type PointerEvent
 } from 'react'
-import { CircleUserRound, ClipboardPaste, ChevronLeft, ChevronRight, Compass, Copy, FilePlus2, Film, FolderOpen, Grid3X3, Image as ImageIcon, LayoutGrid, Layers, Pencil, RotateCcw, Save, ScanText, Search, Settings, Share2, Sparkles, Star, Tag, Trash2, X, Activity } from 'lucide-react'
+import { CircleUserRound, CircleHelp, ClipboardPaste, ChevronLeft, ChevronRight, Compass, Copy, FilePlus2, Film, FolderOpen, Grid3X3, Image as ImageIcon, LayoutGrid, Layers, Pencil, RotateCcw, Save, ScanText, Search, Settings, Share2, Sparkles, Star, Tag, Trash2, X, Activity } from 'lucide-react'
 import { App as CapacitorApp } from '@capacitor/app'
 import AiStudio from './components/AiStudio'
 import AssetGrid from './components/AssetGrid'
@@ -23,8 +24,10 @@ import ProfilePage from './components/ProfilePage'
 import SettingsPanel from './components/SettingsPanel'
 import SidebarCollections from './components/SidebarCollections'
 import SimilarAssets from './components/SimilarAssets'
+import HelpPage from './components/HelpPage'
 import SimilarFinder from './components/SimilarFinder'
 import VideoGifDialog from './components/VideoGifDialog'
+import WindowTitleBar from './components/WindowTitleBar'
 import { applyMetadataPatch, createBackup, createManifest } from './lib/backup'
 import { maybeAutoBackup } from './lib/autoBackup'
 import { getOriginal } from './lib/db'
@@ -41,6 +44,7 @@ import {
   type SortKey
 } from './lib/grid'
 import { useLibrary } from './lib/library'
+import { readManualOrder, saveManualOrder, swapManualOrder } from './lib/manualOrder'
 import { startRealtime, stopRealtime, subscribeRealtime } from './lib/realtime'
 import {
   clearSearchHistory,
@@ -48,12 +52,14 @@ import {
   readAutoCollectGallery,
   readGalleryScanAt,
   readGalleryScope,
+  readPaneWidth,
   readSearchHistory,
   readShowCardName,
   rememberSearch,
   saveAutoCollectGallery,
   saveGalleryScope,
   saveGalleryScanAt,
+  savePaneWidth,
   saveShowCardName,
   type GalleryScope
 } from './lib/prefs'
@@ -72,6 +78,34 @@ import {
 import type { Asset } from './lib/types'
 import { isMobile, platform } from './platform'
 import type { PickedImage } from '@shared/types'
+
+const SIDEBAR_DEFAULT = 244
+const SIDEBAR_MIN = 196
+const SIDEBAR_MAX = 360
+const DETAIL_DEFAULT = 330
+const DETAIL_MIN = 270
+const DETAIL_MAX = 480
+const MAIN_MIN_WIDTH = 420
+
+function clampPaneWidth(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value))
+}
+
+type ToolView = 'settings' | 'ai' | 'health' | 'similar' | 'video-gif' | 'help'
+type AppView = 'library' | 'trash' | 'profile' | 'community' | ToolView
+const TOOL_VIEWS: ToolView[] = ['settings', 'ai', 'health', 'similar', 'video-gif', 'help']
+const PAGE_META: Record<ToolView, { title: string; subtitle: string }> = {
+  settings: { title: '设置', subtitle: '外观、收集、编辑与本地数据' },
+  ai: { title: 'AI 表情工坊', subtitle: '文生表情与参考图改图' },
+  health: { title: '表情包体检', subtitle: '检查尺寸、体积、动图时长与标签' },
+  similar: { title: '找相似', subtitle: '以图搜图与相似图整理' },
+  'video-gif': { title: '视频转 GIF', subtitle: '视频与 Motion Photo 转 GIF' },
+  help: { title: '使用说明', subtitle: '快速上手、快捷键与常见问题' }
+}
+
+function isToolView(value: AppView): value is ToolView {
+  return (TOOL_VIEWS as string[]).includes(value)
+}
 
 function useOriginalUrl(id: string | null): string | null {
   const [url, setUrl] = useState<string | null>(null)
@@ -816,7 +850,7 @@ export default function App() {
   const cloudSyncing = useLibrary((state) => state.cloudSyncing)
   const cloudError = useLibrary((state) => state.cloudError)
 
-  const [view, setView] = useState<'library' | 'trash' | 'profile' | 'community'>('library')
+  const [view, setView] = useState<AppView>('library')
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [query, setQuery] = useState('')
   const [favoriteOnly, setFavoriteOnly] = useState(false)
@@ -835,13 +869,15 @@ export default function App() {
   const [dragging, setDragging] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [pixelEditingId, setPixelEditingId] = useState<string | null>(null)
+  const [pickerMode, setPickerMode] = useState<'pixel' | null>(null)
   const [pixelQuick, setPixelQuick] = useState(false)
   const [pixelAnimated, setPixelAnimated] = useState(false)
-  const [settingsOpen, setSettingsOpen] = useState(false)
-  const [similarOpen, setSimilarOpen] = useState(false)
-  const [healthOpen, setHealthOpen] = useState(false)
-  const [aiOpen, setAiOpen] = useState(false)
-  const [videoGifOpen, setVideoGifOpen] = useState(false)
+  const [sidebarWidth, setSidebarWidth] = useState(() =>
+    clampPaneWidth(readPaneWidth('sidebar', SIDEBAR_DEFAULT), SIDEBAR_MIN, SIDEBAR_MAX)
+  )
+  const [detailWidth, setDetailWidth] = useState(() =>
+    clampPaneWidth(readPaneWidth('detail', DETAIL_DEFAULT), DETAIL_MIN, DETAIL_MAX)
+  )
   const [newCanvasOpen, setNewCanvasOpen] = useState(false)
   const [collectionsOpen, setCollectionsOpen] = useState(false)
   const [autoCollectGallery, setAutoCollectGallery] = useState(readAutoCollectGallery)
@@ -851,6 +887,8 @@ export default function App() {
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false)
   const [sort, setSort] = useState<SortKey>(readSort)
+  const [manualOrder, setManualOrder] = useState<string[]>(() => readManualOrder())
+  const [swapSourceId, setSwapSourceId] = useState<string | null>(null)
   const [tileSize, setTileSize] = useState<number>(() =>
     readTileSize(isMobile ? 104 : undefined)
   )
@@ -868,6 +906,29 @@ export default function App() {
   const dragPreparingRef = useRef(new Set<string>())
   const searchRef = useRef<HTMLInputElement>(null)
   const scanGalleryRef = useRef<() => Promise<void>>(async () => {})
+  const layoutRef = useRef({ sidebar: sidebarWidth, detail: detailWidth })
+  const pageReturnRef = useRef<'library' | 'trash' | 'profile' | 'community'>('library')
+
+  useEffect(() => {
+    layoutRef.current = { sidebar: sidebarWidth, detail: detailWidth }
+  }, [sidebarWidth, detailWidth])
+
+  useEffect(() => {
+    if (isMobile) return
+    function handleResize(): void {
+      const available = Math.max(SIDEBAR_MIN + DETAIL_MIN, window.innerWidth - MAIN_MIN_WIDTH)
+      let sidebar = layoutRef.current.sidebar
+      let detail = layoutRef.current.detail
+      if (sidebar + detail > available) {
+        detail = Math.max(DETAIL_MIN, available - sidebar)
+        if (sidebar + detail > available) sidebar = Math.max(SIDEBAR_MIN, available - detail)
+        setSidebarWidth(sidebar)
+        setDetailWidth(detail)
+      }
+    }
+    window.addEventListener('resize', handleResize)
+    return () => window.removeEventListener('resize', handleResize)
+  }, [])
 
   useEffect(() => {
     void load().then(() => maybeAutoSync())
@@ -1034,16 +1095,16 @@ export default function App() {
         setMenu(null)
         return
       }
-      if (settingsOpen) {
-        setSettingsOpen(false)
+      if (isToolView(view)) {
+        setView(pageReturnRef.current)
+        return
+      }
+      if (pickerMode) {
+        setPickerMode(null)
         return
       }
       if (newCanvasOpen) {
         setNewCanvasOpen(false)
-        return
-      }
-      if (aiOpen) {
-        setAiOpen(false)
         return
       }
       if (collectionsOpen) {
@@ -1073,7 +1134,7 @@ export default function App() {
       disposed = true
       if (handle) void handle.remove()
     }
-  }, [editingId, menu, settingsOpen, newCanvasOpen, aiOpen, collectionsOpen, selectedId, selectMode, view])
+  }, [editingId, menu, newCanvasOpen, collectionsOpen, selectedId, selectMode, pickerMode, view])
 
   useEffect(() => {
     const clear = () => endNativeAssetDrag()
@@ -1107,7 +1168,6 @@ export default function App() {
     const dispose = platform.onSharedImages((images) => {
       if (disposed) return
       setCollectionsOpen(false)
-      setSettingsOpen(false)
       setMenu(null)
       if (!editingId) setView('library')
       void importFiles(images)
@@ -1116,7 +1176,6 @@ export default function App() {
     void platform.takePendingShares().then((images) => {
       if (disposed || images.length === 0) return
       setCollectionsOpen(false)
-      setSettingsOpen(false)
       setView('library')
       void importFiles(images)
     })
@@ -1218,7 +1277,7 @@ export default function App() {
 
   useEffect(() => {
     async function handlePaste(event: ClipboardEvent) {
-      if (editingId || settingsOpen) return
+      if (editingId || isToolView(view)) return
       const droppedFiles = Array.from(event.clipboardData?.files ?? [])
       const itemFiles = Array.from(event.clipboardData?.items ?? [])
         .filter((item) => item.kind === 'file')
@@ -1243,7 +1302,7 @@ export default function App() {
 
     window.addEventListener('paste', handlePaste)
     return () => window.removeEventListener('paste', handlePaste)
-  }, [importFiles, editingId, settingsOpen])
+  }, [importFiles, editingId, view])
 
   const all = view === 'library' ? assets : trash
   const isSearching = query.trim().length > 0
@@ -1293,8 +1352,8 @@ export default function App() {
       return matchesSearchTokens(asset, parsed.tokens)
     })
 
-    return sortAssets(items, sort)
-  }, [all, view, favoriteOnly, collectionFilter, tagFilter, query, sort])
+    return sortAssets(items, sort, manualOrder)
+  }, [all, view, favoriteOnly, collectionFilter, tagFilter, query, sort, manualOrder])
 
   const gridResetKey = `${view}|${query.trim().toLowerCase()}|${favoriteOnly}|${
     collectionFilter ?? ''
@@ -1334,10 +1393,21 @@ export default function App() {
         return
       }
 
-      if (editingId || settingsOpen || menu) return
+      if (editingId || isToolView(view) || menu) return
 
       if (event.key === 'Escape') {
         if (isEditable(event.target)) return
+        if (pickerMode) {
+          event.preventDefault()
+          setPickerMode(null)
+          return
+        }
+        if (selectMode) {
+          event.preventDefault()
+          setSelectMode(false)
+          setSelectedIds([])
+          return
+        }
         if (selectedId) {
           event.preventDefault()
           setSelectedId(null)
@@ -1375,7 +1445,7 @@ export default function App() {
 
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [filtered, selectedId, view, editingId, settingsOpen, menu, selectMode, gridColumns])
+  }, [filtered, selectedId, view, editingId, menu, selectMode, pickerMode, gridColumns])
 
   const menuAsset = menu
     ? all.find((asset) => asset.id === menu.assetId) ?? null
@@ -1430,7 +1500,22 @@ export default function App() {
     setConfirmTagDelete(null)
   }
 
+  function openPage(next: ToolView): void {
+    if (!isToolView(view)) {
+      pageReturnRef.current = view as 'library' | 'trash' | 'profile' | 'community'
+    }
+    setSwapSourceId(null)
+    setPickerMode(null)
+    setView(next)
+  }
+
+  function closePage(): void {
+    setView(pageReturnRef.current)
+  }
+
   function switchView(next: 'library' | 'trash' | 'profile' | 'community') {
+    setSwapSourceId(null)
+    setPickerMode(null)
     setView(next)
     setSelectedId(null)
     setCollectionFilter(null)
@@ -1442,6 +1527,8 @@ export default function App() {
   }
 
   function selectCollection(id: string | null) {
+    setSwapSourceId(null)
+    setPickerMode(null)
     setView('library')
     setSelectedId(null)
     setCollectionFilter(id)
@@ -1460,7 +1547,7 @@ export default function App() {
   }
 
   function handleDragOver(event: DragEvent<HTMLElement>) {
-    if (editingId || settingsOpen) return
+    if (editingId || isToolView(view)) return
     if (hasFrameDrag(event.dataTransfer)) {
       event.preventDefault()
       setDragging(false)
@@ -1484,7 +1571,7 @@ export default function App() {
   }
 
   async function handleDrop(event: DragEvent<HTMLElement>) {
-    if (editingId || settingsOpen) return
+    if (editingId || isToolView(view)) return
     if (hasFrameDrag(event.dataTransfer)) {
       event.preventDefault()
       setDragging(false)
@@ -1594,6 +1681,86 @@ export default function App() {
     setPixelEditingId(id)
   }
 
+  function openPixelPicker(): void {
+    const staticCount = assets.filter((asset) => asset.type !== 'animated').length
+    if (staticCount === 0) {
+      notify(
+        assets.length > 0
+          ? '当前图库只有动图，请在详情页点「像素化」逐帧处理'
+          : '图库还是空的，先导入一张图片再来像素工坊'
+      )
+      return
+    }
+    setView('library')
+    setSelectedId(null)
+    setSwapSourceId(null)
+    setSelectMode(false)
+    setSelectedIds([])
+    setPickerMode('pixel')
+  }
+
+  function enterToolbox(): void {
+    setView('library')
+    setSelectedId(null)
+    setSwapSourceId(null)
+    setPickerMode(null)
+    setSelectMode(true)
+    setSelectedIds([])
+  }
+
+  function startPaneResize(kind: 'sidebar' | 'detail', event: PointerEvent<HTMLDivElement>): void {
+    if (isMobile) return
+    event.preventDefault()
+    const startX = event.clientX
+    const startSidebar = sidebarWidth
+    const startDetail = detailWidth
+    let nextWidth = kind === 'sidebar' ? startSidebar : startDetail
+    const onMove = (moveEvent: WindowEventMap['pointermove']): void => {
+      if (kind === 'sidebar') {
+        const maxByWindow = Math.max(
+          SIDEBAR_MIN,
+          window.innerWidth - MAIN_MIN_WIDTH - detailWidth
+        )
+        nextWidth = clampPaneWidth(
+          startSidebar + (moveEvent.clientX - startX),
+          SIDEBAR_MIN,
+          Math.min(SIDEBAR_MAX, maxByWindow)
+        )
+        setSidebarWidth(nextWidth)
+      } else {
+        const maxByWindow = Math.max(
+          DETAIL_MIN,
+          window.innerWidth - MAIN_MIN_WIDTH - sidebarWidth
+        )
+        nextWidth = clampPaneWidth(
+          startDetail - (moveEvent.clientX - startX),
+          DETAIL_MIN,
+          Math.min(DETAIL_MAX, maxByWindow)
+        )
+        setDetailWidth(nextWidth)
+      }
+    }
+    const onUp = (): void => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      document.body.classList.remove('resizing')
+      savePaneWidth(kind, nextWidth)
+    }
+    document.body.classList.add('resizing')
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+  }
+
+  function resetPaneWidth(kind: 'sidebar' | 'detail'): void {
+    if (kind === 'sidebar') {
+      setSidebarWidth(SIDEBAR_DEFAULT)
+      savePaneWidth('sidebar', SIDEBAR_DEFAULT)
+    } else {
+      setDetailWidth(DETAIL_DEFAULT)
+      savePaneWidth('detail', DETAIL_DEFAULT)
+    }
+  }
+
   function trimDragCache(): void {
     const cache = dragCacheRef.current
     while (cache.size > 80) {
@@ -1694,6 +1861,65 @@ export default function App() {
     for (const targetId of ids) {
       const asset = all.find((item) => item.id === targetId)
       if (asset) void prepareDragPayload(asset)
+    }
+  }
+
+  function handleManualSwap(id: string): void {
+    const asset = assets.find((item) => item.id === id)
+    if (!asset) return
+    if (!swapSourceId) {
+      const nextOrder = sortAssets(assets, sort, manualOrder).map((item) => item.id)
+      saveManualOrder(nextOrder)
+      setManualOrder(nextOrder)
+      if (sort !== 'manual') {
+        setSort('manual')
+        rememberSort('manual')
+      }
+      setSelectedId(null)
+      setSwapSourceId(id)
+      notify(`已标记「${asset.name}」，再 Shift + 点击另一张图片交换顺序`)
+      return
+    }
+    if (swapSourceId === id) {
+      setSwapSourceId(null)
+      notify('已取消交换')
+      return
+    }
+    const sourceAsset = assets.find((item) => item.id === swapSourceId)
+    const baseOrder = sortAssets(assets, sort, manualOrder).map((item) => item.id)
+    const nextOrder = swapManualOrder(baseOrder, swapSourceId, id)
+    saveManualOrder(nextOrder)
+    setManualOrder(nextOrder)
+    if (sort !== 'manual') {
+      setSort('manual')
+      rememberSort('manual')
+    }
+    setSwapSourceId(null)
+    notify(`已交换「${sourceAsset?.name ?? '图片'}」与「${asset.name}」的顺序`)
+  }
+
+  function handleCardSelect(id: string, event: MouseEvent<HTMLButtonElement>): void {
+    if (pickerMode === 'pixel' && view === 'library' && !selectMode) {
+      const asset = assets.find((item) => item.id === id)
+      if (!asset) return
+      if (asset.type === 'animated') {
+        notify('动图请在详情页点「像素化」逐帧处理')
+        return
+      }
+      setPickerMode(null)
+      handlePixelEdit(id)
+      return
+    }
+    if (event.shiftKey && !selectMode && view === 'library') {
+      event.preventDefault()
+      handleManualSwap(id)
+      return
+    }
+    if (selectMode) {
+      toggleSelect(id)
+    } else {
+      if (swapSourceId) setSwapSourceId(null)
+      setSelectedId(id)
     }
   }
 
@@ -1819,16 +2045,27 @@ export default function App() {
     saveGalleryScope(value)
   }
 
+  const showDetail = (view === 'library' || view === 'trash') && Boolean(selected)
+
   return (
     <div
       className="app"
       data-runtime={platform.runtime}
       data-mobile={isMobile ? 'true' : 'false'}
+      data-electron-titlebar={platform.runtime === 'desktop' ? 'true' : 'false'}
       data-profile={view === 'profile' || view === 'community' ? 'true' : 'false'}
+      data-detail={showDetail ? 'true' : 'false'}
+      style={
+        {
+          '--sidebar-w': `${sidebarWidth}px`,
+          '--detail-w': `${detailWidth}px`
+        } as CSSProperties
+      }
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
+      {platform.runtime === 'desktop' && <WindowTitleBar />}
       {!isMobile && (
       <aside className="sidebar">
         <div className="brand">
@@ -1839,81 +2076,171 @@ export default function App() {
           </span>
         </div>
 
-        <nav className="nav">
-          <button
-            className={`nav-item ${view === 'library' ? 'active' : ''}`}
-            type="button"
-            onClick={() => switchView('library')}
-          >
-            <ImageIcon size={16} />
-            图库
-            <span className="nav-count">{assets.length}</span>
-          </button>
-          <SidebarCollections
-            activeId={collectionFilter}
-            onSelect={selectCollection}
-            dropEnabled={view === 'library'}
-          />
-          <button
-            className={`nav-item ${view === 'trash' ? 'active' : ''} ${
-              trashDragOver && view === 'library' ? 'drag-over' : ''
-            }`}
-            type="button"
-            onClick={() => switchView('trash')}
-            onDragOver={(event) => {
-              if (view !== 'library' || !hasDraggableAsset(event.dataTransfer)) return
-              event.preventDefault()
-              event.dataTransfer.dropEffect = 'move'
-              setTrashDragOver(true)
-            }}
-            onDragLeave={() => setTrashDragOver(false)}
-            onDrop={(event) => {
-              const ids = readDraggableAssetIds(event.dataTransfer)
-              setTrashDragOver(false)
-              if (view !== 'library' || ids.length === 0) return
-              event.preventDefault()
-              if (selectMode) {
-                setSelectMode(false)
-                setSelectedIds([])
-              }
-              void batchTrash(ids)
-            }}
-          >
-            <Trash2 size={16} />
-            回收站
-            <span className="nav-count">{trash.length}</span>
-          </button>
-          <button
-            className={`nav-item ${view === 'community' ? 'active' : ''}`}
-            type="button"
-            onClick={() => switchView('community')}
-          >
-            <Compass size={16} />
-            社区
-          </button>
-          <button
-            className={`nav-item ${view === 'profile' ? 'active' : ''}`}
-            type="button"
-            onClick={() => switchView('profile')}
-          >
-            <CircleUserRound size={16} />
-            我的
-          </button>
-        </nav>
+        <div className="nav-scroll">
+          <nav className="nav">
+            <span className="nav-section-label">图库</span>
+            <button
+              className={`nav-item ${view === 'library' ? 'active' : ''}`}
+              type="button"
+              onClick={() => switchView('library')}
+            >
+              <ImageIcon size={16} />
+              图库
+              <span className="nav-count">{assets.length}</span>
+            </button>
+            <SidebarCollections
+              activeId={collectionFilter}
+              onSelect={selectCollection}
+              dropEnabled={view === 'library'}
+            />
+            <button
+              className={`nav-item ${view === 'trash' ? 'active' : ''} ${
+                trashDragOver && view === 'library' ? 'drag-over' : ''
+              }`}
+              type="button"
+              onClick={() => switchView('trash')}
+              onDragOver={(event) => {
+                if (view !== 'library' || !hasDraggableAsset(event.dataTransfer)) return
+                event.preventDefault()
+                event.dataTransfer.dropEffect = 'move'
+                setTrashDragOver(true)
+              }}
+              onDragLeave={() => setTrashDragOver(false)}
+              onDrop={(event) => {
+                const ids = readDraggableAssetIds(event.dataTransfer)
+                setTrashDragOver(false)
+                if (view !== 'library' || ids.length === 0) return
+                event.preventDefault()
+                if (selectMode) {
+                  setSelectMode(false)
+                  setSelectedIds([])
+                }
+                void batchTrash(ids)
+              }}
+            >
+              <Trash2 size={16} />
+              回收站
+              <span className="nav-count">{trash.length}</span>
+            </button>
+
+            <span className="nav-section-label">创作</span>
+            <button
+              className={`nav-item ${view === 'ai' ? 'active' : ''}`}
+              type="button"
+              onClick={() => openPage('ai')}
+              title="AI 表情工坊：文生表情与参考图改图"
+            >
+              <Sparkles size={16} />
+              AI 工坊
+            </button>
+            <button
+              className={`nav-item ${pickerMode === 'pixel' || pixelEditingId ? 'active' : ''}`}
+              type="button"
+              onClick={openPixelPicker}
+              title="在图库里选一张静态表情进入像素工坊"
+            >
+              <Grid3X3 size={16} />
+              像素工坊
+            </button>
+            <button
+              className={`nav-item ${view === 'library' && selectMode ? 'active' : ''}`}
+              type="button"
+              onClick={enterToolbox}
+              title="进入图库多选模式，选好图片后使用拼图、套图、动图与批量处理"
+            >
+              <LayoutGrid size={16} />
+              批量工具
+            </button>
+            <button
+              className={`nav-item ${newCanvasOpen ? 'active' : ''}`}
+              type="button"
+              onClick={() => {
+                setView('library')
+                setNewCanvasOpen(true)
+              }}
+            >
+              <FilePlus2 size={16} />
+              新建空白
+            </button>
+            <button
+              className={`nav-item ${view === 'video-gif' ? 'active' : ''}`}
+              type="button"
+              onClick={() => openPage('video-gif')}
+            >
+              <Film size={16} />
+              视频转 GIF
+            </button>
+
+            <span className="nav-section-label">工具</span>
+            <button
+              className={`nav-item ${view === 'health' ? 'active' : ''}`}
+              type="button"
+              onClick={() => openPage('health')}
+            >
+              <Activity size={16} />
+              表情包体检
+            </button>
+            <button
+              className={`nav-item ${view === 'similar' ? 'active' : ''}`}
+              type="button"
+              onClick={() => openPage('similar')}
+            >
+              <Search size={16} />
+              找相似
+            </button>
+
+            <span className="nav-section-label">其他</span>
+            <button
+              className={`nav-item ${view === 'community' ? 'active' : ''}`}
+              type="button"
+              onClick={() => switchView('community')}
+            >
+              <Compass size={16} />
+              社区
+            </button>
+            <button
+              className={`nav-item ${view === 'profile' ? 'active' : ''}`}
+              type="button"
+              onClick={() => switchView('profile')}
+            >
+              <CircleUserRound size={16} />
+              我的
+            </button>
+          </nav>
+        </div>
 
         <div className="sidebar-foot">
           <button
-            className="nav-item"
+            className={`nav-item ${view === 'help' ? 'active' : ''}`}
             type="button"
-            onClick={() => setSettingsOpen(true)}
+            onClick={() => openPage('help')}
+            title="使用说明、快捷键与常见问题"
+          >
+            <CircleHelp size={16} />
+            使用说明
+          </button>
+          <button
+            className={`nav-item ${view === 'settings' ? 'active' : ''}`}
+            type="button"
+            onClick={() => openPage('settings')}
           >
             <Settings size={16} />
             设置
           </button>
           <span className="version">v0.0.1 · {platform.label}</span>
-          <span className="sidebar-tip">拖卡片可发送到其他应用 · 按住 Shift 拖到合集/回收站整理</span>
         </div>
       </aside>
+      )}
+
+      {!isMobile && (
+        <div
+          className="pane-resizer pane-resizer-sidebar"
+          role="separator"
+          aria-orientation="vertical"
+          title="拖动调整侧边栏宽度，双击恢复默认"
+          onPointerDown={(event) => startPaneResize('sidebar', event)}
+          onDoubleClick={() => resetPaneWidth('sidebar')}
+        />
       )}
 
       {isMobile && (
@@ -1975,7 +2302,23 @@ export default function App() {
 
       <main className="main">
         <header className={`topbar ${view === 'profile' || view === 'community' ? 'profile-topbar' : ''}`}>
-          {view === 'profile' ? (
+          {isToolView(view) ? (
+            <>
+              <button
+                className="page-back-btn"
+                type="button"
+                onClick={closePage}
+                title="返回上一页"
+              >
+                <ChevronLeft size={17} />
+                返回
+              </button>
+              <div className="profile-topbar-copy">
+                <strong>{PAGE_META[view].title}</strong>
+                <small>{PAGE_META[view].subtitle}</small>
+              </div>
+            </>
+          ) : view === 'profile' ? (
             <>
               <div className="profile-topbar-copy">
                 <strong>我的</strong>
@@ -1984,7 +2327,7 @@ export default function App() {
               <button
                 className="filter-btn"
                 type="button"
-                onClick={() => setSettingsOpen(true)}
+                onClick={() => openPage('settings')}
               >
                 <Settings size={14} />
                 应用设置
@@ -2049,51 +2392,55 @@ export default function App() {
               </div>
             )}
           </div>
-          <button
-            className="filter-btn"
-            type="button"
-            onClick={() => setAiOpen(true)}
-            title="AI 表情工坊：描述一句，生成表情候选并自动去底、描边"
-          >
-            <Sparkles size={14} />
-            AI 工坊
-          </button>
-          <button
-            className="filter-btn"
-            type="button"
-            onClick={() => setNewCanvasOpen(true)}
-            title="新建一张空白表情"
-          >
-            <FilePlus2 size={14} />
-            新建
-          </button>
-          <button
-            className="filter-btn"
-            type="button"
-            onClick={() => setSimilarOpen(true)}
-            title="以图搜图 / 整理相似表情"
-          >
-            <Search size={14} />
-            找相似
-          </button>
-          <button
-            className="filter-btn"
-            type="button"
-            onClick={() => setHealthOpen(true)}
-            title="检查不是 1:1、超过 500KB、GIF 超 3 秒、无标签等问题"
-          >
-            <Activity size={14} />
-            体检
-          </button>
-          <button
-            className="filter-btn"
-            type="button"
-            onClick={() => setVideoGifOpen(true)}
-            title="视频 / Motion Photo 转 GIF"
-          >
-            <Film size={14} />
-            视频
-          </button>
+          {isMobile && (
+            <>
+              <button
+                className="filter-btn"
+                type="button"
+                onClick={() => openPage('ai')}
+                title="AI 表情工坊：描述一句，生成表情候选并自动去底、描边"
+              >
+                <Sparkles size={14} />
+                AI 工坊
+              </button>
+              <button
+                className="filter-btn"
+                type="button"
+                onClick={() => setNewCanvasOpen(true)}
+                title="新建一张空白表情"
+              >
+                <FilePlus2 size={14} />
+                新建
+              </button>
+              <button
+                className="filter-btn"
+                type="button"
+                onClick={() => openPage('similar')}
+                title="以图搜图 / 整理相似表情"
+              >
+                <Search size={14} />
+                找相似
+              </button>
+              <button
+                className="filter-btn"
+                type="button"
+                onClick={() => openPage('health')}
+                title="检查不是 1:1、超过 500KB、GIF 超 3 秒、无标签等问题"
+              >
+                <Activity size={14} />
+                体检
+              </button>
+              <button
+                className="filter-btn"
+                type="button"
+                onClick={() => openPage('video-gif')}
+                title="视频 / Motion Photo 转 GIF"
+              >
+                <Film size={14} />
+                视频
+              </button>
+            </>
+          )}
           {platform.capabilities.clipboardImage && (
             <button
               className="icon-button"
@@ -2127,18 +2474,74 @@ export default function App() {
               ? 'profile-content'
               : view === 'community'
                 ? 'community-content'
-                : ''
+                : isToolView(view)
+                  ? 'page-content'
+                  : ''
           }`}
         >
-          {view === 'profile' ? (
-            <ProfilePage onOpenSettings={() => setSettingsOpen(true)} />
+          {isToolView(view) ? (
+            view === 'settings' ? (
+              <SettingsPanel
+                embedded
+                onClose={closePage}
+                showCardName={showCardName}
+                onShowCardNameChange={(value) => {
+                  saveShowCardName(value)
+                  setShowCardName(value)
+                }}
+                onHotkeyChange={setClipboardHotkey}
+                autoCollectGallery={autoCollectGallery}
+                onAutoCollectChange={handleAutoCollectChange}
+                galleryScope={galleryScope}
+                onGalleryScopeChange={handleGalleryScopeChange}
+                onScanGallery={() => scanRecentGallery(true)}
+              />
+            ) : view === 'ai' ? (
+              <AiStudio
+                embedded
+                onClose={closePage}
+                onOpenProfile={() => switchView('profile')}
+                onOpenEditor={(id) => {
+                  setView('library')
+                  setSelectMode(false)
+                  setSelectedIds([])
+                  setQuery('')
+                  setFavoriteOnly(false)
+                  setTagFilter(null)
+                  setCollectionFilter(null)
+                  setSelectedId(id)
+                  setEditingId(id)
+                }}
+              />
+            ) : view === 'health' ? (
+              <HealthPanel embedded onClose={closePage} />
+            ) : view === 'similar' ? (
+              <SimilarFinder
+                embedded
+                onClose={closePage}
+                onOpenAsset={(id) => {
+                  setView('library')
+                  setSelectedId(id)
+                }}
+              />
+            ) : view === 'help' ? (
+              <HelpPage />
+            ) : (
+              <VideoGifDialog
+                embedded
+                onClose={closePage}
+                onCreated={(id) => handleSaved(id)}
+              />
+            )
+          ) : view === 'profile' ? (
+            <ProfilePage onOpenSettings={() => openPage('settings')} />
           ) : view === 'community' ? (
             <CommunityPage onOpenProfile={() => switchView('profile')} />
           ) : loading ? (
             <div className="hint">正在读取图库…</div>
           ) : (
             <>
-              {selectMode && (view === 'library' || view === 'trash') ? (
+              {selectMode && (view === 'library' || view === 'trash') && (
                 <BatchBar
                   selectedIds={selectedIds}
                   filteredIds={filtered.map((asset) => asset.id)}
@@ -2160,8 +2563,18 @@ export default function App() {
                     handleSaved(id)
                   }}
                 />
-              ) : (
-                <div className="grid-head">
+              )}
+              {view === 'library' && pickerMode === 'pixel' && (
+                <div className="picker-banner">
+                  <span>
+                    <strong>像素工坊</strong>：点击一张静态表情进入像素工坊（动图请到详情页逐帧像素化）；搜索与筛选照常可用。
+                  </span>
+                  <button className="filter-btn" type="button" onClick={() => setPickerMode(null)}>
+                    取消选择
+                  </button>
+                </div>
+              )}
+              <div className="grid-head">
                   <span>
                     {view === 'trash'
                       ? '回收站'
@@ -2174,7 +2587,10 @@ export default function App() {
                     <select
                       className="sort-select"
                       value={sort}
-                      onChange={(event) => setSort(event.target.value as SortKey)}
+                      onChange={(event) => {
+                        setSwapSourceId(null)
+                        setSort(event.target.value as SortKey)
+                      }}
                       aria-label="排序方式"
                       title="排序方式"
                     >
@@ -2184,6 +2600,11 @@ export default function App() {
                         </option>
                       ))}
                     </select>
+                    {sort === 'manual' && view === 'library' && (
+                      <span className="manual-sort-hint" title="Shift + 点击两张图片交换顺序">
+                        Shift + 点击两张图片交换顺序
+                      </span>
+                    )}
                     <label className="tile-control" title={`缩略图大小 ${tileSize}px`}>
                       <LayoutGrid size={11} />
                       <input
@@ -2223,34 +2644,41 @@ export default function App() {
                             ? `标签 · ${tagFilter}`
                             : `标签${libraryTags.length > 0 ? ` ${libraryTags.length}` : ''}`}
                         </button>
-                        <button
-                          className="filter-btn"
-                          type="button"
-                          onClick={() => {
-                            setSelectMode(true)
-                            setSelectedId(null)
-                            setSelectedIds([])
-                          }}
-                          disabled={filtered.length === 0}
-                        >
-                          选择
-                        </button>
+                        {!selectMode && (
+                          <button
+                            className="filter-btn"
+                            type="button"
+                            onClick={() => {
+                              setSwapSourceId(null)
+                              setPickerMode(null)
+                              setSelectMode(true)
+                              setSelectedId(null)
+                              setSelectedIds([])
+                            }}
+                            disabled={filtered.length === 0}
+                            title="多选后可批量加标签、收藏、拼图、做套图 / 动图或批量处理"
+                          >
+                            多选
+                          </button>
+                        )}
                       </>
                     )}
                     {view === 'trash' && (
                       <>
-                        <button
-                          className="filter-btn"
-                          type="button"
-                          onClick={() => {
-                            setSelectMode(true)
-                            setSelectedId(null)
-                            setSelectedIds([])
-                          }}
-                          disabled={trash.length === 0}
-                        >
-                          选择
-                        </button>
+                        {!selectMode && (
+                          <button
+                            className="filter-btn"
+                            type="button"
+                            onClick={() => {
+                              setSelectMode(true)
+                              setSelectedId(null)
+                              setSelectedIds([])
+                            }}
+                            disabled={trash.length === 0}
+                          >
+                            多选
+                          </button>
+                        )}
                         <button
                           className={`filter-btn danger ${confirmEmptyTrash ? 'confirming' : ''}`}
                           type="button"
@@ -2285,9 +2713,8 @@ export default function App() {
                     )}
                   </div>
                 </div>
-              )}
 
-              {view === 'library' && !selectMode && tagPanelOpen && (
+              {view === 'library' && tagPanelOpen && (
                 <div className="tag-filter">
                   <div className="tag-filter-head">
                     <span>标签筛选 · {libraryTags.length} 个</span>
@@ -2460,11 +2887,9 @@ export default function App() {
                   showName={showCardName}
                   selectedId={selectedId}
                   selectedIds={selectedIds}
+                  swapSourceId={swapSourceId}
                   resetKey={gridResetKey}
-                  onSelect={(id) => {
-                    if (selectMode) toggleSelect(id)
-                    else setSelectedId(id)
-                  }}
+                  onSelect={handleCardSelect}
                   onColumnsChange={setGridColumns}
                   onPointerEnterCard={handleCardPointerEnter}
                   onPointerDownCard={handleCardPointerDown}
@@ -2477,7 +2902,7 @@ export default function App() {
         </section>
       </main>
 
-      {view !== 'profile' && view !== 'community' && (selected ? (
+      {showDetail && selected && (
         <DetailPanel
           asset={selected}
           inTrash={view === 'trash'}
@@ -2492,21 +2917,18 @@ export default function App() {
           onRestore={handleRestore}
           onOpenAsset={(id) => setSelectedId(id)}
         />
-      ) : isMobile ? null : (
-        <aside className="detail detail-placeholder">
-          <div className="detail-head">
-            <span className="detail-heading">详情</span>
-          </div>
-          <div className="detail-empty">
-            <ImageIcon size={22} />
-            <p>
-              选一张表情包
-              <br />
-              查看详情与操作
-            </p>
-          </div>
-        </aside>
-      ))}
+      )}
+
+      {showDetail && !isMobile && (
+        <div
+          className="pane-resizer pane-resizer-detail"
+          role="separator"
+          aria-orientation="vertical"
+          title="拖动调整详情栏宽度，双击恢复默认"
+          onPointerDown={(event) => startPaneResize('detail', event)}
+          onDoubleClick={() => resetPaneWidth('detail')}
+        />
+      )}
 
       {menu && menuAsset && (
         <AssetMenu
@@ -2518,6 +2940,15 @@ export default function App() {
           onEdit={handleEdit}
           onDelete={handleDelete}
           onRestore={handleRestore}
+          onMultiSelect={(id) => {
+            setMenu(null)
+            setView('library')
+            setSelectedId(null)
+            setSwapSourceId(null)
+            setPickerMode(null)
+            setSelectMode(true)
+            setSelectedIds([id])
+          }}
         />
       )}
 
@@ -2605,67 +3036,7 @@ export default function App() {
         />
       )}
 
-      {settingsOpen && (
-        <SettingsPanel
-          onClose={() => setSettingsOpen(false)}
-          showCardName={showCardName}
-          onShowCardNameChange={(value) => {
-            saveShowCardName(value)
-            setShowCardName(value)
-          }}
-          onHotkeyChange={setClipboardHotkey}
-          autoCollectGallery={autoCollectGallery}
-          onAutoCollectChange={handleAutoCollectChange}
-          galleryScope={galleryScope}
-          onGalleryScopeChange={handleGalleryScopeChange}
-          onScanGallery={() => scanRecentGallery(true)}
-        />
-      )}
 
-      {similarOpen && (
-        <SimilarFinder
-          onClose={() => setSimilarOpen(false)}
-          onOpenAsset={(id) => {
-            setSimilarOpen(false)
-            setView('library')
-            setSelectedId(id)
-          }}
-        />
-      )}
-
-      {healthOpen && <HealthPanel onClose={() => setHealthOpen(false)} />}
-
-      {videoGifOpen && (
-        <VideoGifDialog
-          onClose={() => setVideoGifOpen(false)}
-          onCreated={(id) => {
-            setVideoGifOpen(false)
-            handleSaved(id)
-          }}
-        />
-      )}
-
-      {aiOpen && (
-        <AiStudio
-          onClose={() => setAiOpen(false)}
-          onOpenProfile={() => {
-            setAiOpen(false)
-            switchView('profile')
-          }}
-          onOpenEditor={(id) => {
-            setAiOpen(false)
-            setView('library')
-            setSelectMode(false)
-            setSelectedIds([])
-            setQuery('')
-            setFavoriteOnly(false)
-            setTagFilter(null)
-            setCollectionFilter(null)
-            setSelectedId(id)
-            setEditingId(id)
-          }}
-        />
-      )}
     </div>
   )
 }

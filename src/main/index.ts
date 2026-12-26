@@ -598,6 +598,8 @@ function createWindow(): void {
     minWidth: 960,
     minHeight: 620,
     show: false,
+    frame: false,
+    icon: trayIconPath(),
     title: 'HappyEmoji',
     backgroundColor: '#f7f4ee',
     autoHideMenuBar: true,
@@ -610,6 +612,8 @@ function createWindow(): void {
   })
 
   mainWindow = window
+  window.on('maximize', () => window.webContents.send('window:maximized', true))
+  window.on('unmaximize', () => window.webContents.send('window:maximized', false))
   window.on('ready-to-show', () => {
     if (!startHidden) window.show()
   })
@@ -651,6 +655,19 @@ function createWindow(): void {
 
 app.whenReady().then(() => {
   Menu.setApplicationMenu(null)
+  ipcMain.handle('window:minimize', () => {
+    mainWindow?.minimize()
+  })
+  ipcMain.handle('window:toggle-maximize', () => {
+    if (!mainWindow) return false
+    if (mainWindow.isMaximized()) mainWindow.unmaximize()
+    else mainWindow.maximize()
+    return mainWindow.isMaximized()
+  })
+  ipcMain.handle('window:close', () => {
+    mainWindow?.close()
+  })
+  ipcMain.handle('window:is-maximized', () => mainWindow?.isMaximized() ?? false)
   ipcMain.handle('dialog:pick-images', pickImages)
   ipcMain.handle('ocr:recognize', (_event, data: Uint8Array) => recognizeImage(data))
   ipcMain.handle('dialog:save-library', saveLibrary)

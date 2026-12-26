@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Film, LayoutGrid, Type } from 'lucide-react'
+import { Film, LayoutGrid, Type, X } from 'lucide-react'
 import { useLibrary } from '../lib/library'
 import BatchPanel from './BatchPanel'
 import CollageDialog from './CollageDialog'
@@ -159,8 +159,14 @@ export default function BatchBar({
               </button>
             </>
           )}
-          <button className="batch-btn ghost" type="button" onClick={onDone}>
-            完成
+          <button
+            className="batch-btn ghost exit"
+            type="button"
+            onClick={onDone}
+            title="退出多选（Esc）"
+          >
+            <X size={12} />
+            退出多选
           </button>
         </div>
 

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Copy, Pencil, RotateCcw, Save, Share2, Star, Trash2 } from 'lucide-react'
+import { Copy, Layers, Pencil, RotateCcw, Save, Share2, Star, Trash2 } from 'lucide-react'
 import { useLibrary } from '../lib/library'
 import type { Asset } from '../lib/types'
 import {
@@ -21,6 +21,7 @@ type Props = {
   onEdit: (id: string) => void
   onDelete: (id: string) => void
   onRestore: (id: string) => void
+  onMultiSelect?: (id: string) => void
 }
 
 export default function AssetMenu({
@@ -31,7 +32,8 @@ export default function AssetMenu({
   onClose,
   onEdit,
   onDelete,
-  onRestore
+  onRestore,
+  onMultiSelect
 }: Props) {
   const toggleFavorite = useLibrary((state) => state.toggleFavorite)
   const recordUsage = useLibrary((state) => state.recordUsage)
@@ -172,6 +174,20 @@ export default function AssetMenu({
         >
           <Star size={13} fill={asset.favorite ? 'currentColor' : 'none'} />
           {asset.favorite ? '取消收藏' : '收藏'}
+        </button>
+      )}
+
+      {!inTrash && onMultiSelect && (
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            onClose()
+            onMultiSelect(asset.id)
+          }}
+        >
+          <Layers size={13} />
+          多选 / 批量操作
         </button>
       )}
 

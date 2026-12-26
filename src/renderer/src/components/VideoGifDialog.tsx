@@ -8,6 +8,7 @@ import { extractMotionPhotoVideo, videoMimeForName } from '../lib/video'
 type Props = {
   onClose: () => void
   onCreated: (id: string) => void
+  embedded?: boolean
 }
 
 type VideoInfo = {
@@ -71,7 +72,7 @@ function seekVideo(video: HTMLVideoElement, time: number): Promise<void> {
   })
 }
 
-export default function VideoGifDialog({ onClose, onCreated }: Props) {
+export default function VideoGifDialog({ onClose, onCreated, embedded = false }: Props) {
   const saveExport = useLibrary((state) => state.saveExport)
   const notify = useLibrary((state) => state.notify)
 
@@ -265,10 +266,14 @@ export default function VideoGifDialog({ onClose, onCreated }: Props) {
 
   return (
     <div
-      className="settings-overlay"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !busy) onClose()
-      }}
+      className={embedded ? 'page-embed' : 'settings-overlay'}
+      onMouseDown={
+        embedded
+          ? undefined
+          : (event) => {
+              if (event.target === event.currentTarget && !busy) onClose()
+            }
+      }
     >
       <div className="settings-panel video-gif-panel">
         <div className="settings-head">

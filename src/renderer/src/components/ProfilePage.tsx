@@ -363,16 +363,10 @@ export default function ProfilePage({ onOpenSettings }: Props) {
   return (
     <div className="profile-page">
       <section className="profile-hero">
-        <div className="profile-hero-glow" aria-hidden="true" />
-        <div className="profile-hero-mark" aria-hidden="true">
-          我
-        </div>
-
         <div className={`profile-avatar ${isImageAvatar(savedAvatar) ? 'has-image' : ''}`}>
           <AvatarFace avatar={savedAvatar} fallback={initial} />
         </div>
         <div className="profile-identity">
-          <span className="profile-eyebrow">PERSONAL · 个人中心</span>
           <h1>{loggedIn ? displayName : '我的 HappyEmoji'}</h1>
           <p>
             {loggedIn

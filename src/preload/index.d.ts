@@ -13,6 +13,11 @@ import type {
 declare global {
   interface Window {
     happy: {
+      minimizeWindow: () => Promise<void>
+      toggleMaximizeWindow: () => Promise<boolean>
+      closeWindow: () => Promise<void>
+      isWindowMaximized: () => Promise<boolean>
+      onWindowMaximized: (callback: (maximized: boolean) => void) => () => void
       pickImages: () => Promise<PickedImage[]>
       ocrImage: (data: Uint8Array) => Promise<OcrResult>
       saveLibrary: (data: Uint8Array, fileName: string) => Promise<boolean>
