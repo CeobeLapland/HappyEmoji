@@ -10,6 +10,3 @@ export function getAiProvider(): AiProvider {
   if (name === 'openai' || name === 'openai-compatible') return new OpenAiCompatProvider()
   return new MockProvider()
 }
-
-export { AiError } from './types.js'
-export type { AiProvider } from './types.js'

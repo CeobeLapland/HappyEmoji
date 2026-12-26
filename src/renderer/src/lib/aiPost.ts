@@ -8,12 +8,6 @@ export type AiPostOptions = {
   outputSize: 240 | 512
 }
 
-export const DEFAULT_AI_POST: AiPostOptions = {
-  removeBackground: true,
-  outline: 'white',
-  outputSize: 512
-}
-
 const BG_TOLERANCE = 32
 const OUTLINE_WIDTH_RATIO = 0.045
 const CONTENT_PADDING = 0.06

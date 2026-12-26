@@ -6,17 +6,19 @@
 
 | 文件 | 内容 | 维护方式 |
 | --- | --- | --- |
-| [功能清单.md](docs/功能清单.md) | 现在有哪些功能、边界与已知限制 | 功能变化时更新 |
-| [待办.md](docs/待办.md) | 还要做什么、优先级与明确不做 | 完成一项移出一项 |
-| [DEV.md](docs/DEV.md) | 实现细节、代码地图、踩坑与交接 | 实现变化时更新 |
+| [功能清单.md](docs/功能清单.md) | 现在有哪些功能、边界、明确不做与已知限制 | 功能变化时更新 |
+| [待办.md](docs/待办.md) | 只放还没做的事：发布前检查、近期待办、候选池 | 完成一项移出一项 |
+| [DEV.md](docs/DEV.md) | 实现细节、代码地图、部署、踩坑与交接 | 实现变化时更新 |
+| [AI工坊.md](docs/AI工坊.md) | AI 表情工坊专题：实现记录、本地 ComfyUI 配置与实测、模型 / 云端路线 | AI 相关变化时更新 |
 
 ## 现在做到哪了
 
 - Windows 桌面端图库、搜索、标签/合集、回收站、编辑器、动图编辑、像素工坊、批量处理与体检、拼图/制作动图/制作套图/视频转 GIF、备份与自动备份、托盘、社区与云同步均已可用，可打 NSIS 安装包（未签名）。
 - Android 支持系统分享收图、相册多选、微信/QQ 保存到手机后自动收图、搜索、OCR 与自动标签、编辑器、视频转 GIF、保存到相册/系统分享、双端互传、云同步与社区；没有像素工坊、托盘、剪贴板监听与全局热键。提供自签名 release APK（约 18MB，arm64-v8a）与 debug 包。
-- 本地后端 `server/`（Fastify + SQLite）提供账号、云同步与社区；尚未部署到公网。
+- 本地后端 `server/`（Fastify + SQLite）提供账号、云同步、社区与 AI 代理（`/api/ai/*`，支持 mock / 本地 ComfyUI / OpenAI 兼容）；AI 工坊提供文生表情、参考图改图与角色卡雏形，详见 [AI工坊.md](docs/AI工坊.md)。
+- 网页端由 `server/` 同源托管 `out/renderer`（`npm run web:build`）。
 
-完整清单看 [功能清单.md](docs/功能清单.md)，剩余项看 [待办.md](docs/待办.md)。
+完整清单看 [功能清单.md](docs/功能清单.md)，剩余项看 [待办.md](docs/待办.md)，AI 工坊见 [AI工坊.md](docs/AI工坊.md)。
 
 ## 跑起来
 
@@ -53,7 +55,7 @@ server          本地后端：Fastify + node:sqlite
 pixel-studio    PixelsImage 源码拷贝（内置像素工坊，只读上游）
 scripts         构建脚本（pixel:build 等）
 resources       OCR 离线模型等打包资源
-docs            功能清单、待办、开发手册
+docs            功能清单、待办、开发手册、AI 工坊专题
 ```
 
 ## 约定

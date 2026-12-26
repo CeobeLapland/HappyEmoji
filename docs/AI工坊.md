@@ -1,0 +1,188 @@
+# AI 表情工坊（实现记录与本地 / 云端路线）
+
+- 更新时间：2026-12-26
+- 用途：汇总 AI 表情工坊这几轮做的全部内容（需求、实现、配置、实测、坑）以及后续本地 ComfyUI / 云端 API 的路线，交接给未来的老大。
+- 配套：产品功能与限制看 [功能清单.md](./功能清单.md)，待办看 [待办.md](./待办.md)，整体开发手册看 [DEV.md](./DEV.md)。
+
+## 一、这几轮做了什么（时间线）
+
+1. **定方案**：AI 做成可插拔增强层——Key 只在服务端 `server/.env`，客户端统一走 `/api/ai/*`；默认 `mock` 可离线演示；本地用 ComfyUI；以后接云端只换 `AI_PROVIDER`。生成后处理全部复用现有 `outline.ts` / `saveExport`，不另写一套入库逻辑。
+2. **文生表情 MVP**：服务端 `/api/ai/status`、`/api/ai/generate`、Provider 抽象（`mock` / `comfyui` / `openai` 兼容）、限流、OpenAPI、测试；客户端 AI 工坊界面（描述、情绪快捷词、9 种风格、1/2/4 张、尺寸、负面词、取消、候选、单张/全部入库、进编辑器、`AI` 标签）；自动去白底 / 裁透明边 / 白黑描边 / 512 或 240 微信方形 PNG。
+3. **接入本地 Qwen-Image 2.1**：把本机 ComfyUI 的 Qwen-Image 2.1 工作流整理成 API 格式 `server/workflows/qwen-image-2.1-t2i.json`；`applyWorkflow` 支持 `TextEncodeQwenImage21`（同节点 `prompt` / `negative_prompt`）；实测中文出图正常，1024 单张约 42 秒、512 两张约 26 秒。
+4. **参考图改图 + 角色卡雏形**：服务端新增 `POST /api/ai/edit`、`COMFYUI_WORKFLOW_EDIT`、示例工作流 `server/workflows/qwen-image-2.1-edit.json`（同一套 Qwen 模型，不用另下模型）、参考图上传（ComfyUI `/upload/image`）与 `LoadImage` 节点裁剪、mock / OpenAI 兼容适配器补 edit；客户端 AI 工坊新增「参考图改图」页签、参考图上传/拖拽/移除、情绪改图、常用指令、种子输入、角色卡（存图1为角色卡，本机 localStorage 最多 12 张，点卡片恢复参考图/指令/种子）。实测 512 单张改表情约 53–88 秒、2 张参考图约 122 秒。
+5. **本地与云端路线整理**：确认现有 Qwen-Image 2.1 三件套就能做文生、改图、参考图、角色卡、模板换角色、换字、去背景；列出后续小模型（超分、抠图、LoRA、动图、Ollama VLM/LLM）与云端 API 的差别和接入方式（见下方第五、六节）。
+
+## 二、现有功能（用户视角）
+
+- 入口：图库顶部「AI 工坊」，需要先在「我的」登录云端账号（桌面 / Android / 网页端都可用；本地 ComfyUI 需连本机 `server/`）。
+- **文生表情**：描述或点情绪快捷词（开心 / 无语 / 震惊 / 生气 / 委屈 / 摸鱼中 / 收到 / 谢谢 / 晚安 / 问号），选风格（自动 / 猫猫 / 熊猫头 / 柴犬 / 二次元 / 3D / 像素 / 粘土 / Emoji 合体）、张数（1 / 2 / 4）、生成尺寸（自动 / 512 / 768 / 1024）、负面词、可选固定种子；一次返回多张候选，可取消。
+- **参考图改图**：上传 / 拖入 1–2 张参考图（图1 底图 / 模板，图2 角色；PNG / JPG / WebP，自动压到最长边 1024 上传）；输入指令或点情绪改图 / 常用指令（去掉背景 / 粘土风 / 像素风 / 高清重绘）；支持张数（1 / 2 / 4）、生成尺寸、固定种子；结果同样自动去白底 / 描边 / 入库 / 进编辑器。可做改表情、换风格、换背景、模板换角色。
+- **角色卡（雏形）**：参考图改图页可把图1存为角色卡（参考图压到 512 WebP + 当前指令 + 种子，本机 localStorage 最多 12 张）；点卡片一键恢复，可删除。
+- **后处理**：去纯白/纯色背景（四边洪泛 + 边缘羽化）→ 裁透明边 → 白 / 黑描边（短边 4.5%）→ 居中放到 512 或 240 方形透明 PNG；切换选项实时重新预览。
+- **入库**：单张 / 全部入库 / 进编辑器；名称 `AI_<描述或指令前 12 字>_<序号>.png`，自动打 `AI` 标签。
+- **Provider**（改 `server/.env` 的 `AI_PROVIDER`，客户端不用改）：`mock`（默认，离线占位）、`comfyui`（本地）、`openai`（OpenAI 兼容，等真实 Key 验证）。
+- **限流**：文生与改图共用每用户每小时 30 次（`AI_RATE_LIMIT`）。
+
+## 三、架构与代码地图
+
+### 服务端（`server/`）
+
+- 配置 `src/config.ts`：`AI_PROVIDER`（默认 `mock`；`comfyui` / `openai` / `openai-compatible`）、`AI_RATE_LIMIT`（默认 30/小时/用户）、`AI_TIMEOUT_MS`（默认 180s）、`COMFYUI_BASE_URL`（默认 `http://127.0.0.1:8188`）、`COMFYUI_CHECKPOINT`、`COMFYUI_WORKFLOW`（文生工作流路径，相对 `server/` 解析）、`COMFYUI_WORKFLOW_EDIT`（编辑工作流路径，留空禁用编辑）、`COMFYUI_SIZE`、`AI_BASE_URL` / `AI_API_KEY` / `AI_MODEL`。模板在 `.env.example`；本机 `server/.env` 已被 gitignore。
+- `src/ai/types.ts`：`AiProvider`（`id / label / model / capabilities / probe? / generate / edit?`）、`AiGenerateRequest`、`AiEditRequest`、`AiGenerateResult`、`AiError`（`status / code`）、`randomSeed`。
+- `src/ai/index.ts`：`getAiProvider()` 按 `AI_PROVIDER` 选 Provider。
+- `src/ai/mock.ts` + `src/ai/png.ts`：纯代码画白底贴纸占位表情（圆脸 + 4 种嘴型 / 2 种眼型 / 腮红），`png.ts` 用 `node:zlib` + 手写 CRC 编 RGBA PNG；`edit()` 不读参考图，只按指令 + 参考图数量生成不同占位图。
+- `src/ai/comfyui.ts`：
+  - 内置 SD1.5/SDXL 文生工作流（`CheckpointLoaderSimple → 2×CLIPTextEncode → EmptyLatentImage → KSampler → VAEDecode → SaveImage`）。
+  - 自定义工作流（API 格式 JSON）：`applyWorkflow` 沿 `KSampler*` 的 `positive/negative` 连线递归找带 `text` 或 `prompt` 输入的节点（兼容 `FluxGuidance` 等中间节点；同节点 `prompt`/`negative_prompt` 如 `TextEncodeQwenImage21` 一起替换），兜底取前两个文本节点；替换 `Empty*Latent*` 宽高与 `batch_size`、`KSampler.seed`/`noise_seed`、`RandomNoise.noise_seed`、`SaveImage.filename_prefix`；仅显式 `COMFYUI_CHECKPOINT` 才覆盖 `CheckpointLoaderSimple.ckpt_name`；自定义工作流不去探测 checkpoint 列表（兼容 `UNETLoader`）；「尺寸自动」取工作流 latent 宽高（没有则 1024）。
+  - 参考图编辑：`applyEditWorkflow` 按节点号顺序把 `LoadImage.inputs.image` 填成上传后的文件名，参考图少于节点数时删除多余 `LoadImage` 节点及指向它的输入（如 `images.image_2`），再复用 `applyWorkflow`；`edit()` 先校验 `LoadImage` 数量（超出抛 `AI_EDIT_TOO_MANY_IMAGES`，不会白上传），每张参考图 `POST /upload/image`（multipart：`image` + `overwrite=true`）拿 name；默认尺寸取工作流 latent（768），结果 model 显示编辑工作流文件名；`capabilities.edit` 由是否配置编辑工作流决定。
+  - 共用 `executeWorkflow`：`POST /prompt`（带 `client_id`）→ 轮询 `GET /history/<id>`（默认 600ms，单次 2–15s）→ 取 `outputs.*.images` → `GET /view?filename=&subfolder=&type=`；超时 best-effort `POST /interrupt` 并抛 `AI_TIMEOUT`；拒绝工作流时拼 `error.message` + `node_errors[].errors[0]`；执行失败读 `execution_error.exception_message`；连不上统一 `COMFYUI_OFFLINE`；`probe()` 探测 `/system_stats`（1.8s 超时）。
+- `src/ai/openai.ts`：`POST {base}/images/generations`（JSON）与 `POST {base}/images/edits`（multipart：单图 `image`、多图 `image[]`），响应兼容 `data[].b64_json` / `data[].url`；未配 Key/Model 抛 `AI_NOT_CONFIGURED`。**未用真实云端 Key 验证**。
+- `src/routes/ai.ts`（都需 Bearer 登录）：
+  - `GET /api/ai/status`：`{ provider, label, model, capabilities, online, detail, limits }`，不返回 Key。
+  - `POST /api/ai/generate`：`{ prompt(1–1000), negative?(≤500), count(1–4，默认 4), size?(256–1280), seed? }`。
+  - `POST /api/ai/edit`：`{ prompt(1–1000), images: [dataUrl×1–3], negative?, count(1–4，默认 1), size?, seed? }`；`data:image/(png|jpeg|jpg|webp);base64,`，单张解码后 ≤4MB；Provider 不支持编辑返回 501 `AI_EDIT_UNSUPPORTED`。
+  - 两者先 zod 校验再共用限流桶 `ai:<uid>`（429 `RATE_LIMITED`）；成功返回 `{ ok, provider, model, seed, durationMs, images: ["data:image/png;base64,..."] }`；错误统一 `{ ok:false, code, error }`（`COMFYUI_OFFLINE / COMFYUI_NO_CHECKPOINT / COMFYUI_WORKFLOW_ERROR / COMFYUI_FAILED / COMFYUI_UPLOAD_FAILED / AI_EDIT_UNSUPPORTED / AI_EDIT_NO_IMAGE / AI_EDIT_TOO_MANY_IMAGES / AI_TIMEOUT / AI_NOT_CONFIGURED / AI_PROVIDER_ERROR` 等）。OpenAPI / `/docs` 已补 `ai` 标签。
+- 工作流示例（`server/workflows/`）：
+  - `qwen-image-2.1-t2i.json`：`UNETLoader` qwen_image_2.1_int8_convrot + `CLIPLoader` qwen3vl_8b_int8_convrot（type `qwen_image`）+ `VAELoader` qwen_image_2.1_vae_bf16 + `TextEncodeQwenImage21` + `EmptyLatentImage`(1024) + `KSampler`（cfg=1 / steps=25 / euler / simple）+ `VAEDecode` + `SaveImage`。
+  - `qwen-image-2.1-edit.json`：同三件套 + 2 个 `LoadImage`（接 `TextEncodeQwenImage21` 的 `images.image_1` / `images.image_2`）+ `vae` + `resolution:1024` + `EmptyLatentImage`(768) + 同样的 `KSampler`。
+
+### 客户端（`src/renderer/src/`）
+
+- `lib/ai.ts`：`fetchAiStatus`（复用 `cloud.ts` 的 `requestJson`）；`generateAiImages` / `editAiImages` 共用 `postAiRequest`（`fetch` + `AbortSignal` 取消 + 错误 JSON 解析 + data URL 转 Blob）；`blobToReferenceDataUrl(blob, maxSide=1024)` 用 `createImageBitmap` + canvas 铺白底压成 WebP(0.9)（不支持退回 JPEG），供上传与角色卡；`dataUrlToBlob` 反向还原。
+- `lib/aiPresets.ts`：`AI_STYLES`（9 种风格，追加英文风格词）、`AI_MOODS`（10 个情绪快捷词）、`AI_EDIT_PRESETS`（去掉背景 / 粘土风 / 像素风 / 高清重绘）、`AI_DEFAULT_NEGATIVE`、`composeAiPrompt`（仅文生模式用，拼 `<描述>, <风格词>, emoji sticker, single subject, centered, bold clean outlines, simple pure white background`）。
+- `lib/aiPost.ts`：`removeBorderBackground` 纯函数（四角均值作背景色，任一角透明跳过；四边洪泛 Chebyshev ≤ 32，4 连通；移除 <1% 或 >92% 放弃；贴边像素羽化）；`processAiImage`：去底 → `alphaBounds` 裁边 → 居中放入 `side + 2×6%` 方画布 → 可选 `outlineCanvas`（白 `#ffffff` / 黑 `#111111`，宽 4.5% 短边，`trim:false`）→ contain 缩放到 240 / 512 透明 PNG；不去白底时不做描边。
+- `lib/aiCards.ts`：角色卡存本机 localStorage `happyemoji:ai-character-cards`（≤12 张：512 WebP data URL + 名称 + 指令 + 种子 + 时间），`readAiCards / addAiCard / removeAiCard`。
+- `components/AiStudio.tsx`：图库顶部「AI 工坊」入口（`App.tsx` 维护 `aiOpen`，Android 返回键可关）。状态栏（Provider 徽标 / 模型 / 在线 / 限流）；页签「文生表情 / 参考图改图」（`capabilities.edit=false` 禁用并提示）；切换页签清空结果；未登录去登录；ComfyUI 离线禁用生成 + 重新检测；生成中骨架卡 + 取消；`rawBlobs` → useEffect 调 `processAiImage` 生成预览并 revoke 旧 URL（token 防竞态）；单张 / 全部入库调 `saveExport` + `addTag('AI')`；「进编辑器」入库后直接打开 `Editor`。改图模式：参考图区（最多 2 张，点选 / 拖入 / 移除，图1/图2 标签）、角色卡列表、「把图1存为角色卡」、修改指令、情绪改图、常用指令、张数默认 1、种子。面板宽度 `min(880px, calc(100vw - 32px))`；隐藏 file input 加 `display:none !important`（否则会被全局样式顶出来）。
+- 样式：`styles.css` 的「AI 表情工坊」段（`.ai-studio-*`、`.ai-mode-tabs`、`.ai-ref-*`、`.ai-cards`、`.ai-card-*` 等）。
+
+### 测试
+
+- `server/test/api.test.mjs`：AI 接口（未登录 401、status、空 prompt 400、count>4 400、mock 生成 2 张 PNG、限流 429、改图 401 / 无图 400 / 坏图 400 / 成功 PNG、OpenAPI）。
+- `server/test/ai.test.mjs`：Mock PNG 与改图、`applyWorkflow`（FluxGuidance、`TextEncodeQwenImage21`）、`applyEditWorkflow`（填 LoadImage / 裁剪 / 原工作流不变）、假 ComfyUI 服务端全流程（`/upload/image`、1 张 / 2 张参考图、超上限拒绝、未配编辑工作流 501、自定义工作流、工作流拒绝、离线）、OpenAI 兼容（b64_json、鉴权头、未配置错误、`/images/edits` multipart 单图 / 多图字段）。
+- `npm --prefix server test` 共 25 组；`npm run typecheck`、`npm run web:build` 通过。
+
+## 四、本地 ComfyUI 使用与配置
+
+### 本机环境（2026-12-26）
+
+- Comfy Desktop（ComfyUI 0.37.0），RTX 4060 Laptop 8GB 显存 + 16GB 内存，默认 `http://127.0.0.1:8188`。
+- 已装模型（只有这一套）：
+  - `models/diffusion_models/qwen_image_2.1_int8_convrot.safetensors`（约 7.2GB）
+  - `models/text_encoders/qwen3vl_8b_int8_convrot.safetensors`（约 9.3GB）
+  - `models/vae/qwen_image_2.1_vae_bf16.safetensors`（约 0.67GB）
+- 模型根目录：`D:\Comfy-Desktop\ComfyUI-Shared\models\`（由 Comfy Desktop 的 `instance-model-paths` 配置；子目录：`diffusion_models` / `text_encoders` / `vae` / `loras` / `upscale_models` / `background_removal` / `checkpoints` 等）。
+
+### 本地启动步骤
+
+1. 启动 ComfyUI（Comfy Desktop 或任意整合包，只要 HTTP 接口在 `COMFYUI_BASE_URL` 上；换整合包只改这个地址，不用改代码）。
+2. `server/.env`（从 `.env.example` 复制后改）：
+   ```env
+   AI_PROVIDER=comfyui
+   AI_TIMEOUT_MS=300000
+   COMFYUI_BASE_URL=http://127.0.0.1:8188
+   COMFYUI_WORKFLOW=./workflows/qwen-image-2.1-t2i.json
+   COMFYUI_WORKFLOW_EDIT=./workflows/qwen-image-2.1-edit.json
+   ```
+3. 项目根目录 `npm run server:dev`（保持窗口开着；改过服务端代码或 `.env` 后要重启）。
+4. 网页版：`npm run web:build` 后访问 `http://127.0.0.1:8787/`（服务端同源托管 `out/renderer`）；桌面端：`npm run dev`，在「我的」把服务器地址填 `http://127.0.0.1:8787` 并注册/登录。之后图库顶部「AI 工坊」。
+5. 没有 ComfyUI 时可把 `AI_PROVIDER=mock`（或删掉这一行，默认 mock），离线演示全流程。
+
+### 实测耗时（本机 RTX 4060 Laptop 8G）
+
+| 任务 | 参数 | 耗时 |
+| --- | --- | --- |
+| 文生（Qwen 2.1） | 1024×1024 单张（首次含加载） | 约 42 秒 |
+| 文生（Qwen 2.1） | 512×512 批量 2 张 | 约 26 秒 |
+| 参考图改图 | 1 张参考图 512 单张 | 约 53–88 秒 |
+| 参考图改图 | 2 张参考图（模板 + 角色）512 单张 | 约 122 秒 |
+| `/api/ai/edit` 全链路 | 1 张参考图 512 | 86.4 秒（返回 237KB PNG） |
+
+### 怎么换 / 加工作流
+
+- 在 ComfyUI 里把工作流导出为 **API Format** JSON（不是 UI 格式），放到 `server/workflows/`，在 `.env` 里指向它。
+- 文生工作流：需要有可识别的文本节点（`CLIPTextEncode.text` 或 `TextEncodeQwenImage21.prompt/negative_prompt`）、`Empty*Latent*` 宽高与 `batch_size`、`KSampler*`（seed 等）、`SaveImage`；节点名不必固定，`applyWorkflow` 按连线和 class_type 找。
+- 编辑工作流：每个参考图放一个 `LoadImage` 节点并接到 `TextEncodeQwenImage21` 的 `images.image_N`；参考图上限 = 工作流里 `LoadImage` 节点数（示例为 2）；只给 1 张时会自动裁掉多余节点与连线。
+- Qwen 的 `images.image_1` 这类输入键名带点，API JSON 里要原样写。
+
+## 五、本地 ComfyUI 后续能力路线（已调研）
+
+### 现有 Qwen-Image 2.1 三件套不用再下模型就能做
+
+- 文生表情（已有）
+- 参考图改图 / 改表情 / 换风格 / 换背景（已有）
+- **角色卡 9 宫格**：同一张角色参考图 + 9 个情绪指令循环调用 `edit`，自动建同名合集
+- **模板换角色**：2 张参考图（图1 模板构图、图2 角色），指令保留图1构图/文字位置替换角色（已实测 2 图可用）
+- **模板换字**：已有 OCR 找字 → Qwen edit 提示「remove all text, keep everything else」抹字 → 用编辑器文字图层重新配字（避免 AI 写错字）
+- **去背景**：提示「Remove the background, and keep only the main subject on a pure white background」；ComfyUI 自带模板 `image_qwen_image_2_1_background_removal.json` 也是同模型
+
+### 建议下载的小模型（按性价比）
+
+| 用途 | 模型 | 大小 / 放置目录 | 说明 |
+| --- | --- | --- | --- |
+| 高清放大 | `4x-UltraSharp.pth` 或 `RealESRGAN_x4plus.pth` | 约 64MB → `models/upscale_models` | 节点 `UpscaleModelLoader → ImageUpscaleWithModel`，几秒出结果 |
+| 智能抠图 | `RMBG-2.0` / `BiRefNet` | 约 1GB → `models/background_removal` | ComfyUI 0.37 自带 `LoadBackgroundRemovalModel → RemoveBackground`，比四边洪泛强很多 |
+| 风格 / 角色 LoRA（可选） | Qwen-Image 2.1 LoRA | 100–300MB → `models/loras` | 工作流加 `LoraLoaderModelOnly`；角色一致性优先用参考图，别急着训练 LoRA |
+| 快速草稿 / AnimateDiff（可选） | SD1.5 checkpoint（如 DreamShaper 8） | 约 2GB → `models/checkpoints` | 512 出图几秒，英文提示词；适合草稿或 AnimateDiff |
+| 视频模型（可选，重） | Wan 2.2 TI2V-5B（fp8/GGUF）或 Wan 2.1 1.3B；AnimateDiff（SD1.5 + motion module 约 1.7GB） | 3–7GB → 对应目录 | 8GB 显存需 offload、很慢；ComfyUI 模板有 `image_to_video_wan.json`、`ltxv_image_to_video.json` 可参考 |
+
+模型下载：ComfyUI 模板画布上的黄色便签有 Model Links（HuggingFace / ModelScope），或 ComfyUI Manager 搜；也可以让老大用命令行直接下到对应目录。
+
+### GIF / 动图两条路
+
+- **A. 逐帧表情路线（推荐先做，零新模型）**：用 Qwen edit 基于同一张角色图生成 2–4 帧（眨眼、点头、举手、情绪变化），后端逐帧出图 → 前端用现有 `lib/gif.ts` 的 `encodeGif` / 制作动图 / 视频转 GIF 的 240–320px、≤500KB 压缩拼成动图。可控、稳定，适合表情包。
+- **B. 真 AI 视频模型（后置）**：Wan / LTXV / AnimateDiff 产出 MP4/WebM，再走现有「视频转 GIF」管线；8GB 笔记本耗时和发热大，答辩演示不如 A 稳。
+
+### 配文 / 自动打标 / 斗图 / 语义搜索（不走 ComfyUI）
+
+- 推荐本地 Ollama：文本用 `qwen3:4b` / `qwen3:8b`；看图用 `qwen3-vl:4b` / `qwen3-vl:8b`（ComfyUI 里的 `qwen3vl_8b_int8_convrot` 是编码器格式，Ollama 用不了，要下 Ollama 版）；语义搜索用 Chinese-CLIP（约 600MB）或 bge-m3 + 图片描述。
+- 16GB 内存下 4B 轻松、8B 要和 ComfyUI 错开（用完 ComfyUI 卸载模型，`/free` 或重启）。
+
+### 代码侧怎么扩展成多任务
+
+- 一个任务 = 一个工作流文件 + 一个接口：`generate`（已有）、`edit`（已有）、`remove-bg`、`upscale`、`animate`；`capabilities` 增加对应字段，`/api/ai/status` 返回给客户端决定页签显隐。
+- 服务端负责：参考图/蒙版上传 → 填 `LoadImage` / `LoadImageMask` → 取回结果；客户端只负责参数与后处理。
+- 8GB 显存注意：一次只跑一个任务；本地 Qwen 建议默认 1–2 张、512–768；只下 int8/fp8/GGUF 量化版；Qwen 用 cfg=1 时负面词基本无效，正向写清楚更重要。
+
+## 六、云端图像 API 备查
+
+- 本质很简单：**一个 HTTP 请求（模型 + 提示词 + 可选参考图）→ 直接返回图片**；没有模型、工作流、显存。
+  - 文生：`POST {base}/images/generations`，Header `Authorization: Bearer KEY`，Body `{ model, prompt, size }` → `{ data: [{ b64_json }] }` 或图片 URL。
+  - 改图：`POST {base}/images/edits`（multipart：`image` + `prompt`）或同类接口；部分国产服务（通义万相）是异步任务：提交拿 `task_id` → 轮询 → 图片 URL（由服务端代轮询，前端无感）。
+- 与 ComfyUI 对比：云端不用装东西、快（几秒一张）、模型新、编辑/透明底现成；按张收费、要联网、图片出本机。ComfyUI 免费、离线、可控可玩，但要管模型/显存、慢。建议本地为主 + 云端做课程演示兜底；没网用 `mock`。
+- 可选服务：国内直连（测试机阿里云北京可直连）——火山方舟 Seedream / SeedEdit、阿里云百炼通义万相、硅基流动；海外（需代理/海外支付）——OpenAI gpt-image、Google Gemini 图像模型。
+- 接入步骤：选服务 → 注册实名 → 创建 API Key → 自己填进 `server/.env`（不要发聊天/提交仓库）→ 告诉老大服务商和模型名 → 老大按实际返回格式补/调 `server/src/ai/openai.ts` 或新增 dashscope / ark 适配器（每家约百行），客户端一行不用改。`openai.ts` 已写好 `/images/generations` 与 `/images/edits`，但**尚未用真实 Key 验证**。
+
+## 七、验证记录与已知问题
+
+- 已通过：`npm run typecheck`、`npm run web:build`、`npm --prefix server test`（25 组）。
+- 网页版 mock 实测：文生 4 张 → 去白底 / 白描边 → 入库（`AI_speechlessca_1.png`）；改图：上传参考图 → 情绪改图「震惊」→ 生成 1 张 → 入库 → 存角色卡。
+- 真 ComfyUI 实测：见第四节耗时表；1 张参考图改表情、2 张参考图替换角色、中文提示词均正常。
+- 已修复：窄窗口下 AI 工坊弹窗过宽被裁切（改为 `min(880px, calc(100vw - 32px))`）；隐藏 file input 被全局样式顶出来（`display:none !important` + 内联样式）。
+- **未验证**：真实云端 Key（OpenAI 兼容 / 通义万相 / 火山方舟）、角色卡 9 宫格批量、模板换字全流程、智能抠图 / 超分 / 动图工作流。
+
+## 八、已知限制与坑
+
+- 只支持文生图与参考图改图（最多 2 张参考图）；角色卡 9 宫格、模板换角色/换字一键流程、局部蒙版重绘尚未按钮化。
+- 参考图改图较慢：8GB 显存下 512 单张约 1 分钟，2 张参考图约 2 分钟，批量 4 张更久；UI 改图默认 1 张，建议 512/768。
+- 去白底只适合纯色 / 近纯色背景，复杂背景残留可关掉去白底进编辑器处理（后续接 RMBG/BiRefNet）。
+- 本地 ComfyUI 必须与 `server/` 同机（服务端转发，客户端不直连，不用开 CORS）；本地 Qwen 对中文友好，SD1.5/SDXL 对英文更敏感。
+- ComfyUI `/upload/image` 上传的参考图会留在其 input 目录（`happyemoji-ref-*.png` 会累积，暂未自动清理）。
+- 角色卡只存本机 localStorage（最多 12 张，不随备份 / 同步迁移，清浏览器存储会丢）。
+- 自定义工作流若没有 `Empty*Latent*` 节点，`batch_size` 不生效、只返回工作流实际产出张数；没有可识别文本节点会报 `COMFYUI_WORKFLOW_INVALID`。
+- 内置 SD1.5/SDXL 工作流要求 `CheckpointLoaderSimple`；Flux/SD3/Qwen-Image 等用自定义 API 格式工作流。
+- `openai` 适配器未用真实 Key 验证；mock 仅用于演示占位。
+- 默认 `AI_PROVIDER=mock`；本机 `server/.env` 已切到 `comfyui`（该文件被 gitignore，不提交）。
+
+## 九、附：Emoji 与图片表情说明
+
+- Unicode Emoji 是**字符**，由系统字体渲染（Windows Segoe UI Emoji / Android Noto Color Emoji），不同系统外观不同；微信自定义表情与图库是**图片文件**（PNG/GIF/WebP），两者可互相转换。
+- 好做：标签 / 备注 / 文字图层 / 搜索原生支持 Emoji；用 Twemoji（CC-BY 4.0）或 Noto Emoji（OFL）做「Emoji 贴纸库」：按中英文名搜索、选肤色、渲染高分辨率透明 PNG，再套现有白边 / 裁边 / 文字图层入库。
+- 不好做：真正的「Emoji 合体 / Emoji 厨房」不是拼字符——Google Emoji Kitchen 是成套手绘素材，Unicode 没有通用合体规则；非 AI 只能叠层 / 挂件 / 并排，语义融合交给 AI 图像编辑（归「AI Emoji 厨房」）。
+- 建议：先做「Emoji 素材库 → PNG 贴纸」低风险小功能；合体 Emoji 放 AI 方向探索；微信自定义表情要求图片 / GIF，Emoji 最终要转 PNG 入库。
+
+## 十、后续功能想法（未立项，按需挑做）
+
+- **AI 表情工坊主线**：角色卡 + 9 宫格套图（开心 / 无语 / 震惊 / 生气 / 委屈 / 摸鱼 / 收到 / 谢谢 / 晚安，自动建合集）、模板换角色 / 换字、AI Emoji 厨房（选两个 Emoji 或 Emoji + 道具生成混合贴纸）、AI 配文助手（看图生成 3 条不同语气文案，套文字模板批量出套图）、图生视频 / AI 动图（见第五节）。
+- **AI 找图与斗图助手**：自然语言语义搜索（CLIP，和现有字面 / 拼音 / `tag:` 共存）、AI 自动打标与整理（VLM 识别情绪 / 角色 / 场景 / 梗）、斗图助手（粘贴聊天文字或截图，从本地图库推荐 3–6 张表情并给回复文案，如领导发「在吗」→ 收到 / 装死 / 摸鱼中）、表情包回复建议。
+- **社区 AI 运营**：每日 / 每周主题挑战（投稿进主题 Feed、点赞投票与榜单，新增 `challenges` / `entries` / `votes` 表）、AI 发布助手（自动标题 / 描述 / 标签 / 分享卡文案）、AI 内容审核 + 管理可视化（敏感 / NSFW 检测、标签词云、趋势图、热门作者榜）、盲盒 / 斗图榜。
+- **技术约定**：Provider 可插拔、Key 只在服务端、AI 可关闭不破坏离线核心、生成后处理复用现有管线、服务端限流、生成内容加 AI 标识。
