@@ -85,6 +85,11 @@ const ROUTES: RouteDoc[] = [
   { method: 'post', path: '/share/{id}/comments', tag: 'share', summary: '公开分享页匿名评论（按 IP 限流，通知作者）', isPublic: true, body: '{ name, content }' },
   { method: 'get', path: '/share/{id}/image/{itemId}', tag: 'share', summary: '公开分享页图片', isPublic: true },
 
+  // AI 表情工坊
+  { method: 'get', path: '/api/ai/status', tag: 'ai', summary: 'AI 工坊状态：Provider、模型、能力、在线状态与限流（不返回 Key）' },
+  { method: 'post', path: '/api/ai/generate', tag: 'ai', summary: '文生表情：返回 data URL 图片数组（默认 4 张，按用户限流）', body: '{ prompt, negative?, count?, size?, seed? }' },
+  { method: 'post', path: '/api/ai/edit', tag: 'ai', summary: '参考图改图 / 图像编辑：images 传 1–3 张 data URL 参考图 + 指令', body: '{ prompt, images: [dataUrl], negative?, count?, size?, seed? }' },
+
   // 基础
   { method: 'get', path: '/api/events', tag: 'system', summary: 'SSE 实时事件流（notification / post / sync；支持 Authorization 或 ?token=）' },
   { method: 'get', path: '/api/health', tag: 'system', summary: '健康检查', isPublic: true },
@@ -96,6 +101,7 @@ const TAG_DESCRIPTIONS: Record<string, string> = {
   sync: '云端同步、用量与同步历史',
   community: '帖子、Feed、互动、评论、作者主页',
   notifications: '社区通知与未读数',
+  ai: 'AI 表情生成（mock / 本地 ComfyUI / OpenAI 兼容）',
   admin: '管理后台：审核、举报、用户管理、审计日志',
   share: '公开分享页与匿名评论',
   system: '健康检查与 API 文档'

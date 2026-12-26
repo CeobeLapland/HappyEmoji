@@ -9,6 +9,7 @@ import {
 } from 'react'
 import { CircleUserRound, ClipboardPaste, ChevronLeft, ChevronRight, Compass, Copy, FilePlus2, Film, FolderOpen, Grid3X3, Image as ImageIcon, LayoutGrid, Layers, Pencil, RotateCcw, Save, ScanText, Search, Settings, Share2, Sparkles, Star, Tag, Trash2, X, Activity } from 'lucide-react'
 import { App as CapacitorApp } from '@capacitor/app'
+import AiStudio from './components/AiStudio'
 import AssetGrid from './components/AssetGrid'
 import AssetMenu from './components/AssetMenu'
 import BatchBar from './components/BatchBar'
@@ -839,6 +840,7 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [similarOpen, setSimilarOpen] = useState(false)
   const [healthOpen, setHealthOpen] = useState(false)
+  const [aiOpen, setAiOpen] = useState(false)
   const [videoGifOpen, setVideoGifOpen] = useState(false)
   const [newCanvasOpen, setNewCanvasOpen] = useState(false)
   const [collectionsOpen, setCollectionsOpen] = useState(false)
@@ -1040,6 +1042,10 @@ export default function App() {
         setNewCanvasOpen(false)
         return
       }
+      if (aiOpen) {
+        setAiOpen(false)
+        return
+      }
       if (collectionsOpen) {
         setCollectionsOpen(false)
         return
@@ -1067,7 +1073,7 @@ export default function App() {
       disposed = true
       if (handle) void handle.remove()
     }
-  }, [editingId, menu, settingsOpen, newCanvasOpen, collectionsOpen, selectedId, selectMode, view])
+  }, [editingId, menu, settingsOpen, newCanvasOpen, aiOpen, collectionsOpen, selectedId, selectMode, view])
 
   useEffect(() => {
     const clear = () => endNativeAssetDrag()
@@ -2046,6 +2052,15 @@ export default function App() {
           <button
             className="filter-btn"
             type="button"
+            onClick={() => setAiOpen(true)}
+            title="AI 表情工坊：描述一句，生成表情候选并自动去底、描边"
+          >
+            <Sparkles size={14} />
+            AI 工坊
+          </button>
+          <button
+            className="filter-btn"
+            type="button"
             onClick={() => setNewCanvasOpen(true)}
             title="新建一张空白表情"
           >
@@ -2626,6 +2641,28 @@ export default function App() {
           onCreated={(id) => {
             setVideoGifOpen(false)
             handleSaved(id)
+          }}
+        />
+      )}
+
+      {aiOpen && (
+        <AiStudio
+          onClose={() => setAiOpen(false)}
+          onOpenProfile={() => {
+            setAiOpen(false)
+            switchView('profile')
+          }}
+          onOpenEditor={(id) => {
+            setAiOpen(false)
+            setView('library')
+            setSelectMode(false)
+            setSelectedIds([])
+            setQuery('')
+            setFavoriteOnly(false)
+            setTagFilter(null)
+            setCollectionFilter(null)
+            setSelectedId(id)
+            setEditingId(id)
           }}
         />
       )}

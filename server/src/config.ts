@@ -32,6 +32,24 @@ export const config = {
     .split(',')
     .map((value) => value.trim().toLowerCase())
     .filter(Boolean),
+  // AI 表情工坊：可插拔 Provider（mock / comfyui / openai），Key 只放服务端
+  aiProvider: (process.env.AI_PROVIDER ?? 'mock').trim().toLowerCase() || 'mock',
+  aiApiKey: (process.env.AI_API_KEY ?? '').trim(),
+  aiBaseUrl: (process.env.AI_BASE_URL ?? '').trim().replace(/\/+$/, ''),
+  aiModel: (process.env.AI_MODEL ?? '').trim(),
+  aiRateLimit: numberFromEnv('AI_RATE_LIMIT', 30),
+  aiTimeoutMs: numberFromEnv('AI_TIMEOUT_MS', 180000),
+  comfyUiBaseUrl: (process.env.COMFYUI_BASE_URL ?? 'http://127.0.0.1:8188')
+    .trim()
+    .replace(/\/+$/, ''),
+  comfyUiWorkflow: process.env.COMFYUI_WORKFLOW
+    ? path.resolve(serverRoot, process.env.COMFYUI_WORKFLOW.trim())
+    : '',
+  comfyUiEditWorkflow: process.env.COMFYUI_WORKFLOW_EDIT
+    ? path.resolve(serverRoot, process.env.COMFYUI_WORKFLOW_EDIT.trim())
+    : '',
+  comfyUiCheckpoint: (process.env.COMFYUI_CHECKPOINT ?? '').trim(),
+  comfyUiSize: (process.env.COMFYUI_SIZE ?? '').trim(),
   // 网页端静态目录：显式 WEB_DIR > ./web > ../out/renderer（本地开发）
   webDir: ''
 }

@@ -1,0 +1,145 @@
+import { CloudError, requestJson, type CloudSession } from './cloud'
+
+export type AiStatus = {
+  enabled: boolean
+  provider: string
+  label: string
+  model: string
+  capabilities: { generate: boolean; edit: boolean }
+  online: boolean | null
+  detail: string
+  limits: { rateLimitPerHour: number; maxCount: number; maxPrompt: number }
+}
+
+export type AiGenerateParams = {
+  prompt: string
+  negative?: string
+  count?: number
+  size?: number
+  seed?: number
+}
+
+export type AiEditParams = AiGenerateParams & {
+  images: string[]
+}
+
+export type AiGenerateResponse = {
+  blobs: Blob[]
+  seed: number
+  provider: string
+  model: string
+  durationMs: number
+}
+
+export function dataUrlToBlob(dataUrl: string): Blob {
+  const match = /^data:([^;,]+)?(;base64)?,(.*)$/s.exec(dataUrl)
+  if (!match) throw new Error('AI 返回的图片格式不正确')
+  const mime = match[1] || 'image/png'
+  if (match[2]) {
+    const binary = atob(match[3])
+    const bytes = new Uint8Array(binary.length)
+    for (let index = 0; index < binary.length; index += 1) {
+      bytes[index] = binary.charCodeAt(index)
+    }
+    return new Blob([bytes], { type: mime })
+  }
+  return new Blob([decodeURIComponent(match[3])], { type: mime })
+}
+
+// 把参考图压到最长边 maxSide 的 WebP（不支持时退回 JPEG），铺白底避免透明 PNG 变黑；用于上传和角色卡存储
+export async function blobToReferenceDataUrl(blob: Blob, maxSide = 1024): Promise<string> {
+  const bitmap = await createImageBitmap(blob)
+  try {
+    const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height))
+    const width = Math.max(1, Math.round(bitmap.width * scale))
+    const height = Math.max(1, Math.round(bitmap.height * scale))
+    const canvas = document.createElement('canvas')
+    canvas.width = width
+    canvas.height = height
+    const ctx = canvas.getContext('2d')
+    if (!ctx) throw new Error('无法读取参考图')
+    ctx.fillStyle = '#ffffff'
+    ctx.fillRect(0, 0, width, height)
+    ctx.imageSmoothingQuality = 'high'
+    ctx.drawImage(bitmap, 0, 0, width, height)
+    let dataUrl = canvas.toDataURL('image/webp', 0.9)
+    if (!dataUrl.startsWith('data:image/webp')) dataUrl = canvas.toDataURL('image/jpeg', 0.9)
+    return dataUrl
+  } finally {
+    bitmap.close()
+  }
+}
+
+export async function fetchAiStatus(session: CloudSession): Promise<AiStatus> {
+  return requestJson<AiStatus>(session.server, '/api/ai/status', { token: session.token })
+}
+
+async function postAiRequest(
+  session: CloudSession,
+  path: string,
+  params: unknown,
+  signal?: AbortSignal
+): Promise<AiGenerateResponse> {
+  let response: Response
+  try {
+    response = await fetch(`${session.server}${path}`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${session.token}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify(params),
+      signal
+    })
+  } catch (error) {
+    if (signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) {
+      throw new Error('已取消生成')
+    }
+    throw new CloudError('连不上服务器，请确认后端已启动、地址和网络正确')
+  }
+
+  const text = await response.text()
+  type GeneratePayload = {
+    ok?: boolean
+    error?: string
+    images?: string[]
+    seed?: number
+    provider?: string
+    model?: string
+    durationMs?: number
+  }
+  let payload: GeneratePayload | null = null
+  try {
+    payload = text ? (JSON.parse(text) as GeneratePayload) : null
+  } catch {
+    payload = null
+  }
+  if (!response.ok || !payload || payload.ok === false) {
+    throw new CloudError(payload?.error ?? `请求失败（HTTP ${response.status}）`, response.status)
+  }
+  const images = Array.isArray(payload.images) ? payload.images : []
+  if (images.length === 0) throw new CloudError('AI 没有返回图片')
+  return {
+    blobs: images.map(dataUrlToBlob),
+    seed: Number(payload.seed) || 0,
+    provider: payload.provider ?? '',
+    model: payload.model ?? '',
+    durationMs: Number(payload.durationMs) || 0
+  }
+}
+
+export async function generateAiImages(
+  session: CloudSession,
+  params: AiGenerateParams,
+  signal?: AbortSignal
+): Promise<AiGenerateResponse> {
+  return postAiRequest(session, '/api/ai/generate', params, signal)
+}
+
+export async function editAiImages(
+  session: CloudSession,
+  params: AiEditParams,
+  signal?: AbortSignal
+): Promise<AiGenerateResponse> {
+  return postAiRequest(session, '/api/ai/edit', params, signal)
+}

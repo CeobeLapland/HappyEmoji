@@ -1,0 +1,695 @@
+import test, { after } from 'node:test'
+import assert from 'node:assert/strict'
+import http from 'node:http'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+
+const tempDir = mkdtempSync(path.join(tmpdir(), 'happyemoji-ai-test-'))
+process.env.DATA_DIR = tempDir
+process.env.AI_PROVIDER = 'mock'
+process.env.AI_API_KEY = ''
+process.env.AI_MODEL = ''
+process.env.COMFYUI_CHECKPOINT = ''
+process.env.COMFYUI_WORKFLOW = ''
+process.env.COMFYUI_WORKFLOW_EDIT = ''
+
+const { encodePng } = await import('../dist/ai/png.js')
+const { MockProvider } = await import('../dist/ai/mock.js')
+const { ComfyUiProvider, applyWorkflow, applyEditWorkflow } = await import('../dist/ai/comfyui.js')
+const { OpenAiCompatProvider } = await import('../dist/ai/openai.js')
+const { AiError } = await import('../dist/ai/types.js')
+
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+
+function makePng() {
+  const size = 8
+  const rgba = new Uint8Array(size * size * 4)
+  rgba.fill(255)
+  return encodePng(size, size, rgba)
+}
+
+function readBody(request) {
+  return new Promise((resolve) => {
+    const chunks = []
+    request.on('data', (chunk) => chunks.push(chunk))
+    request.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')))
+  })
+}
+
+function startServer(handler) {
+  return new Promise((resolve) => {
+    const server = http.createServer(handler)
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address()
+      resolve({ server, url: `http://127.0.0.1:${address.port}` })
+    })
+  })
+}
+
+function closeServer(server) {
+  return new Promise((resolve) => server.close(() => resolve()))
+}
+
+test('Mock Provider 生成多张 PNG 占位表情', async () => {
+  const provider = new MockProvider()
+  const result = await provider.generate({ prompt: '摸鱼的猫', negative: '', count: 3, size: 256, seed: 7 })
+  assert.equal(result.seed, 7)
+  assert.equal(result.model, 'mock-sticker-v1')
+  assert.equal(result.images.length, 3)
+  for (const image of result.images) {
+    assert.equal(image.mime, 'image/png')
+    assert.deepEqual([...image.data.subarray(0, 8)], PNG_SIGNATURE)
+  }
+  assert.notDeepEqual(result.images[0].data, result.images[1].data)
+})
+
+test('applyWorkflow 替换提示词、尺寸、批量与种子（兼容 FluxGuidance 中间节点）', () => {
+  const workflow = {
+    '1': { class_type: 'CheckpointLoaderSimple', inputs: { ckpt_name: 'flux.safetensors' } },
+    '2': { class_type: 'CLIPTextEncode', inputs: { text: 'old', clip: ['1', 1] } },
+    '3': { class_type: 'CLIPTextEncode', inputs: { text: 'old-neg', clip: ['1', 1] } },
+    '4': { class_type: 'FluxGuidance', inputs: { guidance: 3.5, conditioning: ['2', 0] } },
+    '5': { class_type: 'EmptySD3LatentImage', inputs: { width: 1024, height: 1024, batch_size: 1 } },
+    '6': {
+      class_type: 'KSampler',
+      inputs: {
+        seed: 1,
+        steps: 20,
+        cfg: 1,
+        sampler_name: 'euler',
+        scheduler: 'simple',
+        denoise: 1,
+        model: ['1', 0],
+        positive: ['4', 0],
+        negative: ['3', 0],
+        latent_image: ['5', 0]
+      }
+    },
+    '7': { class_type: 'VAEDecode', inputs: { samples: ['6', 0], vae: ['1', 2] } },
+    '8': { class_type: 'SaveImage', inputs: { filename_prefix: 'x', images: ['7', 0] } }
+  }
+  const patched = applyWorkflow(workflow, {
+    prompt: 'a cute cat sticker',
+    negative: 'blurry',
+    count: 3,
+    size: 768,
+    seed: 42,
+    checkpoint: 'other.safetensors'
+  })
+  assert.equal(patched['1'].inputs.ckpt_name, 'other.safetensors')
+  assert.equal(patched['2'].inputs.text, 'a cute cat sticker')
+  assert.equal(patched['3'].inputs.text, 'blurry')
+  assert.equal(patched['5'].inputs.width, 768)
+  assert.equal(patched['5'].inputs.height, 768)
+  assert.equal(patched['5'].inputs.batch_size, 3)
+  assert.equal(patched['6'].inputs.seed, 42)
+  assert.equal(patched['8'].inputs.filename_prefix, 'happyemoji')
+  // 不修改传入的原工作流
+  assert.equal(workflow['2'].inputs.text, 'old')
+  assert.equal(workflow['5'].inputs.batch_size, 1)
+})
+
+test('Mock Provider 支持参考图改图', async () => {
+  const provider = new MockProvider()
+  const result = await provider.edit({
+    prompt: '改成震惊',
+    negative: '',
+    count: 2,
+    size: 256,
+    seed: 11,
+    images: [{ data: makePng(), mime: 'image/png' }]
+  })
+  assert.equal(result.images.length, 2)
+  assert.equal(result.seed, 11)
+  for (const image of result.images) {
+    assert.deepEqual([...image.data.subarray(0, 8)], PNG_SIGNATURE)
+  }
+})
+
+function editWorkflowFixture() {
+  return {
+    '1': { class_type: 'UNETLoader', inputs: { unet_name: 'qwen.safetensors', weight_dtype: 'default' } },
+    '2': { class_type: 'CLIPLoader', inputs: { clip_name: 'clip.safetensors', type: 'qwen_image', device: 'default' } },
+    '3': { class_type: 'VAELoader', inputs: { vae_name: 'vae.safetensors' } },
+    '4': { class_type: 'LoadImage', inputs: { image: 'reference_1.png' } },
+    '5': { class_type: 'LoadImage', inputs: { image: 'reference_2.png' } },
+    '6': {
+      class_type: 'TextEncodeQwenImage21',
+      inputs: {
+        clip: ['2', 0],
+        'images.image_1': ['4', 0],
+        'images.image_2': ['5', 0],
+        vae: ['3', 0],
+        prompt: 'old',
+        negative_prompt: '',
+        resolution: 1024
+      }
+    },
+    '7': { class_type: 'EmptyLatentImage', inputs: { width: 768, height: 768, batch_size: 1 } },
+    '8': {
+      class_type: 'KSampler',
+      inputs: {
+        model: ['1', 0],
+        positive: ['6', 0],
+        negative: ['6', 1],
+        latent_image: ['7', 0],
+        seed: 1,
+        steps: 25,
+        cfg: 1,
+        sampler_name: 'euler',
+        scheduler: 'simple',
+        denoise: 1
+      }
+    },
+    '9': { class_type: 'VAEDecode', inputs: { samples: ['8', 0], vae: ['3', 0] } },
+    '10': { class_type: 'SaveImage', inputs: { filename_prefix: 'x', images: ['9', 0] } }
+  }
+}
+
+test('applyEditWorkflow 填充参考图并裁剪多余 LoadImage', () => {
+  const workflow = editWorkflowFixture()
+  const two = applyEditWorkflow(workflow, {
+    uploadedImages: ['a.png', 'b.png'],
+    prompt: '把图2角色放进图1',
+    negative: 'blurry',
+    count: 1,
+    size: 1024,
+    seed: 42
+  })
+  assert.equal(two['4'].inputs.image, 'a.png')
+  assert.equal(two['5'].inputs.image, 'b.png')
+  assert.equal(two['6'].inputs.prompt, '把图2角色放进图1')
+  assert.equal(two['6'].inputs.negative_prompt, 'blurry')
+  assert.deepEqual(two['6'].inputs['images.image_1'], ['4', 0])
+  assert.deepEqual(two['6'].inputs['images.image_2'], ['5', 0])
+  assert.equal(two['7'].inputs.width, 1024)
+  assert.equal(two['8'].inputs.seed, 42)
+
+  const one = applyEditWorkflow(workflow, {
+    uploadedImages: ['only.png'],
+    prompt: '换表情',
+    negative: '',
+    count: 2,
+    size: 512,
+    seed: 7
+  })
+  assert.equal(one['4'].inputs.image, 'only.png')
+  assert.equal(one['5'], undefined)
+  assert.deepEqual(one['6'].inputs['images.image_1'], ['4', 0])
+  assert.equal('images.image_2' in one['6'].inputs, false)
+  assert.equal(one['7'].inputs.batch_size, 2)
+  assert.equal(one['8'].inputs.seed, 7)
+  // 原工作流不被修改
+  assert.equal(workflow['4'].inputs.image, 'reference_1.png')
+  assert.ok(workflow['5'])
+})
+
+test('applyWorkflow 支持 Qwen-Image 2.1 的 TextEncodeQwenImage21 合并提示词节点', () => {
+  const workflow = {
+    '1': { class_type: 'UNETLoader', inputs: { unet_name: 'qwen.safetensors', weight_dtype: 'default' } },
+    '2': { class_type: 'CLIPLoader', inputs: { clip_name: 'clip.safetensors', type: 'qwen_image', device: 'default' } },
+    '3': { class_type: 'VAELoader', inputs: { vae_name: 'vae.safetensors' } },
+    '4': {
+      class_type: 'TextEncodeQwenImage21',
+      inputs: { clip: ['2', 0], prompt: 'old', negative_prompt: 'old-neg', resolution: 1024 }
+    },
+    '5': { class_type: 'EmptyLatentImage', inputs: { width: 1024, height: 1024, batch_size: 1 } },
+    '6': {
+      class_type: 'KSampler',
+      inputs: {
+        model: ['1', 0],
+        positive: ['4', 0],
+        negative: ['4', 1],
+        latent_image: ['5', 0],
+        seed: 1,
+        steps: 25,
+        cfg: 1,
+        sampler_name: 'euler',
+        scheduler: 'simple',
+        denoise: 1
+      }
+    },
+    '7': { class_type: 'VAEDecode', inputs: { samples: ['6', 0], vae: ['3', 0] } },
+    '8': { class_type: 'SaveImage', inputs: { filename_prefix: 'x', images: ['7', 0] } }
+  }
+  const patched = applyWorkflow(workflow, {
+    prompt: '一只无语的猫',
+    negative: 'blurry',
+    count: 2,
+    size: 512,
+    seed: 99
+  })
+  assert.equal(patched['4'].inputs.prompt, '一只无语的猫')
+  assert.equal(patched['4'].inputs.negative_prompt, 'blurry')
+  assert.equal(patched['5'].inputs.width, 512)
+  assert.equal(patched['5'].inputs.height, 512)
+  assert.equal(patched['5'].inputs.batch_size, 2)
+  assert.equal(patched['6'].inputs.seed, 99)
+})
+
+test('ComfyUI Provider：自动探测 checkpoint、提交工作流并取回批量图片', async () => {
+  const png = makePng()
+  const captured = { prompt: null, viewed: [] }
+  const { server, url } = await startServer(async (request, response) => {
+    const pathname = new URL(request.url, 'http://127.0.0.1').pathname
+    if (pathname === '/system_stats') {
+      response.setHeader('Content-Type', 'application/json')
+      response.end(JSON.stringify({ system: { comfyui_version: 'test' } }))
+      return
+    }
+    if (pathname === '/object_info/CheckpointLoaderSimple') {
+      response.setHeader('Content-Type', 'application/json')
+      response.end(
+        JSON.stringify({
+          CheckpointLoaderSimple: {
+            input: { required: { ckpt_name: [['test-model.safetensors', 'other.safetensors']] } }
+          }
+        })
+      )
+      return
+    }
+    if (pathname === '/prompt' && request.method === 'POST') {
+      captured.prompt = JSON.parse(await readBody(request)).prompt
+      response.setHeader('Content-Type', 'application/json')
+      response.end(JSON.stringify({ prompt_id: 'pid-1', number: 1, node_errors: {} }))
+      return
+    }
+    if (pathname === '/history/pid-1') {
+      response.setHeader('Content-Type', 'application/json')
+      response.end(
+        JSON.stringify({
+          'pid-1': {
+            outputs: {
+              '7': {
+                images: [
+                  { filename: 'out_1.png', subfolder: '', type: 'output' },
+                  { filename: 'out_2.png', subfolder: '', type: 'output' }
+                ]
+              }
+            },
+            status: { status_str: 'success', completed: true }
+          }
+        })
+      )
+      return
+    }
+    if (pathname === '/view') {
+      captured.viewed.push(request.url)
+      response.setHeader('Content-Type', 'image/png')
+      response.end(png)
+      return
+    }
+    response.statusCode = 404
+    response.end('not found')
+  })
+
+  try {
+    const provider = new ComfyUiProvider({ baseUrl: url, timeoutMs: 5000, pollMs: 20 })
+    assert.deepEqual(await provider.probe(), { online: true })
+
+    const result = await provider.generate({
+      prompt: 'a cute cat sticker',
+      negative: 'blurry',
+      count: 2,
+      seed: 1234
+    })
+    assert.equal(result.model, 'test-model.safetensors')
+    assert.equal(result.seed, 1234)
+    assert.equal(result.images.length, 2)
+    assert.deepEqual([...result.images[0].data.subarray(0, 8)], PNG_SIGNATURE)
+    assert.equal(captured.viewed.length, 2)
+
+    const workflow = captured.prompt
+    assert.equal(workflow['1'].inputs.ckpt_name, 'test-model.safetensors')
+    assert.equal(workflow['2'].inputs.text, 'a cute cat sticker')
+    assert.equal(workflow['3'].inputs.text, 'blurry')
+    // test-model 不是 XL/Flux 类，默认 512
+    assert.equal(workflow['4'].inputs.width, 512)
+    assert.equal(workflow['4'].inputs.height, 512)
+    assert.equal(workflow['4'].inputs.batch_size, 2)
+    assert.equal(workflow['5'].inputs.seed, 1234)
+    assert.equal(workflow['7'].inputs.filename_prefix, 'happyemoji')
+  } finally {
+    await closeServer(server)
+  }
+})
+
+test('ComfyUI Provider：自定义工作流文件与错误提示', async () => {
+  const png = makePng()
+  const workflowPath = path.join(tempDir, 'workflow.json')
+  writeFileSync(
+    workflowPath,
+    JSON.stringify({
+      '1': { class_type: 'UNETLoader', inputs: { unet_name: 'flux.safetensors' } },
+      '2': { class_type: 'CLIPTextEncode', inputs: { text: '', clip: ['1', 0] } },
+      '3': { class_type: 'CLIPTextEncode', inputs: { text: '', clip: ['1', 0] } },
+      '4': { class_type: 'EmptySD3LatentImage', inputs: { width: 1024, height: 1024, batch_size: 1 } },
+      '5': {
+        class_type: 'KSampler',
+        inputs: {
+          seed: 1,
+          steps: 20,
+          cfg: 1,
+          sampler_name: 'euler',
+          scheduler: 'simple',
+          denoise: 1,
+          model: ['1', 0],
+          positive: ['2', 0],
+          negative: ['3', 0],
+          latent_image: ['4', 0]
+        }
+      },
+      '6': { class_type: 'VAEDecode', inputs: { samples: ['5', 0], vae: ['1', 2] } },
+      '7': { class_type: 'SaveImage', inputs: { filename_prefix: 'x', images: ['6', 0] } }
+    })
+  )
+
+  const captured = { prompt: null }
+  const { server, url } = await startServer(async (request, response) => {
+    const pathname = new URL(request.url, 'http://127.0.0.1').pathname
+    if (pathname === '/prompt') {
+      captured.prompt = JSON.parse(await readBody(request)).prompt
+      response.setHeader('Content-Type', 'application/json')
+      response.end(JSON.stringify({ prompt_id: 'pid-custom' }))
+      return
+    }
+    if (pathname === '/history/pid-custom') {
+      response.setHeader('Content-Type', 'application/json')
+      response.end(
+        JSON.stringify({
+          'pid-custom': {
+            outputs: { '7': { images: [{ filename: 'c.png', subfolder: '', type: 'output' }] } },
+            status: { status_str: 'success' }
+          }
+        })
+      )
+      return
+    }
+    if (pathname === '/view') {
+      response.setHeader('Content-Type', 'image/png')
+      response.end(png)
+      return
+    }
+    response.statusCode = 404
+    response.end('not found')
+  })
+
+  try {
+    const provider = new ComfyUiProvider({
+      baseUrl: url,
+      workflowPath,
+      timeoutMs: 5000,
+      pollMs: 20
+    })
+    const result = await provider.generate({
+      prompt: 'custom prompt',
+      negative: 'bad',
+      count: 1,
+      size: 768,
+      seed: 9
+    })
+    assert.equal(result.images.length, 1)
+    // 自定义工作流没有 CheckpointLoaderSimple，也不应去查 checkpoint 列表
+    assert.equal(captured.prompt['1'].inputs.unet_name, 'flux.safetensors')
+    assert.equal(captured.prompt['2'].inputs.text, 'custom prompt')
+    assert.equal(captured.prompt['3'].inputs.text, 'bad')
+    assert.equal(captured.prompt['4'].inputs.width, 768)
+    assert.equal(captured.prompt['4'].inputs.batch_size, 1)
+    assert.equal(captured.prompt['5'].inputs.seed, 9)
+  } finally {
+    await closeServer(server)
+  }
+
+  // 工作流被 ComfyUI 拒绝时返回明确错误
+  const rejectServer = await startServer(async (request, response) => {
+    response.statusCode = 400
+    response.setHeader('Content-Type', 'application/json')
+    response.end(
+      JSON.stringify({
+        error: { type: 'prompt_outputs_failed_validation', message: 'Prompt outputs failed validation' },
+        node_errors: {
+          '1': { errors: [{ message: 'Value not in list', details: 'unet_name: flux.safetensors not in []' }] }
+        }
+      })
+    )
+  })
+  try {
+    const provider = new ComfyUiProvider({ baseUrl: rejectServer.url, workflowPath, timeoutMs: 5000, pollMs: 20 })
+    await assert.rejects(
+      () => provider.generate({ prompt: 'x', negative: '', count: 1 }),
+      (error) => error instanceof AiError && error.code === 'COMFYUI_WORKFLOW_ERROR' && /Value not in list/.test(error.message)
+    )
+  } finally {
+    await closeServer(rejectServer.server)
+  }
+})
+
+test('ComfyUI Provider：参考图上传、工作流填充与裁剪（1 张 / 2 张）', async () => {
+  const png = makePng()
+  const editWorkflowPath = path.join(tempDir, 'edit-workflow.json')
+  writeFileSync(editWorkflowPath, JSON.stringify(editWorkflowFixture()))
+
+  let uploadCount = 0
+  let promptCount = 0
+  const captured = []
+  const { server, url } = await startServer(async (request, response) => {
+    const pathname = new URL(request.url, 'http://127.0.0.1').pathname
+    if (pathname === '/upload/image' && request.method === 'POST') {
+      await readBody(request)
+      uploadCount += 1
+      response.setHeader('Content-Type', 'application/json')
+      response.end(
+        JSON.stringify({ name: `uploaded-${uploadCount}.png`, subfolder: '', type: 'input' })
+      )
+      return
+    }
+    if (pathname === '/prompt' && request.method === 'POST') {
+      promptCount += 1
+      captured.push(JSON.parse(await readBody(request)).prompt)
+      response.setHeader('Content-Type', 'application/json')
+      response.end(JSON.stringify({ prompt_id: `edit-${promptCount}` }))
+      return
+    }
+    if (pathname.startsWith('/history/edit-')) {
+      const id = pathname.split('/').pop()
+      response.setHeader('Content-Type', 'application/json')
+      response.end(
+        JSON.stringify({
+          [id]: {
+            outputs: { '10': { images: [{ filename: `${id}.png`, subfolder: '', type: 'output' }] } },
+            status: { status_str: 'success' }
+          }
+        })
+      )
+      return
+    }
+    if (pathname === '/view') {
+      response.setHeader('Content-Type', 'image/png')
+      response.end(png)
+      return
+    }
+    response.statusCode = 404
+    response.end('not found')
+  })
+
+  try {
+    const provider = new ComfyUiProvider({
+      baseUrl: url,
+      editWorkflowPath,
+      timeoutMs: 5000,
+      pollMs: 20
+    })
+    assert.equal(provider.capabilities.edit, true)
+    assert.equal(new ComfyUiProvider({ editWorkflowPath: '' }).capabilities.edit, false)
+
+    const imageA = { data: png, mime: 'image/png' }
+    const imageB = { data: png, mime: 'image/png' }
+
+    // 2 张参考图
+    const two = await provider.edit({
+      prompt: 'put character from image2 into image1',
+      negative: 'blurry',
+      count: 1,
+      size: 512,
+      seed: 42,
+      images: [imageA, imageB]
+    })
+    assert.equal(two.images.length, 1)
+    assert.equal(two.seed, 42)
+    assert.equal(two.model, 'edit-workflow.json')
+    assert.deepEqual([...two.images[0].data.subarray(0, 8)], PNG_SIGNATURE)
+    assert.equal(uploadCount, 2)
+    assert.equal(captured[0]['4'].inputs.image, 'uploaded-1.png')
+    assert.equal(captured[0]['5'].inputs.image, 'uploaded-2.png')
+    assert.equal(captured[0]['6'].inputs.prompt, 'put character from image2 into image1')
+    assert.equal(captured[0]['6'].inputs.negative_prompt, 'blurry')
+    assert.equal(captured[0]['7'].inputs.width, 512)
+    assert.equal(captured[0]['8'].inputs.seed, 42)
+
+    // 1 张参考图：第二个 LoadImage 及其连线被裁掉，尺寸自动取工作流默认 768
+    const one = await provider.edit({
+      prompt: 'change expression',
+      negative: '',
+      count: 2,
+      seed: 7,
+      images: [imageA]
+    })
+    assert.equal(one.images.length, 1)
+    assert.equal(uploadCount, 3)
+    assert.equal(captured[1]['4'].inputs.image, 'uploaded-3.png')
+    assert.equal(captured[1]['5'], undefined)
+    assert.equal('images.image_2' in captured[1]['6'].inputs, false)
+    assert.equal(captured[1]['7'].inputs.width, 768)
+    assert.equal(captured[1]['7'].inputs.batch_size, 2)
+    assert.equal(captured[1]['8'].inputs.seed, 7)
+
+    // 超过工作流 LoadImage 数量时拒绝且不再上传
+    await assert.rejects(
+      () =>
+        provider.edit({
+          prompt: 'x',
+          negative: '',
+          count: 1,
+          images: [imageA, imageB, imageA]
+        }),
+      (error) => error instanceof AiError && error.code === 'AI_EDIT_TOO_MANY_IMAGES'
+    )
+    assert.equal(uploadCount, 3)
+  } finally {
+    await closeServer(server)
+  }
+
+  const noEdit = new ComfyUiProvider({ baseUrl: 'http://127.0.0.1:1', editWorkflowPath: '' })
+  await assert.rejects(
+    () => noEdit.edit({ prompt: 'x', negative: '', count: 1, images: [{ data: png, mime: 'image/png' }] }),
+    (error) => error instanceof AiError && error.code === 'AI_EDIT_UNSUPPORTED'
+  )
+})
+
+test('ComfyUI Provider：未启动时返回离线错误', async () => {
+  const { server, url } = await startServer((_request, response) => response.end(''))
+  await closeServer(server)
+  const provider = new ComfyUiProvider({ baseUrl: url, timeoutMs: 2000, pollMs: 20 })
+  const probe = await provider.probe()
+  assert.equal(probe.online, false)
+  await assert.rejects(
+    () => provider.generate({ prompt: 'x', negative: '', count: 1 }),
+    (error) => error instanceof AiError && error.code === 'COMFYUI_OFFLINE'
+  )
+})
+
+test('OpenAI 兼容 Provider：调用 images/generations 并解析 b64_json', async () => {
+  const png = makePng()
+  const captured = { body: null, auth: '' }
+  const { server, url } = await startServer(async (request, response) => {
+    captured.auth = request.headers.authorization ?? ''
+    captured.body = JSON.parse(await readBody(request))
+    response.setHeader('Content-Type', 'application/json')
+    response.end(
+      JSON.stringify({
+        data: [
+          { b64_json: png.toString('base64') },
+          { b64_json: png.toString('base64') }
+        ]
+      })
+    )
+  })
+  try {
+    const provider = new OpenAiCompatProvider({
+      baseUrl: url,
+      apiKey: 'test-key',
+      model: 'test-image-model',
+      timeoutMs: 5000
+    })
+    const result = await provider.generate({ prompt: 'cat', negative: '', count: 2, size: 512 })
+    assert.equal(result.images.length, 2)
+    assert.equal(result.model, 'test-image-model')
+    assert.deepEqual([...result.images[0].data.subarray(0, 8)], PNG_SIGNATURE)
+    assert.equal(captured.auth, 'Bearer test-key')
+    assert.equal(captured.body.model, 'test-image-model')
+    assert.equal(captured.body.prompt, 'cat')
+    assert.equal(captured.body.n, 2)
+    assert.equal(captured.body.size, '512x512')
+  } finally {
+    await closeServer(server)
+  }
+
+  const unconfigured = new OpenAiCompatProvider({ baseUrl: 'http://127.0.0.1:1', apiKey: '', model: '' })
+  await assert.rejects(
+    () => unconfigured.generate({ prompt: 'cat', negative: '', count: 1 }),
+    (error) => error instanceof AiError && error.code === 'AI_NOT_CONFIGURED'
+  )
+  await assert.rejects(
+    () =>
+      unconfigured.edit({
+        prompt: 'cat',
+        negative: '',
+        count: 1,
+        images: [{ data: png, mime: 'image/png' }]
+      }),
+    (error) => error instanceof AiError && error.code === 'AI_NOT_CONFIGURED'
+  )
+})
+
+test('OpenAI 兼容 Provider：参考图编辑调用 images/edits（multipart）', async () => {
+  const png = makePng()
+  const captured = []
+  const { server, url } = await startServer(async (request, response) => {
+    captured.push({
+      auth: request.headers.authorization ?? '',
+      contentType: request.headers['content-type'] ?? '',
+      body: await readBody(request)
+    })
+    response.setHeader('Content-Type', 'application/json')
+    response.end(JSON.stringify({ data: [{ b64_json: png.toString('base64') }] }))
+  })
+  try {
+    const provider = new OpenAiCompatProvider({
+      baseUrl: url,
+      apiKey: 'test-key',
+      model: 'test-image-model',
+      timeoutMs: 5000
+    })
+    const two = await provider.edit({
+      prompt: 'turn into clay style',
+      negative: '',
+      count: 1,
+      size: 512,
+      images: [
+        { data: png, mime: 'image/png' },
+        { data: png, mime: 'image/jpeg' }
+      ]
+    })
+    assert.equal(two.images.length, 1)
+    assert.equal(two.model, 'test-image-model')
+    assert.equal(captured[0].auth, 'Bearer test-key')
+    assert.ok(captured[0].contentType.includes('multipart/form-data'))
+    assert.ok(captured[0].body.includes('name="prompt"'))
+    assert.ok(captured[0].body.includes('turn into clay style'))
+    assert.ok(captured[0].body.includes('name="model"'))
+    assert.ok(captured[0].body.includes('test-image-model'))
+    assert.ok(captured[0].body.includes('name="image[]"'))
+    assert.ok(captured[0].body.includes('reference-1.png'))
+    assert.ok(captured[0].body.includes('reference-2.jpg'))
+
+    await provider.edit({
+      prompt: 'one image',
+      negative: '',
+      count: 1,
+      images: [{ data: png, mime: 'image/png' }]
+    })
+    assert.ok(captured[1].body.includes('name="image"'))
+    assert.equal(captured[1].body.includes('name="image[]"'), false)
+  } finally {
+    await closeServer(server)
+  }
+})
+
+after(() => {
+  try {
+    rmSync(tempDir, { recursive: true, force: true })
+  } catch {
+    // Windows 上文件仍被占用时忽略
+  }
+})

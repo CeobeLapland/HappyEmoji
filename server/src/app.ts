@@ -6,6 +6,7 @@ import { registerAuthRoutes } from './routes/auth.js'
 import { registerSyncRoutes } from './routes/sync.js'
 import { registerCommunityRoutes } from './routes/community.js'
 import { registerNotificationRoutes } from './routes/notifications.js'
+import { registerAiRoutes } from './routes/ai.js'
 import { registerAdminRoutes } from './routes/admin.js'
 import { registerShareRoutes } from './routes/share.js'
 import { registerEventRoutes } from './routes/events.js'
@@ -44,6 +45,7 @@ export async function buildApp(
   registerSyncRoutes(app)
   registerCommunityRoutes(app)
   registerNotificationRoutes(app)
+  registerAiRoutes(app)
   registerAdminRoutes(app)
   registerShareRoutes(app)
   registerEventRoutes(app)

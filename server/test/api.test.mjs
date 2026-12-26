@@ -9,6 +9,8 @@ const dataDir = mkdtempSync(path.join(tmpdir(), 'happyemoji-test-'))
 process.env.DATA_DIR = dataDir
 process.env.JWT_SECRET = 'happyemoji-test-secret-0123456789'
 process.env.STORAGE_QUOTA_BYTES = '1048576'
+process.env.AI_PROVIDER = 'mock'
+process.env.AI_RATE_LIMIT = '6'
 
 let app
 let base
@@ -753,4 +755,111 @@ test('API 文档与健康检查', async () => {
   const docs = await api('/docs')
   assert.equal(docs.status, 200)
   assert.ok(String(docs.body).includes('HappyEmoji API Docs'))
+})
+
+test('AI 表情工坊接口（Mock Provider）', async () => {
+  const anonymous = await api('/api/ai/generate', {
+    method: 'POST',
+    json: { prompt: '一只摸鱼的猫' }
+  })
+  assert.equal(anonymous.status, 401)
+
+  const status = await api('/api/ai/status', { token: state.alice.token })
+  assert.equal(status.status, 200)
+  assert.equal(status.body.provider, 'mock')
+  assert.equal(status.body.capabilities.generate, true)
+  assert.equal(status.body.capabilities.edit, true)
+  assert.equal(status.body.limits.rateLimitPerHour, 6)
+  assert.equal(status.body.online, null)
+
+  const invalid = await api('/api/ai/generate', {
+    method: 'POST',
+    token: state.alice.token,
+    json: { prompt: '   ' }
+  })
+  assert.equal(invalid.status, 400)
+  assert.equal(invalid.body.code, 'INVALID_INPUT')
+
+  const tooMany = await api('/api/ai/generate', {
+    method: 'POST',
+    token: state.alice.token,
+    json: { prompt: '测试', count: 5 }
+  })
+  assert.equal(tooMany.status, 400)
+
+  const generated = await api('/api/ai/generate', {
+    method: 'POST',
+    token: state.alice.token,
+    json: { prompt: 'speechless cat sticker', count: 2, size: 256, seed: 42 }
+  })
+  assert.equal(generated.status, 200)
+  assert.equal(generated.body.provider, 'mock')
+  assert.equal(generated.body.seed, 42)
+  assert.equal(generated.body.images.length, 2)
+  const firstBuffer = Buffer.from(generated.body.images[0].split(',')[1], 'base64')
+  assert.ok(generated.body.images[0].startsWith('data:image/png;base64,'))
+  assert.deepEqual([...firstBuffer.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+  assert.notEqual(generated.body.images[0], generated.body.images[1])
+
+  // 限流：每小时 6 次，前面已用 1 次，再成功 5 次后第 7 次被拒
+  for (let index = 0; index < 5; index += 1) {
+    const ok = await api('/api/ai/generate', {
+      method: 'POST',
+      token: state.alice.token,
+      json: { prompt: 'ok', count: 1, size: 256 }
+    })
+    assert.equal(ok.status, 200)
+  }
+  const limited = await api('/api/ai/generate', {
+    method: 'POST',
+    token: state.alice.token,
+    json: { prompt: 'ok', count: 1, size: 256 }
+  })
+  assert.equal(limited.status, 429)
+  assert.equal(limited.body.code, 'RATE_LIMITED')
+
+  // 参考图改图（用 bob 的配额，避免和 alice 的限流桶冲突）
+  const tinyPng = `data:image/png;base64,${Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]).toString('base64')}`
+  const anonymousEdit = await api('/api/ai/edit', {
+    method: 'POST',
+    json: { prompt: '改成震惊', images: [tinyPng] }
+  })
+  assert.equal(anonymousEdit.status, 401)
+
+  const noImage = await api('/api/ai/edit', {
+    method: 'POST',
+    token: state.bob.token,
+    json: { prompt: '改成震惊', images: [] }
+  })
+  assert.equal(noImage.status, 400)
+  assert.equal(noImage.body.code, 'INVALID_INPUT')
+
+  const badImage = await api('/api/ai/edit', {
+    method: 'POST',
+    token: state.bob.token,
+    json: { prompt: '改成震惊', images: ['data:text/html;base64,AAAA'] }
+  })
+  assert.equal(badImage.status, 400)
+
+  const edited = await api('/api/ai/edit', {
+    method: 'POST',
+    token: state.bob.token,
+    json: {
+      prompt: 'Change facial expression to shocked',
+      images: [tinyPng],
+      count: 1,
+      size: 256,
+      seed: 9
+    }
+  })
+  assert.equal(edited.status, 200)
+  assert.equal(edited.body.provider, 'mock')
+  assert.equal(edited.body.seed, 9)
+  assert.equal(edited.body.images.length, 1)
+  assert.ok(edited.body.images[0].startsWith('data:image/png;base64,'))
+
+  const spec = await api('/api/openapi.json')
+  assert.ok(spec.body.paths['/api/ai/generate'])
+  assert.ok(spec.body.paths['/api/ai/status'])
+  assert.ok(spec.body.paths['/api/ai/edit'])
 })
