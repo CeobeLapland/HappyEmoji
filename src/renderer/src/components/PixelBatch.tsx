@@ -16,6 +16,9 @@ export const PIXEL_PRESETS: Array<{
   { id: 'pico8', label: 'PICO-8', hint: '16 色 · 64 格' }
 ]
 
+// 每块只读入少量原图，处理完再读下一块，避免大批量时内存峰值过高
+const PIXEL_BATCH_CHUNK_SIZE = 4
+
 type PixelBatchProps = {
   ids: string[]
   preset: PixelPresetId
@@ -69,38 +72,32 @@ export default function PixelBatch({ ids, preset, onClose }: PixelBatchProps) {
   useEffect(() => {
     let disposed = false
     let ready = false
-    let sent = false
-    let payloadsLoaded = false
+    let busy = false
     let finalized = false
     let missing = 0
+    let completed = 0
     let saved = 0
     let saveFailed = 0
     let conversionFailed = 0
+    let chunkDone = 0
+    let chunkSize = 0
+    let chunkFailed = 0
+    let nextIndex = 0
+    let anyChunkSent = false
     let saveChain: Promise<void> = Promise.resolve()
     let readyTimer = 0
-    const items: BatchItemPayload[] = []
 
     const snapshot = useLibrary.getState().assets
     const targets = ids
       .map((id) => snapshot.find((asset) => asset.id === id))
       .filter((asset): asset is Asset => Boolean(asset))
     missing = ids.length - targets.length
+    completed = missing
+    setProgress({ done: completed, total: ids.length })
 
-    function maybeSend(): void {
-      if (disposed || sent || !ready || !payloadsLoaded) return
-      if (items.length === 0) {
-        setError('选中的表情没有可读取的原图')
-        return
-      }
-      sent = true
-      setProgress({ done: 0, total: items.length })
-      setPhase('running')
-      const buffers = items.map((item) => item.bytes)
-      iframeRef.current?.contentWindow?.postMessage(
-        { type: 'happyemoji:batch', preset, items },
-        '*',
-        buffers
-      )
+    function updateProgress(): void {
+      if (disposed) return
+      setProgress({ done: Math.min(ids.length, completed + chunkDone), total: ids.length })
     }
 
     function finalize(): void {
@@ -112,6 +109,79 @@ export default function PixelBatch({ ids, preset, onClose }: PixelBatchProps) {
       if (failed > 0) parts.push(`失败 ${failed} 张`)
       notify(`批量像素化完成：${parts.join('，')}`)
       onClose()
+    }
+
+    async function loadChunk(): Promise<BatchItemPayload[]> {
+      const chunk: BatchItemPayload[] = []
+      while (!disposed && chunk.length < PIXEL_BATCH_CHUNK_SIZE && nextIndex < targets.length) {
+        const asset = targets[nextIndex]!
+        nextIndex += 1
+        try {
+          const blob = await getOriginal(asset.id)
+          if (disposed) return []
+          if (!blob) {
+            missing += 1
+            completed += 1
+            updateProgress()
+            continue
+          }
+          const bytes = new Uint8Array(await blob.arrayBuffer())
+          if (disposed) return []
+          chunk.push({
+            id: asset.id,
+            name: asset.name,
+            mime: blob.type || 'image/png',
+            animated: asset.type === 'animated',
+            bytes: bytes.buffer as ArrayBuffer
+          })
+        } catch {
+          if (disposed) return []
+          missing += 1
+          completed += 1
+          updateProgress()
+        }
+      }
+      return chunk
+    }
+
+    function finishOrNextChunk(): void {
+      if (disposed) return
+      if (nextIndex >= targets.length) {
+        if (!anyChunkSent) {
+          setError('选中的表情没有可读取的原图')
+          return
+        }
+        setPhase('saving')
+        finalize()
+        return
+      }
+      busy = false
+      void sendNextChunk()
+    }
+
+    async function sendNextChunk(): Promise<void> {
+      if (disposed || busy || !ready) return
+      busy = true
+      setPhase('preparing')
+      const chunk = await loadChunk()
+      if (disposed) return
+      if (chunk.length === 0) {
+        busy = false
+        finishOrNextChunk()
+        return
+      }
+      anyChunkSent = true
+      chunkDone = 0
+      chunkSize = chunk.length
+      chunkFailed = 0
+      setPhase('running')
+      updateProgress()
+      const buffers = chunk.map((item) => item.bytes)
+      iframeRef.current?.contentWindow?.postMessage(
+        { type: 'happyemoji:batch', preset, items: chunk },
+        '*',
+        buffers
+      )
     }
 
     function onMessage(event: MessageEvent): void {
@@ -126,13 +196,14 @@ export default function PixelBatch({ ids, preset, onClose }: PixelBatchProps) {
           window.clearTimeout(readyTimer)
           readyTimer = 0
         }
-        maybeSend()
+        void sendNextChunk()
         return
       }
 
       if (data.type === 'pixel-studio:batch-progress') {
-        if (typeof data.done === 'number' && typeof data.total === 'number') {
-          setProgress({ done: data.done, total: data.total })
+        if (typeof data.done === 'number') {
+          chunkDone = Math.min(chunkSize, data.done)
+          updateProgress()
         }
         return
       }
@@ -154,14 +225,30 @@ export default function PixelBatch({ ids, preset, onClose }: PixelBatchProps) {
       }
 
       if (data.type === 'pixel-studio:batch-fail') {
-        conversionFailed += 1
+        chunkFailed += 1
         return
       }
 
       if (data.type === 'pixel-studio:batch-done') {
-        if (typeof data.failed === 'number') conversionFailed = data.failed
-        setPhase('saving')
-        void saveChain.then(finalize)
+        conversionFailed += typeof data.failed === 'number' ? data.failed : chunkFailed
+        completed += chunkSize
+        chunkDone = 0
+        updateProgress()
+        // 等当前块写入图库后再读下一块，避免待保存的 Blob 堆积
+        void saveChain.then(() => {
+          if (disposed) return
+          if (nextIndex >= targets.length) {
+            if (!anyChunkSent) {
+              setError('选中的表情没有可读取的原图')
+              return
+            }
+            setPhase('saving')
+            finalize()
+            return
+          }
+          busy = false
+          void sendNextChunk()
+        })
         return
       }
 
@@ -170,41 +257,10 @@ export default function PixelBatch({ ids, preset, onClose }: PixelBatchProps) {
       }
     }
 
-    async function loadPayloads(): Promise<void> {
-      for (const asset of targets) {
-        try {
-          const blob = await getOriginal(asset.id)
-          if (!blob) {
-            missing += 1
-            continue
-          }
-          const bytes = new Uint8Array(await blob.arrayBuffer())
-          items.push({
-            id: asset.id,
-            name: asset.name,
-            mime: blob.type || 'image/png',
-            animated: asset.type === 'animated',
-            bytes: bytes.buffer as ArrayBuffer
-          })
-        } catch {
-          missing += 1
-        }
-      }
-      if (disposed) return
-      payloadsLoaded = true
-      if (items.length === 0) {
-        setError('选中的表情没有可读取的原图')
-        return
-      }
-      setProgress({ done: 0, total: items.length })
-      maybeSend()
-    }
-
     window.addEventListener('message', onMessage)
     readyTimer = window.setTimeout(() => {
       if (!disposed && !ready) setError('像素工坊加载超时，请重试')
     }, 15000)
-    void loadPayloads()
 
     return () => {
       disposed = true
@@ -243,7 +299,7 @@ export default function PixelBatch({ ids, preset, onClose }: PixelBatchProps) {
           <div className="pixel-studio-progress">
             <strong>{headline}</strong>
             <span>
-              预设「{presetLabel}」 · 结果存入图库，原图保留
+              预设「{presetLabel}」 · 分块读取处理 · 结果存入图库，原图保留
             </span>
             <div className="pixel-studio-progress-bar">
               <i style={{ width: `${percent}%` }} />

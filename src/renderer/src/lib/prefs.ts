@@ -42,16 +42,27 @@ export function applyFontScale(value: FontScale = readFontScale()): void {
 
 const PANE_WIDTH_KEYS = {
   sidebar: 'happyemoji:layout-sidebar-width',
-  detail: 'happyemoji:layout-detail-width'
+  detail: 'happyemoji:layout-detail-width',
+  editor: 'happyemoji:layout-editor-width'
 } as const
 
-export function readPaneWidth(kind: 'sidebar' | 'detail', fallback: number): number {
+export function readPaneWidth(kind: 'sidebar' | 'detail' | 'editor', fallback: number): number {
   const value = Number(window.localStorage.getItem(PANE_WIDTH_KEYS[kind]))
   return Number.isFinite(value) && value > 0 ? value : fallback
 }
 
-export function savePaneWidth(kind: 'sidebar' | 'detail', width: number): void {
+export function savePaneWidth(kind: 'sidebar' | 'detail' | 'editor', width: number): void {
   window.localStorage.setItem(PANE_WIDTH_KEYS[kind], String(Math.round(width)))
+}
+
+const EDITOR_PANEL_COLLAPSED_KEY = 'happyemoji:editor-panel-collapsed'
+
+export function readEditorPanelCollapsed(): boolean {
+  return window.localStorage.getItem(EDITOR_PANEL_COLLAPSED_KEY) === '1'
+}
+
+export function saveEditorPanelCollapsed(value: boolean): void {
+  window.localStorage.setItem(EDITOR_PANEL_COLLAPSED_KEY, value ? '1' : '0')
 }
 
 const OVERLAY_BLUR_KEY = 'happyemoji:overlay-blur'

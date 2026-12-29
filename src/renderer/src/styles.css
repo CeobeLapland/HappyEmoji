@@ -7914,3 +7914,127 @@ body.resizing {
     grid-template-columns: 1fr;
   }
 }
+
+/* ---------- 编辑器工具面板（2026-12-29） ---------- */
+
+.editor-body {
+  position: relative;
+  grid-template-columns: minmax(0, 1fr) var(--editor-panel-w, 360px);
+}
+
+.app:not([data-mobile='true']) .editor-body[data-panel='collapsed'] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.app:not([data-mobile='true']) .editor-body[data-panel='collapsed'] .editor-panel {
+  display: none;
+}
+
+.editor-pane-resizer {
+  right: calc(var(--editor-panel-w, 360px) - 4px);
+}
+
+.editor-panel-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.editor-panel-head .editor-tabs {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+  margin-bottom: 0;
+}
+
+.editor-panel-head .editor-tabs button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 48px;
+  padding: 5px 2px;
+  line-height: 1.15;
+  white-space: nowrap;
+}
+
+.editor-panel-head .editor-tabs button svg {
+  flex: none;
+}
+
+.editor-panel-collapse {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.editor-panel-collapse:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.editor-panel-expand {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 34px;
+  padding: 0 11px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: calc(12.5px * var(--font-scale));
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(28, 27, 25, 0.08);
+}
+
+.editor-panel-expand:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.app[data-mobile='true'] .editor-panel-head .editor-tabs {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+.app[data-mobile='true'] .editor-panel-head .editor-tabs button {
+  flex: 1 0 22%;
+  min-height: 44px;
+  padding: 6px 0;
+}
+
+.editor-confirm {
+  width: min(420px, calc(100vw - 32px));
+}
+
+.editor-confirm-actions {
+  flex-wrap: wrap;
+}
+
+.editor-confirm-actions button {
+  white-space: nowrap;
+}
+
+.app[data-mobile='true'] .editor-pane-resizer,
+.app[data-mobile='true'] .editor-panel-collapse,
+.app[data-mobile='true'] .editor-panel-expand {
+  display: none;
+}

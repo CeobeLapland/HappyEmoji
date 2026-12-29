@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from 'react'
 import { App as CapacitorApp } from '@capacitor/app'
 import {
   AlertCircle,
@@ -10,17 +10,23 @@ import {
   Brush,
   Circle,
   Copy,
+  Crop,
+  Download,
   Eraser,
   Eye,
   EyeOff,
   FlipHorizontal2,
   FlipVertical2,
+  Grid2x2,
   Hand,
   HelpCircle,
   Image as ImageIcon,
+  Layers,
   Lock,
   MessageCircle,
   Minus,
+  PanelRightClose,
+  PanelRightOpen,
   Pause,
   Pipette,
   Play,
@@ -30,7 +36,9 @@ import {
   RotateCw,
   Save,
   Share2,
+  SlidersHorizontal,
   Square,
+  Sticker,
   Trash2,
   Type,
   Undo2,
@@ -47,7 +55,23 @@ import {
 } from '../lib/db'
 import { useLibrary } from '../lib/library'
 import type { Asset } from '../lib/types'
-import { readAutoDraft, readDefaultExportPreset } from '../lib/prefs'
+import {
+  readAutoDraft,
+  readDefaultExportPreset,
+  readEditorPanelCollapsed,
+  readPaneWidth,
+  saveEditorPanelCollapsed,
+  savePaneWidth
+} from '../lib/prefs'
+
+const EDITOR_PANEL_DEFAULT = 360
+const EDITOR_PANEL_MIN = 300
+const EDITOR_PANEL_MAX = 560
+const EDITOR_STAGE_MIN = 360
+
+function clampEditorPanelWidth(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value))
+}
 import {
   copyImageToClipboard,
   payloadFromBlob,
@@ -136,6 +160,17 @@ type EditorProps = {
 }
 
 type Tab = 'view' | 'crop' | 'text' | 'sticker' | 'brush' | 'mosaic' | 'layers' | 'export'
+
+const EDITOR_TABS: Array<{ key: Tab; label: string; icon: typeof SlidersHorizontal }> = [
+  { key: 'view', label: '画面', icon: SlidersHorizontal },
+  { key: 'crop', label: '裁剪', icon: Crop },
+  { key: 'text', label: '文字', icon: Type },
+  { key: 'sticker', label: '贴纸', icon: Sticker },
+  { key: 'brush', label: '画笔', icon: Brush },
+  { key: 'mosaic', label: '马赛克', icon: Grid2x2 },
+  { key: 'layers', label: '图层', icon: Layers },
+  { key: 'export', label: '导出', icon: Download }
+]
 
 const ASPECT_OPTIONS: { label: string; mode: AspectMode }[] = [
   { label: '自由', mode: 'free' },
@@ -328,6 +363,14 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
   const [stickerPickerQuery, setStickerPickerQuery] = useState('')
   const [imageTick, setImageTick] = useState(0)
   const [draftPrompt, setDraftPrompt] = useState<EditorDraft | null>(null)
+  const [panelWidth, setPanelWidth] = useState(() =>
+    clampEditorPanelWidth(
+      readPaneWidth('editor', EDITOR_PANEL_DEFAULT),
+      EDITOR_PANEL_MIN,
+      EDITOR_PANEL_MAX
+    )
+  )
+  const [panelCollapsed, setPanelCollapsed] = useState(() => readEditorPanelCollapsed())
   const [zoom, setZoom] = useState(1)
   const [pan, setPan] = useState({ x: 0, y: 0 })
   const [panMode, setPanMode] = useState(false)
@@ -375,6 +418,12 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
     stageCenter: { x: number; y: number }
   } | null>(null)
   const suppressToolRef = useRef(false)
+  const skipDraftSaveRef = useRef(false)
+  const draftPersistRef = useRef<{
+    assetId: string
+    state: EditorDraftState
+    canSave: boolean
+  } | null>(null)
   const brushHoldRef = useRef<{
     pointerId: number
     startClientX: number
@@ -660,7 +709,7 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
 
   useEffect(() => {
     if (!autoDraft) return
-    if ((!bitmap && !gif) || draftPrompt || !touched) return
+    if ((!bitmap && !gif) || draftPrompt || !touched || skipDraftSaveRef.current) return
     const timer = window.setTimeout(() => {
       void saveDraft(asset.id, currentDraft()).catch(() => {})
     }, 800)
@@ -682,6 +731,50 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
     layers,
     mosaic
   ])
+
+  useEffect(() => {
+    draftPersistRef.current = {
+      assetId: asset.id,
+      state: currentDraft(),
+      canSave: autoDraft && Boolean(bitmap || gif) && touched && !draftPrompt && !skipDraftSaveRef.current
+    }
+  }, [
+    autoDraft,
+    asset.id,
+    bitmap,
+    gif,
+    touched,
+    draftPrompt,
+    title,
+    rotation,
+    flipH,
+    flipV,
+    crop,
+    aspectMode,
+    preset,
+    layers,
+    mosaic
+  ])
+
+  useEffect(() => {
+    return () => {
+      const snapshot = draftPersistRef.current
+      if (!snapshot || !snapshot.canSave || skipDraftSaveRef.current) return
+      void saveDraft(snapshot.assetId, snapshot.state).catch(() => {})
+    }
+  }, [])
+
+  useEffect(() => {
+    if (isMobile) return
+    function handleResize(): void {
+      const maxByWindow = Math.max(EDITOR_PANEL_MIN, window.innerWidth - EDITOR_STAGE_MIN)
+      setPanelWidth((current) =>
+        clampEditorPanelWidth(current, EDITOR_PANEL_MIN, Math.min(EDITOR_PANEL_MAX, maxByWindow))
+      )
+    }
+    window.addEventListener('resize', handleResize)
+    return () => window.removeEventListener('resize', handleResize)
+  }, [])
 
   const cropAspect = useMemo(() => {
     if (!work) return null
@@ -1289,6 +1382,57 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
       return
     }
     setConfirmClose(true)
+  }
+
+  function togglePanelCollapsed(): void {
+    setPanelCollapsed((value) => {
+      const next = !value
+      saveEditorPanelCollapsed(next)
+      return next
+    })
+  }
+
+  function startPanelResize(event: PointerEvent<HTMLDivElement>): void {
+    if (isMobile) return
+    event.preventDefault()
+    const startX = event.clientX
+    const startWidth = panelWidth
+    let nextWidth = startWidth
+    const onMove = (moveEvent: WindowEventMap['pointermove']): void => {
+      const maxByWindow = Math.max(EDITOR_PANEL_MIN, window.innerWidth - EDITOR_STAGE_MIN)
+      nextWidth = clampEditorPanelWidth(
+        startWidth - (moveEvent.clientX - startX),
+        EDITOR_PANEL_MIN,
+        Math.min(EDITOR_PANEL_MAX, maxByWindow)
+      )
+      setPanelWidth(nextWidth)
+    }
+    const onUp = (): void => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      document.body.classList.remove('resizing')
+      savePaneWidth('editor', nextWidth)
+    }
+    document.body.classList.add('resizing')
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+  }
+
+  function resetPanelWidth(): void {
+    setPanelWidth(EDITOR_PANEL_DEFAULT)
+    savePaneWidth('editor', EDITOR_PANEL_DEFAULT)
+  }
+
+  async function saveDraftAndClose(): Promise<void> {
+    try {
+      await saveDraft(asset.id, currentDraft())
+      skipDraftSaveRef.current = true
+      setConfirmClose(false)
+      notify('已保存编辑草稿，下次打开可继续')
+      onClose()
+    } catch {
+      notify('草稿保存失败，请重试')
+    }
   }
 
   undoRef.current = undo
@@ -2402,6 +2546,7 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
     try {
       const result = await renderCurrent()
       const newId = await saveExport(result.blob, result.name)
+      skipDraftSaveRef.current = true
       await deleteDraft(asset.id).catch(() => {})
       onSaved(newId)
     } catch (error) {
@@ -2527,7 +2672,11 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
         </button>
       </header>
 
-      <div className="editor-body">
+      <div
+        className="editor-body"
+        data-panel={panelCollapsed ? 'collapsed' : 'expanded'}
+        style={{ '--editor-panel-w': `${panelWidth}px` } as CSSProperties}
+      >
         <div className="editor-stage" ref={stageRef}>
           {loadError ? <div className="editor-error">{loadError}</div> : null}
           {!loadError && work ? (
@@ -2557,29 +2706,58 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
           {!loadError && !work ? <div className="hint">正在读取原图…</div> : null}
         </div>
 
+        {!isMobile && !panelCollapsed && (
+          <div
+            className="pane-resizer editor-pane-resizer"
+            role="separator"
+            aria-orientation="vertical"
+            title="拖动调整工具面板宽度，双击恢复默认"
+            onPointerDown={startPanelResize}
+            onDoubleClick={resetPanelWidth}
+          />
+        )}
+        {!isMobile && panelCollapsed && (
+          <button
+            className="editor-panel-expand"
+            type="button"
+            onClick={togglePanelCollapsed}
+            title="展开工具面板"
+          >
+            <PanelRightOpen size={16} />
+            工具
+          </button>
+        )}
+
         <aside className="editor-panel">
-          <div className="editor-tabs">
-            {(
-              [
-                { key: 'view', label: '画面' },
-                { key: 'crop', label: '裁剪' },
-                { key: 'text', label: '文字' },
-                { key: 'sticker', label: '贴纸' },
-                { key: 'brush', label: '画笔' },
-                { key: 'mosaic', label: '马赛克' },
-                { key: 'layers', label: '图层' },
-                { key: 'export', label: '导出' }
-              ] as { key: Tab; label: string }[]
-            ).map((item) => (
+          <div className="editor-panel-head">
+            <div className="editor-tabs" role="tablist">
+              {EDITOR_TABS.map((item) => {
+                const Icon = item.icon
+                return (
+                  <button
+                    key={item.key}
+                    className={tab === item.key ? 'active' : ''}
+                    type="button"
+                    role="tab"
+                    aria-selected={tab === item.key}
+                    onClick={() => selectTab(item.key)}
+                  >
+                    <Icon size={15} />
+                    <span>{item.label}</span>
+                  </button>
+                )
+              })}
+            </div>
+            {!isMobile && (
               <button
-                key={item.key}
-                className={tab === item.key ? 'active' : ''}
+                className="editor-panel-collapse"
                 type="button"
-                onClick={() => selectTab(item.key)}
+                onClick={togglePanelCollapsed}
+                title="收起工具面板"
               >
-                {item.label}
+                <PanelRightClose size={15} />
               </button>
-            ))}
+            )}
           </div>
 
           {tab === 'view' && (
@@ -4282,8 +4460,12 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
           }}
         >
           <div className="editor-confirm">
-            <h4>放弃这次编辑？</h4>
-            <p>关闭后，文字、贴纸、画笔和马赛克的修改都会丢失。</p>
+            <h4>{autoDraft ? '关闭编辑器？' : '放弃这次编辑？'}</h4>
+            <p>
+              {autoDraft
+                ? '编辑草稿已开启自动保存，下次打开可以接着修改；也可以放弃本次修改（会清除草稿）。'
+                : '关闭后，裁剪、文字、贴纸、画笔和马赛克等修改都会丢失。'}
+            </p>
             <div className="editor-confirm-actions">
               <button
                 className="editor-tool"
@@ -4293,15 +4475,25 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
                 继续编辑
               </button>
               <button
-                className="primary"
+                className={autoDraft ? 'editor-tool' : 'primary'}
                 type="button"
                 onClick={() => {
+                  skipDraftSaveRef.current = true
                   void deleteDraft(asset.id).catch(() => {})
                   onClose()
                 }}
               >
                 放弃并关闭
               </button>
+              {autoDraft && (
+                <button
+                  className="primary"
+                  type="button"
+                  onClick={() => void saveDraftAndClose()}
+                >
+                  保存草稿并关闭
+                </button>
+              )}
             </div>
           </div>
         </div>
