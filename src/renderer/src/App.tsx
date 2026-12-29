@@ -8,7 +8,7 @@ import {
   type MouseEvent,
   type PointerEvent
 } from 'react'
-import { CircleUserRound, CircleHelp, CircleDashed, ClipboardPaste, ChevronLeft, ChevronRight, Columns3, Compass, Copy, FilePlus2, Film, FolderOpen, Grid3X3, History, Image as ImageIcon, LayoutGrid, List as ListIcon, Layers, Pencil, RotateCcw, Save, ScanText, Search, Settings, Share2, Sparkles, Star, Tag, Trash2, X, Activity } from 'lucide-react'
+import { CircleUserRound, CircleHelp, CircleDashed, ClipboardPaste, ChevronLeft, ChevronRight, Columns3, Compass, Copy, FilePlus2, Film, FolderOpen, Grid3X3, History, Image as ImageIcon, LayoutGrid, List as ListIcon, Layers, Pencil, RotateCcw, Save, ScanText, Search, Settings, Share2, Sparkles, Star, Sticker, Tag, Trash2, X, Activity } from 'lucide-react'
 import { App as CapacitorApp } from '@capacitor/app'
 import AiStudio from './components/AiStudio'
 import AssetGrid from './components/AssetGrid'
@@ -17,6 +17,7 @@ import AssetMenu from './components/AssetMenu'
 import BatchBar from './components/BatchBar'
 import CommunityPage from './components/CommunityPage'
 import Editor from './components/Editor'
+import EmojiStudio from './components/EmojiStudio'
 import HealthPanel from './components/HealthPanel'
 import NewCanvasDialog from './components/NewCanvasDialog'
 import OcrDialog from './components/OcrDialog'
@@ -108,9 +109,9 @@ function clampPaneWidth(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value))
 }
 
-type ToolView = 'settings' | 'ai' | 'health' | 'similar' | 'video-gif' | 'help'
+type ToolView = 'settings' | 'ai' | 'emoji' | 'health' | 'similar' | 'video-gif' | 'help'
 type AppView = 'library' | 'trash' | 'profile' | 'community' | ToolView
-const TOOL_VIEWS: ToolView[] = ['settings', 'ai', 'health', 'similar', 'video-gif', 'help']
+const TOOL_VIEWS: ToolView[] = ['settings', 'ai', 'emoji', 'health', 'similar', 'video-gif', 'help']
 
 type SmartView = 'recent' | 'unused' | 'untagged'
 const SMART_VIEWS: {
@@ -145,6 +146,7 @@ const SMART_VIEWS: {
 const PAGE_META: Record<ToolView, { title: string; subtitle: string }> = {
   settings: { title: '设置', subtitle: '外观、收集、编辑与本地数据' },
   ai: { title: 'AI 表情工坊', subtitle: '文生表情与参考图改图' },
+  emoji: { title: 'Emoji 贴纸', subtitle: '把 Twemoji 表情转成透明 PNG 贴纸' },
   health: { title: '表情包体检', subtitle: '检查尺寸、体积、动图时长与标签' },
   similar: { title: '找相似', subtitle: '以图搜图与相似图整理' },
   'video-gif': { title: '视频转 GIF', subtitle: '视频与 Motion Photo 转 GIF' },
@@ -2498,6 +2500,15 @@ export default function App() {
               新建空白
             </button>
             <button
+              className={`nav-item ${view === 'emoji' ? 'active' : ''}`}
+              type="button"
+              onClick={() => openPage('emoji')}
+              title="把 Twemoji 表情转成 PNG 贴纸，自动打 Emoji 标签入库"
+            >
+              <Sticker size={16} />
+              Emoji 贴纸
+            </button>
+            <button
               className={`nav-item ${view === 'video-gif' ? 'active' : ''}`}
               type="button"
               onClick={() => openPage('video-gif')}
@@ -2750,6 +2761,15 @@ export default function App() {
               <button
                 className="filter-btn"
                 type="button"
+                onClick={() => openPage('emoji')}
+                title="Twemoji 表情转 PNG 贴纸"
+              >
+                <Sticker size={14} />
+                Emoji
+              </button>
+              <button
+                className="filter-btn"
+                type="button"
                 onClick={() => openPage('similar')}
                 title="以图搜图 / 整理相似表情"
               >
@@ -2851,6 +2871,8 @@ export default function App() {
               />
             ) : view === 'health' ? (
               <HealthPanel embedded onClose={closePage} />
+            ) : view === 'emoji' ? (
+              <EmojiStudio embedded onClose={closePage} />
             ) : view === 'similar' ? (
               <SimilarFinder
                 embedded

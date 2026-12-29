@@ -191,6 +191,10 @@ type LibraryState = {
   importImages: () => Promise<void>
   importFiles: (files: PickedImage[]) => Promise<void>
   saveExport: (blob: Blob, name: string) => Promise<string>
+  saveStickerBatch: (
+    files: { blob: Blob; name: string }[],
+    tag: string
+  ) => Promise<{ added: number; existing: number; failed: number }>
   notify: (message: string) => void
   toggleFavorite: (id: string) => Promise<void>
   trashAsset: (id: string) => Promise<void>
@@ -756,6 +760,85 @@ export const useLibrary = create<LibraryState>((set, get) => {
       await refresh()
       set({ message: '已保存为新表情包' })
       return asset.id
+    },
+
+    saveStickerBatch: async (files, tag) => {
+      let added = 0
+      let existing = 0
+      let failed = 0
+      const label = tag.trim()
+
+      try {
+        for (const file of files) {
+          try {
+            const hash = await sha256Hex(new Uint8Array(await file.blob.arrayBuffer()))
+            const old = await findByHash(hash)
+
+            if (old) {
+              existing += 1
+              let current = old
+              if (old.deletedAt !== undefined) {
+                const restored = { ...old, updatedAt: Date.now() }
+                delete restored.deletedAt
+                await putAsset(restored)
+                await deleteTombstone(hash)
+                current = restored
+              }
+              if (label && !(current.tags ?? []).includes(label)) {
+                await putAsset({
+                  ...current,
+                  tags: [...(current.tags ?? []), label],
+                  updatedAt: Date.now()
+                })
+              }
+              continue
+            }
+
+            const decoded = await makeThumbnail(file.blob)
+            const phash = await computeDHash(decoded.thumb).catch(() => undefined)
+            const now = Date.now()
+            const asset: Asset = {
+              id: crypto.randomUUID(),
+              name: file.name,
+              type: 'static',
+              format: 'png',
+              width: decoded.width,
+              height: decoded.height,
+              bytes: file.blob.size,
+              hash,
+              createdAt: now,
+              updatedAt: now,
+              favorite: false,
+              tags: label ? [label] : [],
+              note: '',
+              collectionIds: [],
+              phash
+            }
+
+            await saveAsset(asset, file.blob, decoded.thumb)
+            await deleteTombstone(hash)
+            added += 1
+          } catch {
+            failed += 1
+          }
+        }
+
+        await refresh()
+        if (added === 0 && existing > 0 && failed === 0) {
+          set({ message: `这 ${existing} 张已经生成过，直接复用` })
+        } else if (added === 0 && existing === 0 && failed > 0) {
+          fail()
+        } else {
+          const parts = [`已生成 ${added} 张贴纸`]
+          if (existing > 0) parts.push(`复用已有 ${existing} 张`)
+          if (failed > 0) parts.push(`失败 ${failed} 张`)
+          set({ message: parts.join('，') })
+        }
+      } catch {
+        fail()
+      }
+
+      return { added, existing, failed }
     },
 
     notify: (message) => set({ message }),
