@@ -1,9 +1,13 @@
 import type { Asset } from './types'
 
 export const GRID_GAP = 12
-export const TILE_SIZE_MIN = 96
-export const TILE_SIZE_MAX = 208
+export const TILE_SIZE_MIN = 72
+export const TILE_SIZE_MAX = 320
 export const TILE_SIZE_DEFAULT = 148
+export const TILE_PRESET_XL = 288
+export const TILE_PRESET_SM = 84
+
+export type GridLayoutMode = 'icons' | 'tiles'
 
 export type SortKey = 'newest' | 'oldest' | 'name' | 'size' | 'dims' | 'used' | 'manual'
 
@@ -82,6 +86,7 @@ export function sortAssets(
 }
 
 const TILE_STORAGE_KEY = 'happyemoji:tile-size'
+const GRID_LAYOUT_STORAGE_KEY = 'happyemoji:grid-layout-mode'
 const SORT_STORAGE_KEY = 'happyemoji:sort'
 const SORT_DIR_STORAGE_KEY = 'happyemoji:sort-dir'
 
@@ -100,6 +105,16 @@ export function readSort(): SortKey {
 
 export function rememberTileSize(size: number): void {
   window.localStorage.setItem(TILE_STORAGE_KEY, String(size))
+}
+
+export function readGridLayoutMode(): GridLayoutMode {
+  return window.localStorage.getItem(GRID_LAYOUT_STORAGE_KEY) === 'tiles'
+    ? 'tiles'
+    : 'icons'
+}
+
+export function rememberGridLayoutMode(mode: GridLayoutMode): void {
+  window.localStorage.setItem(GRID_LAYOUT_STORAGE_KEY, mode)
 }
 
 export function rememberSort(sort: SortKey): void {

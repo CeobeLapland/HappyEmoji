@@ -32,19 +32,24 @@ import WindowTitleBar from './components/WindowTitleBar'
 import { applyMetadataPatch, createBackup, createManifest } from './lib/backup'
 import { maybeAutoBackup } from './lib/autoBackup'
 import { getOriginal } from './lib/db'
-import { ASSET_DRAG_TYPE, MANUAL_ORDER_DRAG_TYPE, beginNativeAssetDrag, endNativeAssetDrag, hasDraggableAsset, hasFrameDrag, hasManualOrderDrag, readDraggableAssetIds } from './lib/drag'
+import { ASSET_DRAG_TYPE, MANUAL_ORDER_DRAG_TYPE, beginNativeAssetDrag, endNativeAssetDrag, hasAssetDrag, hasDraggableAsset, hasFrameDrag, hasManualOrderDrag, readAssetDragIds } from './lib/drag'
 import {
   defaultSortDir,
+  readGridLayoutMode,
   readSort,
   readSortDir,
   readTileSize,
+  rememberGridLayoutMode,
   rememberSort,
   rememberSortDir,
   rememberTileSize,
   SORT_OPTIONS,
   sortAssets,
+  TILE_PRESET_SM,
+  TILE_PRESET_XL,
   TILE_SIZE_MAX,
   TILE_SIZE_MIN,
+  type GridLayoutMode,
   type SortDir,
   type SortKey
 } from './lib/grid'
@@ -940,8 +945,11 @@ export default function App() {
     readHiddenListColumns()
   )
   const [columnMenuOpen, setColumnMenuOpen] = useState(false)
-  const manualDragMode =
-    sort === 'manual' && view === 'library' && !selectMode && pickerMode !== 'pixel'
+  const [gridLayoutMode, setGridLayoutMode] = useState<GridLayoutMode>(() =>
+    readGridLayoutMode()
+  )
+  const manualDropEnabled =
+    view === 'library' && !selectMode && pickerMode !== 'pixel'
   const [tileSize, setTileSize] = useState<number>(() =>
     readTileSize(isMobile ? 104 : undefined)
   )
@@ -1296,6 +1304,10 @@ export default function App() {
   useEffect(() => {
     rememberTileSize(tileSize)
   }, [tileSize])
+
+  useEffect(() => {
+    rememberGridLayoutMode(gridLayoutMode)
+  }, [gridLayoutMode])
 
   useEffect(() => {
     rememberSort(sort)
@@ -2107,6 +2119,15 @@ export default function App() {
     setColumnMenuOpen(false)
   }
 
+  function applyDensityPreset(preset: 'xl' | 'sm' | 'tile'): void {
+    if (preset === 'tile') {
+      setGridLayoutMode((prev) => (prev === 'tiles' ? 'icons' : 'tiles'))
+      return
+    }
+    setGridLayoutMode('icons')
+    setTileSize(preset === 'xl' ? TILE_PRESET_XL : TILE_PRESET_SM)
+  }
+
   function insertManualOrder(sourceId: string, targetId: string, side: 'before' | 'after'): void {
     if (!sourceId || sourceId === targetId) return
     const sourceAsset = assets.find((item) => item.id === sourceId)
@@ -2136,7 +2157,7 @@ export default function App() {
     id: string,
     side: 'before' | 'after'
   ): void {
-    if (!manualDragMode || !hasManualOrderDrag(event.dataTransfer)) return
+    if (!manualDropEnabled || !hasManualOrderDrag(event.dataTransfer)) return
     event.preventDefault()
     event.stopPropagation()
     event.dataTransfer.dropEffect = 'move'
@@ -2151,7 +2172,7 @@ export default function App() {
     id: string,
     side: 'before' | 'after'
   ): void {
-    if (!manualDragMode || !hasManualOrderDrag(event.dataTransfer)) return
+    if (!manualDropEnabled || !hasManualOrderDrag(event.dataTransfer)) return
     event.preventDefault()
     event.stopPropagation()
     const sourceId = event.dataTransfer.getData(MANUAL_ORDER_DRAG_TYPE)
@@ -2214,8 +2235,8 @@ export default function App() {
 
     const ids = selectMode && selectedIds.includes(id) ? selectedIds : [id]
 
-    // 手动排序下普通拖动 = 内部插入整理；按住 Alt 拖动仍可发送到其他应用。
-    if (manualDragMode && !event.altKey) {
+    // Alt + 拖动：内部插入排序（其他排序下松手会自动切到手动排序）。
+    if (event.altKey && manualDropEnabled) {
       event.dataTransfer.setData(ASSET_DRAG_TYPE, JSON.stringify(ids))
       event.dataTransfer.setData(MANUAL_ORDER_DRAG_TYPE, id)
       event.dataTransfer.effectAllowed = 'move'
@@ -2224,18 +2245,19 @@ export default function App() {
       return
     }
 
-    if (!platform.capabilities.dragOut) {
-      event.preventDefault()
-      return
-    }
-
-    // Shift 拖动保留纯内部整理，不启动系统文件拖拽。
+    // Shift + 拖动：只做内部整理（合集 / 回收站），不走系统拖出。
     if (event.shiftKey) {
       event.dataTransfer.setData(ASSET_DRAG_TYPE, JSON.stringify(ids))
       event.dataTransfer.effectAllowed = 'move'
       return
     }
 
+    if (!platform.capabilities.dragOut) {
+      event.preventDefault()
+      return
+    }
+
+    // 普通左键拖动：始终发送到其他应用。
     const drag = dragPathsFor(ids)
     if (drag) {
       event.preventDefault()
@@ -2413,14 +2435,14 @@ export default function App() {
               type="button"
               onClick={() => switchView('trash')}
               onDragOver={(event) => {
-                if (view !== 'library' || !hasDraggableAsset(event.dataTransfer)) return
+                if (view !== 'library' || !hasAssetDrag(event.dataTransfer)) return
                 event.preventDefault()
                 event.dataTransfer.dropEffect = 'move'
                 setTrashDragOver(true)
               }}
               onDragLeave={() => setTrashDragOver(false)}
               onDrop={(event) => {
-                const ids = readDraggableAssetIds(event.dataTransfer)
+                const ids = readAssetDragIds(event.dataTransfer)
                 setTrashDragOver(false)
                 if (view !== 'library' || ids.length === 0) return
                 event.preventDefault()
@@ -2975,31 +2997,72 @@ export default function App() {
                     {sort === 'manual' && view === 'library' && (
                       <span
                         className="manual-sort-hint"
-                        title="拖动卡片调整顺序，按住 Alt 拖动可发送到其他应用；Shift + 点击两张图片交换顺序"
+                        title="按住 Alt 拖动卡片调整顺序；Shift + 点击两张图片交换顺序；直接拖动可发送到其他应用"
                       >
-                        {manualDragMode
-                          ? '拖动卡片调整顺序 · Shift + 点击交换'
+                        {manualDropEnabled
+                          ? 'Alt + 拖动排序 · Shift + 点击交换'
                           : 'Shift + 点击两张图片交换顺序'}
                       </span>
                     )}
                     {viewMode === 'grid' && (
-                      <label className="tile-control" title={`缩略图大小 ${tileSize}px`}>
-                        <LayoutGrid size={11} />
-                        <input
-                          type="range"
-                          min={TILE_SIZE_MIN}
-                          max={TILE_SIZE_MAX}
-                          step={4}
-                          value={tileSize}
-                          onChange={(event) => setTileSize(Number(event.target.value))}
-                          aria-label="缩略图大小"
-                        />
-                        <span>
-                          {filtered.length > 0 && gridColumns > 0
-                            ? `每行 ${gridColumns} 张`
-                            : `${tileSize}px`}
-                        </span>
-                      </label>
+                      <>
+                        <div className="density-presets" role="group" aria-label="缩略图密度">
+                          <button
+                            type="button"
+                            className={
+                              gridLayoutMode === 'icons' && tileSize >= 240 ? 'active' : ''
+                            }
+                            onClick={() => applyDensityPreset('xl')}
+                            title="超大缩略图"
+                            aria-pressed={gridLayoutMode === 'icons' && tileSize >= 240}
+                          >
+                            超大
+                          </button>
+                          <button
+                            type="button"
+                            className={
+                              gridLayoutMode === 'icons' && tileSize <= 96 ? 'active' : ''
+                            }
+                            onClick={() => applyDensityPreset('sm')}
+                            title="小缩略图"
+                            aria-pressed={gridLayoutMode === 'icons' && tileSize <= 96}
+                          >
+                            小
+                          </button>
+                          <button
+                            type="button"
+                            className={gridLayoutMode === 'tiles' ? 'active' : ''}
+                            onClick={() => applyDensityPreset('tile')}
+                            title={
+                              gridLayoutMode === 'tiles'
+                                ? `平铺（每行 ${gridColumns || 1} 个），再点回到图标`
+                                : '平铺：缩略图与名称并排'
+                            }
+                            aria-pressed={gridLayoutMode === 'tiles'}
+                          >
+                            平铺
+                          </button>
+                        </div>
+                        {gridLayoutMode === 'icons' && (
+                          <label className="tile-control" title={`缩略图大小 ${tileSize}px`}>
+                            <LayoutGrid size={11} />
+                            <input
+                              type="range"
+                              min={TILE_SIZE_MIN}
+                              max={TILE_SIZE_MAX}
+                              step={4}
+                              value={tileSize}
+                              onChange={(event) => setTileSize(Number(event.target.value))}
+                              aria-label="缩略图大小"
+                            />
+                            <span>
+                              {filtered.length > 0 && gridColumns > 0
+                                ? `每行 ${gridColumns} 张`
+                                : `${tileSize}px`}
+                            </span>
+                          </label>
+                        )}
+                      </>
                     )}
                     {view === 'library' && (
                       <>
@@ -3270,7 +3333,7 @@ export default function App() {
                   selectedId={selectedId}
                   selectedIds={selectedIds}
                   swapSourceId={swapSourceId}
-                  manualDragMode={manualDragMode}
+                  manualDragMode={manualDropEnabled}
                   manualDropTarget={manualDropTarget}
                   collections={collections}
                   hiddenColumns={hiddenListColumns}
@@ -3292,13 +3355,14 @@ export default function App() {
                 <AssetGrid
                   assets={filtered}
                   tileSize={tileSize}
+                  layoutMode={gridLayoutMode}
                   inTrash={view === 'trash'}
                   selectMode={selectMode}
                   showName={showCardName}
                   selectedId={selectedId}
                   selectedIds={selectedIds}
                   swapSourceId={swapSourceId}
-                  manualDragMode={manualDragMode}
+                  manualDragMode={manualDropEnabled}
                   manualDropTarget={manualDropTarget}
                   resetKey={gridResetKey}
                   onSelect={handleCardSelect}

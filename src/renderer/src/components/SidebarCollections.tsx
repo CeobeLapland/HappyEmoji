@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
-import { hasDraggableAsset, readDraggableAssetIds } from '../lib/drag'
+import { Search } from 'lucide-react'
+import { hasAssetDrag, readAssetDragIds } from '../lib/drag'
 import { useLibrary } from '../lib/library'
 
 type Props = {
@@ -23,6 +24,12 @@ export default function SidebarCollections({
   const [name, setName] = useState('')
   const [confirmId, setConfirmId] = useState<string | null>(null)
   const [dragOverId, setDragOverId] = useState<string | null>(null)
+  const [query, setQuery] = useState('')
+
+  const keyword = query.trim().toLowerCase()
+  const matchedCollections = keyword
+    ? collections.filter((collection) => collection.name.toLowerCase().includes(keyword))
+    : collections
 
   useEffect(() => {
     if (!confirmId) return
@@ -35,6 +42,7 @@ export default function SidebarCollections({
     if (id) {
       setName('')
       setCreating(false)
+      setQuery('')
     }
   }
 
@@ -42,6 +50,35 @@ export default function SidebarCollections({
     <div className="collection-block">
       <div className="collection-head">
         <span>合集</span>
+        <div className="collection-search">
+          <Search size={11} />
+          <input
+            type="text"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') {
+                event.preventDefault()
+                event.stopPropagation()
+                if (query) setQuery('')
+                else event.currentTarget.blur()
+              }
+            }}
+            placeholder="搜索合集"
+            aria-label="搜索合集"
+          />
+          {query && (
+            <button
+              className="collection-search-clear"
+              type="button"
+              onClick={() => setQuery('')}
+              title="清除搜索"
+              aria-label="清除合集搜索"
+            >
+              ×
+            </button>
+          )}
+        </div>
         <button
           className="collection-add"
           type="button"
@@ -78,7 +115,10 @@ export default function SidebarCollections({
 
       <div className="collection-list">
         {collections.length === 0 && <span className="collection-empty">还没有合集</span>}
-        {collections.map((collection) => {
+        {collections.length > 0 && matchedCollections.length === 0 && (
+          <span className="collection-empty">没有匹配的合集</span>
+        )}
+        {matchedCollections.map((collection) => {
           const count = assets.filter((asset) =>
             (asset.collectionIds ?? []).includes(collection.id)
           ).length
@@ -90,7 +130,7 @@ export default function SidebarCollections({
               }`}
               key={collection.id}
               onDragOver={(event) => {
-                if (!dropEnabled || !hasDraggableAsset(event.dataTransfer)) return
+                if (!dropEnabled || !hasAssetDrag(event.dataTransfer)) return
                 event.preventDefault()
                 event.dataTransfer.dropEffect = 'move'
                 setDragOverId(collection.id)
@@ -104,7 +144,7 @@ export default function SidebarCollections({
               }}
               onDrop={(event) => {
                 if (!dropEnabled) return
-                const ids = readDraggableAssetIds(event.dataTransfer)
+                const ids = readAssetDragIds(event.dataTransfer)
                 if (ids.length === 0) return
                 event.preventDefault()
                 setDragOverId(null)

@@ -272,32 +272,40 @@ export default function AssetList({
             {resizer('collections')}
           </span>
         )}
-        <span className="list-col-dims">
-          {sortButton('尺寸', 'dims', sort === 'dims')}
-          {resizer('dims')}
-        </span>
-        <span className="list-col-size">
-          {sortButton('体积', 'size', sort === 'size')}
-          {resizer('size')}
-        </span>
+        {!hiddenSet.has('dims') && (
+          <span className="list-col-dims">
+            {sortButton('尺寸', 'dims', sort === 'dims')}
+            {resizer('dims')}
+          </span>
+        )}
+        {!hiddenSet.has('size') && (
+          <span className="list-col-size">
+            {sortButton('体积', 'size', sort === 'size')}
+            {resizer('size')}
+          </span>
+        )}
         {!hiddenSet.has('format') && (
           <span className="list-col-format">
             格式
             {resizer('format')}
           </span>
         )}
-        <span className="list-col-date">
-          {sortButton(
-            inTrash ? '删除时间' : '入库时间',
-            'newest',
-            sort === 'newest' || sort === 'oldest'
-          )}
-          {resizer('date')}
-        </span>
-        <span className="list-col-uses">
-          {sortButton('使用', 'used', sort === 'used')}
-          {resizer('uses')}
-        </span>
+        {!hiddenSet.has('date') && (
+          <span className="list-col-date">
+            {sortButton(
+              inTrash ? '删除时间' : '入库时间',
+              'newest',
+              sort === 'newest' || sort === 'oldest'
+            )}
+            {resizer('date')}
+          </span>
+        )}
+        {!hiddenSet.has('uses') && (
+          <span className="list-col-uses">
+            {sortButton('使用', 'used', sort === 'used')}
+            {resizer('uses')}
+          </span>
+        )}
         <span className="list-filler" aria-hidden="true" />
       </div>
       <div
@@ -405,17 +413,25 @@ export default function AssetList({
                     )}
                   </span>
                 )}
-                <span className="list-col-dims list-muted">
-                  {asset.width}×{asset.height}
-                </span>
-                <span className="list-col-size list-muted">{formatBytes(asset.bytes)}</span>
+                {!hiddenSet.has('dims') && (
+                  <span className="list-col-dims list-muted">
+                    {asset.width}×{asset.height}
+                  </span>
+                )}
+                {!hiddenSet.has('size') && (
+                  <span className="list-col-size list-muted">{formatBytes(asset.bytes)}</span>
+                )}
                 {!hiddenSet.has('format') && (
                   <span className="list-col-format list-muted">{formatLabel(asset.format)}</span>
                 )}
-                <span className="list-col-date list-muted">
-                  {formatShortDate(asset.deletedAt ?? asset.createdAt)}
-                </span>
-                <span className="list-col-uses list-muted">{asset.useCount ?? 0}</span>
+                {!hiddenSet.has('date') && (
+                  <span className="list-col-date list-muted">
+                    {formatShortDate(asset.deletedAt ?? asset.createdAt)}
+                  </span>
+                )}
+                {!hiddenSet.has('uses') && (
+                  <span className="list-col-uses list-muted">{asset.useCount ?? 0}</span>
+                )}
                 <span className="list-filler" aria-hidden="true" />
               </button>
             )

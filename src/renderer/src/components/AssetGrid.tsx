@@ -9,11 +9,13 @@ import {
 } from 'react'
 import { Star } from 'lucide-react'
 import { getThumb } from '../lib/db'
-import { GRID_GAP } from '../lib/grid'
+import { GRID_GAP, type GridLayoutMode } from '../lib/grid'
 import type { Asset } from '../lib/types'
 
 const OVERSCAN_ROWS = 2
 const THUMB_CACHE_LIMIT = 240
+const TILE_MIN_WIDTH = 200
+const TILE_ITEM_HEIGHT = 64
 
 const thumbCache = new Map<string, string>()
 
@@ -72,9 +74,27 @@ export function Thumb({ id }: { id: string }) {
   )
 }
 
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+}
+
+function formatLabel(format: string): string {
+  const labels: Record<string, string> = {
+    png: 'PNG',
+    jpg: 'JPG',
+    jpeg: 'JPG',
+    gif: 'GIF',
+    webp: 'WEBP'
+  }
+  return labels[format] ?? format.toUpperCase()
+}
+
 type AssetGridProps = {
   assets: Asset[]
   tileSize: number
+  layoutMode?: GridLayoutMode
   inTrash: boolean
   selectMode: boolean
   showName: boolean
@@ -107,6 +127,7 @@ type AssetGridProps = {
 export default function AssetGrid({
   assets,
   tileSize,
+  layoutMode = 'icons',
   inTrash,
   selectMode,
   showName,
@@ -161,10 +182,13 @@ export default function AssetGrid({
     return () => cancelAnimationFrame(frameRef.current)
   }, [])
 
-  const columns = Math.max(1, Math.floor((layout.width + GRID_GAP) / (tileSize + GRID_GAP)))
-  const tileWidth =
-    layout.width > 0 ? (layout.width - GRID_GAP * (columns - 1)) / columns : tileSize
-  const rowHeight = tileWidth + GRID_GAP
+  const isTiles = layoutMode === 'tiles'
+  const minTile = isTiles ? TILE_MIN_WIDTH : tileSize
+  const columns = Math.max(1, Math.floor((layout.width + GRID_GAP) / (minTile + GRID_GAP)))
+  const cellWidth =
+    layout.width > 0 ? (layout.width - GRID_GAP * (columns - 1)) / columns : minTile
+  const itemHeight = isTiles ? TILE_ITEM_HEIGHT : cellWidth
+  const rowHeight = itemHeight + GRID_GAP
   const rowCount = Math.ceil(assets.length / columns)
   const totalHeight = rowCount > 0 ? rowCount * rowHeight - GRID_GAP : 0
 
@@ -242,7 +266,7 @@ export default function AssetGrid({
               manualDropTarget?.id === asset.id ? manualDropTarget.side : null
             return (
               <button
-                className={`card ${
+                className={`card ${isTiles ? 'tile-card' : ''} ${
                   (selectMode ? checked : selectedId === asset.id) ? 'selected' : ''
                 } ${selectMode ? 'selecting' : ''} ${swapSourceId === asset.id ? 'swap-source' : ''} ${
                   dropSide ? `drop-${dropSide}` : ''
@@ -279,22 +303,53 @@ export default function AssetGrid({
                 onClick={(event) => onSelect(asset.id, event)}
                 onDoubleClick={() => onDoubleClickCard?.(asset.id)}
               >
-                <Thumb id={asset.id} />
-                {showName && <span className="card-name">{asset.name}</span>}
-                {asset.favorite && (
-                  <span className="card-favorite" title="已收藏">
-                    <Star size={11} fill="currentColor" />
-                  </span>
-                )}
-                {inTrash ? (
-                  <span className={`card-badge ${asset.favorite ? 'below' : ''}`}>回收站</span>
-                ) : asset.type === 'animated' ? (
-                  <span className={`card-badge ${asset.favorite ? 'below' : ''}`}>GIF</span>
-                ) : null}
-                {selectMode && (
-                  <span className={`card-check ${checked ? 'on' : ''}`}>
-                    {checked ? '✓' : ''}
-                  </span>
+                {isTiles ? (
+                  <>
+                    <span className="tile-thumb">
+                      <Thumb id={asset.id} />
+                      {selectMode && (
+                        <span className={`tile-check ${checked ? 'on' : ''}`}>
+                          {checked ? '✓' : ''}
+                        </span>
+                      )}
+                      {!inTrash && asset.type === 'animated' && (
+                        <span className="tile-gif">GIF</span>
+                      )}
+                    </span>
+                    <span className="tile-info">
+                      <span className="tile-name">{asset.name}</span>
+                      <span className="tile-meta">
+                        {formatLabel(asset.format)} · {formatBytes(asset.bytes)} ·{' '}
+                        {asset.width}×{asset.height}
+                      </span>
+                    </span>
+                    {asset.favorite && (
+                      <span className="tile-favorite" title="已收藏">
+                        <Star size={12} fill="currentColor" />
+                      </span>
+                    )}
+                    {inTrash && <span className="tile-trash">回收站</span>}
+                  </>
+                ) : (
+                  <>
+                    <Thumb id={asset.id} />
+                    {showName && <span className="card-name">{asset.name}</span>}
+                    {asset.favorite && (
+                      <span className="card-favorite" title="已收藏">
+                        <Star size={11} fill="currentColor" />
+                      </span>
+                    )}
+                    {inTrash ? (
+                      <span className={`card-badge ${asset.favorite ? 'below' : ''}`}>回收站</span>
+                    ) : asset.type === 'animated' ? (
+                      <span className={`card-badge ${asset.favorite ? 'below' : ''}`}>GIF</span>
+                    ) : null}
+                    {selectMode && (
+                      <span className={`card-check ${checked ? 'on' : ''}`}>
+                        {checked ? '✓' : ''}
+                      </span>
+                    )}
+                  </>
                 )}
               </button>
             )
