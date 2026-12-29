@@ -176,9 +176,9 @@
 ## 九、附：Emoji 与图片表情说明
 
 - Unicode Emoji 是**字符**，由系统字体渲染（Windows Segoe UI Emoji / Android Noto Color Emoji），不同系统外观不同；微信自定义表情与图库是**图片文件**（PNG/GIF/WebP），两者可互相转换。
-- 好做：标签 / 备注 / 文字图层 / 搜索原生支持 Emoji；用 Twemoji（CC-BY 4.0）或 Noto Emoji（OFL）做「Emoji 贴纸库」：按中英文名搜索、选肤色、渲染高分辨率透明 PNG，再套现有白边 / 裁边 / 文字图层入库。
+- 好做：标签 / 备注 / 文字图层 / 搜索原生支持 Emoji；**已实现**「Emoji 贴纸」：离线内置 931 个 Twemoji 15.1 SVG 表情（8 类、中英文关键词搜索、240 / 512 透明或白底 PNG、批量入库并打 `Emoji` 标签，见 [功能清单.md](./功能清单.md) 与 [DEV.md](./DEV.md)）。未做的是肤色变体与 Noto Emoji 第二套风格。
 - 不好做：真正的「Emoji 合体 / Emoji 厨房」不是拼字符——Google Emoji Kitchen 是成套手绘素材，Unicode 没有通用合体规则；非 AI 只能叠层 / 挂件 / 并排，语义融合交给 AI 图像编辑（归「AI Emoji 厨房」）。
-- 建议：先做「Emoji 素材库 → PNG 贴纸」低风险小功能；合体 Emoji 放 AI 方向探索；微信自定义表情要求图片 / GIF，Emoji 最终要转 PNG 入库。
+- 建议：Emoji 素材库转 PNG 已落地；合体 Emoji 放 AI 方向探索；微信自定义表情要求图片 / GIF，Emoji 最终要转 PNG 入库。
 
 ## 十、后续功能想法（未立项，按需挑做）
 
