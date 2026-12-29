@@ -65,6 +65,112 @@ export function saveEditorPanelCollapsed(value: boolean): void {
   window.localStorage.setItem(EDITOR_PANEL_COLLAPSED_KEY, value ? '1' : '0')
 }
 
+export type LibraryViewMode = 'grid' | 'list'
+
+const LIBRARY_VIEW_MODE_KEY = 'happyemoji:library-view-mode'
+
+export function readLibraryViewMode(): LibraryViewMode {
+  return window.localStorage.getItem(LIBRARY_VIEW_MODE_KEY) === 'list' ? 'list' : 'grid'
+}
+
+export function saveLibraryViewMode(value: LibraryViewMode): void {
+  window.localStorage.setItem(LIBRARY_VIEW_MODE_KEY, value)
+}
+
+export type ListColumnKey =
+  | 'tags'
+  | 'collections'
+  | 'dims'
+  | 'size'
+  | 'format'
+  | 'date'
+  | 'uses'
+
+export type ListColumnWidthKey = 'name' | ListColumnKey
+
+export type ListColumnWidths = Partial<Record<ListColumnWidthKey, number>>
+
+export const LIST_COLUMN_OPTIONS: { key: ListColumnKey; label: string }[] = [
+  { key: 'tags', label: '标签' },
+  { key: 'collections', label: '合集' },
+  { key: 'dims', label: '尺寸' },
+  { key: 'size', label: '体积' },
+  { key: 'format', label: '格式' },
+  { key: 'date', label: '入库时间' },
+  { key: 'uses', label: '使用次数' }
+]
+
+export const LIST_COLUMN_WIDTH_LIMITS: Record<
+  ListColumnWidthKey,
+  { min: number; max: number }
+> = {
+  name: { min: 110, max: 420 },
+  tags: { min: 70, max: 260 },
+  collections: { min: 70, max: 260 },
+  dims: { min: 58, max: 150 },
+  size: { min: 52, max: 140 },
+  format: { min: 38, max: 110 },
+  date: { min: 68, max: 170 },
+  uses: { min: 32, max: 90 }
+}
+
+const LIST_HIDDEN_COLUMNS_KEY = 'happyemoji:list-hidden-columns'
+const LIST_COLUMN_WIDTHS_KEY = 'happyemoji:list-column-widths'
+
+const LIST_COLUMN_KEYS = LIST_COLUMN_OPTIONS.map((option) => option.key)
+const LIST_COLUMN_WIDTH_KEYS: ListColumnWidthKey[] = ['name', ...LIST_COLUMN_KEYS]
+
+export function readHiddenListColumns(): ListColumnKey[] {
+  try {
+    const raw = window.localStorage.getItem(LIST_HIDDEN_COLUMNS_KEY)
+    if (!raw) return []
+    const parsed: unknown = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return []
+    return parsed.filter(
+      (item): item is ListColumnKey =>
+        typeof item === 'string' && LIST_COLUMN_KEYS.includes(item as ListColumnKey)
+    )
+  } catch {
+    return []
+  }
+}
+
+export function saveHiddenListColumns(hidden: ListColumnKey[]): void {
+  try {
+    window.localStorage.setItem(LIST_HIDDEN_COLUMNS_KEY, JSON.stringify(hidden))
+  } catch {
+    // localStorage 写满时忽略，仅本次会话生效
+  }
+}
+
+export function readListColumnWidths(): ListColumnWidths {
+  try {
+    const raw = window.localStorage.getItem(LIST_COLUMN_WIDTHS_KEY)
+    if (!raw) return {}
+    const parsed: unknown = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    const source = parsed as Record<string, unknown>
+    const result: ListColumnWidths = {}
+    for (const key of LIST_COLUMN_WIDTH_KEYS) {
+      const value = source[key]
+      if (typeof value !== 'number' || !Number.isFinite(value)) continue
+      const limits = LIST_COLUMN_WIDTH_LIMITS[key]
+      result[key] = Math.round(Math.max(limits.min, Math.min(limits.max, value)))
+    }
+    return result
+  } catch {
+    return {}
+  }
+}
+
+export function saveListColumnWidths(widths: ListColumnWidths): void {
+  try {
+    window.localStorage.setItem(LIST_COLUMN_WIDTHS_KEY, JSON.stringify(widths))
+  } catch {
+    // localStorage 写满时忽略，仅本次会话生效
+  }
+}
+
 const OVERLAY_BLUR_KEY = 'happyemoji:overlay-blur'
 
 export function readOverlayBlur(): boolean {

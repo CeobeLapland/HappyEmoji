@@ -8,10 +8,11 @@ import {
   type MouseEvent,
   type PointerEvent
 } from 'react'
-import { CircleUserRound, CircleHelp, ClipboardPaste, ChevronLeft, ChevronRight, Compass, Copy, FilePlus2, Film, FolderOpen, Grid3X3, Image as ImageIcon, LayoutGrid, Layers, Pencil, RotateCcw, Save, ScanText, Search, Settings, Share2, Sparkles, Star, Tag, Trash2, X, Activity } from 'lucide-react'
+import { CircleUserRound, CircleHelp, CircleDashed, ClipboardPaste, ChevronLeft, ChevronRight, Columns3, Compass, Copy, FilePlus2, Film, FolderOpen, Grid3X3, History, Image as ImageIcon, LayoutGrid, List as ListIcon, Layers, Pencil, RotateCcw, Save, ScanText, Search, Settings, Share2, Sparkles, Star, Tag, Trash2, X, Activity } from 'lucide-react'
 import { App as CapacitorApp } from '@capacitor/app'
 import AiStudio from './components/AiStudio'
 import AssetGrid from './components/AssetGrid'
+import AssetList, { type ManualDropTarget } from './components/AssetList'
 import AssetMenu from './components/AssetMenu'
 import BatchBar from './components/BatchBar'
 import CommunityPage from './components/CommunityPage'
@@ -31,16 +32,20 @@ import WindowTitleBar from './components/WindowTitleBar'
 import { applyMetadataPatch, createBackup, createManifest } from './lib/backup'
 import { maybeAutoBackup } from './lib/autoBackup'
 import { getOriginal } from './lib/db'
-import { ASSET_DRAG_TYPE, beginNativeAssetDrag, endNativeAssetDrag, hasDraggableAsset, hasFrameDrag, readDraggableAssetIds } from './lib/drag'
+import { ASSET_DRAG_TYPE, MANUAL_ORDER_DRAG_TYPE, beginNativeAssetDrag, endNativeAssetDrag, hasDraggableAsset, hasFrameDrag, hasManualOrderDrag, readDraggableAssetIds } from './lib/drag'
 import {
+  defaultSortDir,
   readSort,
+  readSortDir,
   readTileSize,
   rememberSort,
+  rememberSortDir,
   rememberTileSize,
   SORT_OPTIONS,
   sortAssets,
   TILE_SIZE_MAX,
   TILE_SIZE_MIN,
+  type SortDir,
   type SortKey
 } from './lib/grid'
 import { useLibrary } from './lib/library'
@@ -49,9 +54,12 @@ import { startRealtime, stopRealtime, subscribeRealtime } from './lib/realtime'
 import {
   clearSearchHistory,
   formatHotkey,
+  LIST_COLUMN_OPTIONS,
   readAutoCollectGallery,
   readGalleryScanAt,
   readGalleryScope,
+  readHiddenListColumns,
+  readLibraryViewMode,
   readPaneWidth,
   readSearchHistory,
   readShowCardName,
@@ -59,9 +67,13 @@ import {
   saveAutoCollectGallery,
   saveGalleryScope,
   saveGalleryScanAt,
+  saveHiddenListColumns,
+  saveLibraryViewMode,
   savePaneWidth,
   saveShowCardName,
-  type GalleryScope
+  type GalleryScope,
+  type LibraryViewMode,
+  type ListColumnKey
 } from './lib/prefs'
 import { matchesSearchFilters, matchesSearchTokens, parseSearchQuery } from './lib/search'
 import { tagCandidates } from './lib/ocr'
@@ -94,6 +106,37 @@ function clampPaneWidth(value: number, min: number, max: number): number {
 type ToolView = 'settings' | 'ai' | 'health' | 'similar' | 'video-gif' | 'help'
 type AppView = 'library' | 'trash' | 'profile' | 'community' | ToolView
 const TOOL_VIEWS: ToolView[] = ['settings', 'ai', 'health', 'similar', 'video-gif', 'help']
+
+type SmartView = 'recent' | 'unused' | 'untagged'
+const SMART_VIEWS: {
+  key: SmartView
+  label: string
+  hint: string
+  emptyTitle: string
+  emptyDesc: string
+}[] = [
+  {
+    key: 'recent',
+    label: '最近使用',
+    hint: '用过的表情，按最近使用排序',
+    emptyTitle: '还没有使用记录',
+    emptyDesc: '复制、保存或分享过的表情会出现在这里。'
+  },
+  {
+    key: 'unused',
+    label: '从未使用',
+    hint: '还没有复制 / 保存 / 分享过的表情',
+    emptyTitle: '全部都使用过',
+    emptyDesc: '图库里的表情都至少用过一次。'
+  },
+  {
+    key: 'untagged',
+    label: '无标签',
+    hint: '还没有标签的表情',
+    emptyTitle: '全部都有标签',
+    emptyDesc: '图库里的表情都已经打好标签了。'
+  }
+]
 const PAGE_META: Record<ToolView, { title: string; subtitle: string }> = {
   settings: { title: '设置', subtitle: '外观、收集、编辑与本地数据' },
   ai: { title: 'AI 表情工坊', subtitle: '文生表情与参考图改图' },
@@ -887,8 +930,18 @@ export default function App() {
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false)
   const [sort, setSort] = useState<SortKey>(readSort)
+  const [sortDir, setSortDir] = useState<SortDir>(() => readSortDir(readSort()))
   const [manualOrder, setManualOrder] = useState<string[]>(() => readManualOrder())
   const [swapSourceId, setSwapSourceId] = useState<string | null>(null)
+  const [viewMode, setViewMode] = useState<LibraryViewMode>(() => readLibraryViewMode())
+  const [manualDropTarget, setManualDropTarget] = useState<ManualDropTarget>(null)
+  const [smartView, setSmartView] = useState<SmartView | null>(null)
+  const [hiddenListColumns, setHiddenListColumns] = useState<ListColumnKey[]>(() =>
+    readHiddenListColumns()
+  )
+  const [columnMenuOpen, setColumnMenuOpen] = useState(false)
+  const manualDragMode =
+    sort === 'manual' && view === 'library' && !selectMode && pickerMode !== 'pixel'
   const [tileSize, setTileSize] = useState<number>(() =>
     readTileSize(isMobile ? 104 : undefined)
   )
@@ -904,6 +957,8 @@ export default function App() {
     new Map<string, { path?: string; payload?: SendPayload; icon?: string }>()
   )
   const dragPreparingRef = useRef(new Set<string>())
+  const columnMenuRef = useRef<HTMLDivElement>(null)
+  const selectAnchorRef = useRef<string | null>(null)
   const searchRef = useRef<HTMLInputElement>(null)
   const scanGalleryRef = useRef<() => Promise<void>>(async () => {})
   const layoutRef = useRef({ sidebar: sidebarWidth, detail: detailWidth })
@@ -1247,6 +1302,35 @@ export default function App() {
   }, [sort])
 
   useEffect(() => {
+    rememberSortDir(sortDir)
+  }, [sortDir])
+
+  useEffect(() => {
+    setManualDropTarget(null)
+  }, [sort, view, selectMode, viewMode, pickerMode])
+
+  useEffect(() => {
+    if (!selectMode) selectAnchorRef.current = null
+  }, [selectMode])
+
+  useEffect(() => {
+    if (!columnMenuOpen) return
+    function handlePointerDown(event: Event): void {
+      if (columnMenuRef.current?.contains(event.target as Node)) return
+      setColumnMenuOpen(false)
+    }
+    function handleEscape(event: KeyboardEvent): void {
+      if (event.key === 'Escape') setColumnMenuOpen(false)
+    }
+    window.addEventListener('pointerdown', handlePointerDown, true)
+    window.addEventListener('keydown', handleEscape)
+    return () => {
+      window.removeEventListener('pointerdown', handlePointerDown, true)
+      window.removeEventListener('keydown', handleEscape)
+    }
+  }, [columnMenuOpen])
+
+  useEffect(() => {
     if (!message) return
     const timer = window.setTimeout(clearMessage, 3600)
     return () => window.clearTimeout(timer)
@@ -1306,9 +1390,22 @@ export default function App() {
 
   const all = view === 'library' ? assets : trash
   const isSearching = query.trim().length > 0
-  const hasFilter =
+  const activeSmart = SMART_VIEWS.find((item) => item.key === smartView) ?? null
+  const hasOtherFilter =
     isSearching || favoriteOnly || collectionFilter !== null || tagFilter !== null
+  const hasFilter = hasOtherFilter || smartView !== null
   const activeCollection = collections.find((item) => item.id === collectionFilter) ?? null
+
+  const smartCounts = useMemo(() => {
+    const counts: Record<SmartView, number> = { recent: 0, unused: 0, untagged: 0 }
+    for (const asset of assets) {
+      const used = (asset.useCount ?? 0) > 0 || asset.lastUsedAt !== undefined
+      if (used) counts.recent += 1
+      else counts.unused += 1
+      if ((asset.tags ?? []).length === 0) counts.untagged += 1
+    }
+    return counts
+  }, [assets])
 
   const libraryTags = useMemo(() => {
     const counts = new Map<string, number>()
@@ -1348,16 +1445,45 @@ export default function App() {
       ) {
         return false
       }
+      if (
+        view === 'library' &&
+        smartView === 'recent' &&
+        (asset.useCount ?? 0) === 0 &&
+        asset.lastUsedAt === undefined
+      ) {
+        return false
+      }
+      if (
+        view === 'library' &&
+        smartView === 'unused' &&
+        ((asset.useCount ?? 0) > 0 || asset.lastUsedAt !== undefined)
+      ) {
+        return false
+      }
+      if (view === 'library' && smartView === 'untagged' && (asset.tags ?? []).length > 0) {
+        return false
+      }
       if (!matchesSearchFilters(asset, parsed.filters)) return false
       return matchesSearchTokens(asset, parsed.tokens)
     })
 
-    return sortAssets(items, sort, manualOrder)
-  }, [all, view, favoriteOnly, collectionFilter, tagFilter, query, sort, manualOrder])
+    return sortAssets(items, sort, manualOrder, sortDir)
+  }, [
+    all,
+    view,
+    favoriteOnly,
+    collectionFilter,
+    tagFilter,
+    smartView,
+    query,
+    sort,
+    sortDir,
+    manualOrder
+  ])
 
   const gridResetKey = `${view}|${query.trim().toLowerCase()}|${favoriteOnly}|${
     collectionFilter ?? ''
-  }|${tagFilter ?? ''}|${sort}`
+  }|${tagFilter ?? ''}|${smartView ?? ''}|${sort}|${sortDir}`
 
   const selected = useMemo(
     () => all.find((asset) => asset.id === selectedId) ?? null,
@@ -1433,19 +1559,23 @@ export default function App() {
       }
 
       const step =
-        event.key === 'ArrowLeft'
-          ? -1
-          : event.key === 'ArrowRight'
-            ? 1
-            : event.key === 'ArrowUp'
-              ? -(gridColumns || 1)
-              : gridColumns || 1
+        viewMode === 'list'
+          ? event.key === 'ArrowLeft' || event.key === 'ArrowUp'
+            ? -1
+            : 1
+          : event.key === 'ArrowLeft'
+            ? -1
+            : event.key === 'ArrowRight'
+              ? 1
+              : event.key === 'ArrowUp'
+                ? -(gridColumns || 1)
+                : gridColumns || 1
       selectAdjacent(step)
     }
 
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [filtered, selectedId, view, editingId, menu, selectMode, pickerMode, gridColumns])
+  }, [filtered, selectedId, view, editingId, menu, selectMode, pickerMode, gridColumns, viewMode])
 
   const menuAsset = menu
     ? all.find((asset) => asset.id === menu.assetId) ?? null
@@ -1519,6 +1649,7 @@ export default function App() {
     setView(next)
     setSelectedId(null)
     setCollectionFilter(null)
+    setSmartView(null)
     setTagFilter(null)
     setTagManageMode(false)
     setSelectMode(false)
@@ -1532,6 +1663,7 @@ export default function App() {
     setView('library')
     setSelectedId(null)
     setCollectionFilter(id)
+    setSmartView(null)
     setQuery('')
     setFavoriteOnly(false)
     setTagFilter(null)
@@ -1540,14 +1672,83 @@ export default function App() {
     setSelectedIds([])
   }
 
+  function selectSmartView(key: SmartView): void {
+    const next = smartView === key ? null : key
+    setSwapSourceId(null)
+    setPickerMode(null)
+    setView('library')
+    setSelectedId(null)
+    setSmartView(next)
+    setCollectionFilter(null)
+    setQuery('')
+    setFavoriteOnly(false)
+    setTagFilter(null)
+    setTagManageMode(false)
+    setSelectMode(false)
+    setSelectedIds([])
+    if (next === 'recent') {
+      setSort('used')
+      setSortDir(defaultSortDir('used'))
+    }
+  }
+
+  function toggleListColumn(key: ListColumnKey): void {
+    const next = hiddenListColumns.includes(key)
+      ? hiddenListColumns.filter((item) => item !== key)
+      : [...hiddenListColumns, key]
+    setHiddenListColumns(next)
+    saveHiddenListColumns(next)
+  }
+
+  function handleListSort(key: SortKey): void {
+    setSwapSourceId(null)
+    setManualDropTarget(null)
+    if (key === 'newest') {
+      if (sort === 'newest' || sort === 'oldest') {
+        const next: SortKey = sort === 'newest' ? 'oldest' : 'newest'
+        setSort(next)
+        setSortDir(defaultSortDir(next))
+      } else {
+        setSort('newest')
+        setSortDir('desc')
+      }
+      return
+    }
+    if (sort === key) {
+      setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'))
+      return
+    }
+    setSort(key)
+    setSortDir(defaultSortDir(key))
+  }
+
   function toggleSelect(id: string) {
     setSelectedIds((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
     )
   }
 
+  function autoScrollForManualDrag(clientY: number): void {
+    const viewport = document.querySelector<HTMLElement>('.grid-viewport, .list-viewport')
+    if (!viewport) return
+    const rect = viewport.getBoundingClientRect()
+    const edge = 56
+    if (clientY < rect.top + edge) {
+      viewport.scrollTop -= 22
+    } else if (clientY > rect.bottom - edge) {
+      viewport.scrollTop += 22
+    }
+  }
+
   function handleDragOver(event: DragEvent<HTMLElement>) {
     if (editingId || isToolView(view)) return
+    if (hasManualOrderDrag(event.dataTransfer)) {
+      autoScrollForManualDrag(event.clientY)
+      event.preventDefault()
+      event.dataTransfer.dropEffect = 'move'
+      setDragging(false)
+      return
+    }
     if (hasFrameDrag(event.dataTransfer)) {
       event.preventDefault()
       setDragging(false)
@@ -1898,6 +2099,75 @@ export default function App() {
     notify(`已交换「${sourceAsset?.name ?? '图片'}」与「${asset.name}」的顺序`)
   }
 
+  function changeViewMode(next: LibraryViewMode): void {
+    setViewMode(next)
+    saveLibraryViewMode(next)
+    setSwapSourceId(null)
+    setManualDropTarget(null)
+    setColumnMenuOpen(false)
+  }
+
+  function insertManualOrder(sourceId: string, targetId: string, side: 'before' | 'after'): void {
+    if (!sourceId || sourceId === targetId) return
+    const sourceAsset = assets.find((item) => item.id === sourceId)
+    const targetAsset = assets.find((item) => item.id === targetId)
+    if (!sourceAsset || !targetAsset) return
+    const baseOrder = sortAssets(assets, sort, manualOrder).map((item) => item.id)
+    const nextOrder = baseOrder.filter((item) => item !== sourceId)
+    const targetIndex = nextOrder.indexOf(targetId)
+    if (targetIndex < 0) return
+    nextOrder.splice(side === 'before' ? targetIndex : targetIndex + 1, 0, sourceId)
+    saveManualOrder(nextOrder)
+    setManualOrder(nextOrder)
+    if (sort !== 'manual') {
+      setSort('manual')
+      rememberSort('manual')
+    }
+    setSwapSourceId(null)
+    notify(
+      `已将「${sourceAsset.name}」插入到「${targetAsset.name}」${
+        side === 'before' ? '前面' : '后面'
+      }`
+    )
+  }
+
+  function handleManualDragOverCard(
+    event: DragEvent<HTMLButtonElement>,
+    id: string,
+    side: 'before' | 'after'
+  ): void {
+    if (!manualDragMode || !hasManualOrderDrag(event.dataTransfer)) return
+    event.preventDefault()
+    event.stopPropagation()
+    event.dataTransfer.dropEffect = 'move'
+    autoScrollForManualDrag(event.clientY)
+    setManualDropTarget((prev) =>
+      prev && prev.id === id && prev.side === side ? prev : { id, side }
+    )
+  }
+
+  function handleManualDropCard(
+    event: DragEvent<HTMLButtonElement>,
+    id: string,
+    side: 'before' | 'after'
+  ): void {
+    if (!manualDragMode || !hasManualOrderDrag(event.dataTransfer)) return
+    event.preventDefault()
+    event.stopPropagation()
+    const sourceId = event.dataTransfer.getData(MANUAL_ORDER_DRAG_TYPE)
+    setManualDropTarget(null)
+    insertManualOrder(sourceId, id, side)
+  }
+
+  function handleManualDragEnd(): void {
+    setManualDropTarget(null)
+  }
+
+  function handleCardDoubleClick(id: string): void {
+    if (view !== 'library' || selectMode || pickerMode) return
+    handleEdit(id)
+  }
+
   function handleCardSelect(id: string, event: MouseEvent<HTMLButtonElement>): void {
     if (pickerMode === 'pixel' && view === 'library' && !selectMode) {
       const asset = assets.find((item) => item.id === id)
@@ -1916,6 +2186,18 @@ export default function App() {
       return
     }
     if (selectMode) {
+      const anchor = selectAnchorRef.current
+      if (event.shiftKey && anchor && anchor !== id) {
+        const from = filtered.findIndex((item) => item.id === anchor)
+        const to = filtered.findIndex((item) => item.id === id)
+        if (from >= 0 && to >= 0) {
+          const [start, end] = from <= to ? [from, to] : [to, from]
+          const rangeIds = filtered.slice(start, end + 1).map((item) => item.id)
+          setSelectedIds((prev) => Array.from(new Set([...prev, ...rangeIds])))
+          return
+        }
+      }
+      selectAnchorRef.current = id
       toggleSelect(id)
     } else {
       if (swapSourceId) setSwapSourceId(null)
@@ -1927,14 +2209,25 @@ export default function App() {
     event: DragEvent<HTMLButtonElement>,
     id: string
   ): void {
-    if (!platform.capabilities.dragOut) {
-      event.preventDefault()
-      return
-    }
     const asset = all.find((item) => item.id === id)
     if (!asset) return
 
     const ids = selectMode && selectedIds.includes(id) ? selectedIds : [id]
+
+    // 手动排序下普通拖动 = 内部插入整理；按住 Alt 拖动仍可发送到其他应用。
+    if (manualDragMode && !event.altKey) {
+      event.dataTransfer.setData(ASSET_DRAG_TYPE, JSON.stringify(ids))
+      event.dataTransfer.setData(MANUAL_ORDER_DRAG_TYPE, id)
+      event.dataTransfer.effectAllowed = 'move'
+      setSwapSourceId(null)
+      setManualDropTarget(null)
+      return
+    }
+
+    if (!platform.capabilities.dragOut) {
+      event.preventDefault()
+      return
+    }
 
     // Shift 拖动保留纯内部整理，不启动系统文件拖拽。
     if (event.shiftKey) {
@@ -1986,6 +2279,9 @@ export default function App() {
     setSelectedId(id)
     setQuery('')
     setFavoriteOnly(false)
+    setTagFilter(null)
+    setCollectionFilter(null)
+    setSmartView(null)
   }
 
   async function scanRecentGallery(manual = false): Promise<void> {
@@ -2080,7 +2376,7 @@ export default function App() {
           <nav className="nav">
             <span className="nav-section-label">图库</span>
             <button
-              className={`nav-item ${view === 'library' ? 'active' : ''}`}
+              className={`nav-item ${view === 'library' && !smartView ? 'active' : ''}`}
               type="button"
               onClick={() => switchView('library')}
             >
@@ -2088,6 +2384,23 @@ export default function App() {
               图库
               <span className="nav-count">{assets.length}</span>
             </button>
+            <div className="smart-views" role="group" aria-label="智能视图">
+              {SMART_VIEWS.map((option) => (
+                <button
+                  key={option.key}
+                  className={`smart-view-chip ${
+                    view === 'library' && smartView === option.key ? 'active' : ''
+                  }`}
+                  type="button"
+                  onClick={() => selectSmartView(option.key)}
+                  title={`${option.hint} · ${smartCounts[option.key]} 张`}
+                  aria-pressed={view === 'library' && smartView === option.key}
+                >
+                  {option.label}
+                  <span className="smart-view-count">{smartCounts[option.key]}</span>
+                </button>
+              ))}
+            </div>
             <SidebarCollections
               activeId={collectionFilter}
               onSelect={selectCollection}
@@ -2509,6 +2822,7 @@ export default function App() {
                   setFavoriteOnly(false)
                   setTagFilter(null)
                   setCollectionFilter(null)
+                  setSmartView(null)
                   setSelectedId(id)
                   setEditingId(id)
                 }}
@@ -2580,16 +2894,74 @@ export default function App() {
                       ? '回收站'
                       : activeCollection
                         ? `合集 · ${activeCollection.name}`
-                        : '图库'}{' '}
+                        : activeSmart
+                          ? activeSmart.label
+                          : '图库'}{' '}
                     · {filtered.length} 张
                   </span>
                   <div className="head-actions">
+                    <div className="view-toggle" role="group" aria-label="视图方式">
+                      <button
+                        type="button"
+                        className={viewMode === 'grid' ? 'active' : ''}
+                        onClick={() => changeViewMode('grid')}
+                        aria-pressed={viewMode === 'grid'}
+                        title="网格视图（缩略图）"
+                      >
+                        <LayoutGrid size={12} />
+                        网格
+                      </button>
+                      <button
+                        type="button"
+                        className={viewMode === 'list' ? 'active' : ''}
+                        onClick={() => changeViewMode('list')}
+                        aria-pressed={viewMode === 'list'}
+                        title="列表视图（详细信息）"
+                      >
+                        <ListIcon size={12} />
+                        列表
+                      </button>
+                    </div>
+                    {viewMode === 'list' && (
+                      <div className="column-menu-wrap" ref={columnMenuRef}>
+                        <button
+                          className={`filter-btn ${columnMenuOpen ? 'active' : ''}`}
+                          type="button"
+                          onClick={() => setColumnMenuOpen((value) => !value)}
+                          title="显示 / 隐藏列表列"
+                          aria-expanded={columnMenuOpen}
+                        >
+                          <Columns3 size={11} />
+                          列
+                        </button>
+                        {columnMenuOpen && (
+                          <div className="column-menu" role="menu">
+                            <span className="column-menu-title">显示的列</span>
+                            {LIST_COLUMN_OPTIONS.map((option) => {
+                              const visible = !hiddenListColumns.includes(option.key)
+                              return (
+                                <label key={option.key} className="column-menu-item">
+                                  <input
+                                    type="checkbox"
+                                    checked={visible}
+                                    onChange={() => toggleListColumn(option.key)}
+                                  />
+                                  <span>{option.label}</span>
+                                </label>
+                              )
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
                     <select
                       className="sort-select"
                       value={sort}
                       onChange={(event) => {
+                        const next = event.target.value as SortKey
                         setSwapSourceId(null)
-                        setSort(event.target.value as SortKey)
+                        setSort(next)
+                        setSortDir(defaultSortDir(next))
                       }}
                       aria-label="排序方式"
                       title="排序方式"
@@ -2601,27 +2973,34 @@ export default function App() {
                       ))}
                     </select>
                     {sort === 'manual' && view === 'library' && (
-                      <span className="manual-sort-hint" title="Shift + 点击两张图片交换顺序">
-                        Shift + 点击两张图片交换顺序
+                      <span
+                        className="manual-sort-hint"
+                        title="拖动卡片调整顺序，按住 Alt 拖动可发送到其他应用；Shift + 点击两张图片交换顺序"
+                      >
+                        {manualDragMode
+                          ? '拖动卡片调整顺序 · Shift + 点击交换'
+                          : 'Shift + 点击两张图片交换顺序'}
                       </span>
                     )}
-                    <label className="tile-control" title={`缩略图大小 ${tileSize}px`}>
-                      <LayoutGrid size={11} />
-                      <input
-                        type="range"
-                        min={TILE_SIZE_MIN}
-                        max={TILE_SIZE_MAX}
-                        step={4}
-                        value={tileSize}
-                        onChange={(event) => setTileSize(Number(event.target.value))}
-                        aria-label="缩略图大小"
-                      />
-                      <span>
-                        {filtered.length > 0 && gridColumns > 0
-                          ? `每行 ${gridColumns} 张`
-                          : `${tileSize}px`}
-                      </span>
-                    </label>
+                    {viewMode === 'grid' && (
+                      <label className="tile-control" title={`缩略图大小 ${tileSize}px`}>
+                        <LayoutGrid size={11} />
+                        <input
+                          type="range"
+                          min={TILE_SIZE_MIN}
+                          max={TILE_SIZE_MAX}
+                          step={4}
+                          value={tileSize}
+                          onChange={(event) => setTileSize(Number(event.target.value))}
+                          aria-label="缩略图大小"
+                        />
+                        <span>
+                          {filtered.length > 0 && gridColumns > 0
+                            ? `每行 ${gridColumns} 张`
+                            : `${tileSize}px`}
+                        </span>
+                      </label>
+                    )}
                     {view === 'library' && (
                       <>
                         <button
@@ -2706,6 +3085,7 @@ export default function App() {
                           setFavoriteOnly(false)
                           setCollectionFilter(null)
                           setTagFilter(null)
+                          setSmartView(null)
                         }}
                       >
                         清除筛选
@@ -2855,29 +3235,59 @@ export default function App() {
                     {view === 'trash' ? <Trash2 size={24} /> : <Sparkles size={24} />}
                   </div>
                   <h1>
-                    {hasFilter
-                      ? '没有找到'
-                      : view === 'trash'
-                        ? '回收站是空的'
-                        : importing
-                          ? '正在入库…'
-                          : '还没有表情包'}
+                    {activeSmart && !hasOtherFilter
+                      ? activeSmart.emptyTitle
+                      : hasFilter
+                        ? '没有找到'
+                        : view === 'trash'
+                          ? '回收站是空的'
+                          : importing
+                            ? '正在入库…'
+                            : '还没有表情包'}
                   </h1>
                   <p>
-                    {hasFilter
-                      ? '换个条件，或者清除筛选再试。'
-                      : view === 'trash'
-                        ? '删除的图片会先放在这里，可以恢复。'
-                        : importing
-                          ? '图片正在生成缩略图并写入本地库。'
-                          : isMobile
-                            ? '在微信/QQ 里长按图片「保存到手机」，开启相册自动收图后回到这里会自动入库；也可以点「导入图片」从相册选。'
-                            : '点右上角「导入图片」，或者把图片拖进窗口。'}
+                    {activeSmart && !hasOtherFilter
+                      ? activeSmart.emptyDesc
+                      : hasFilter
+                        ? '换个条件，或者清除筛选再试。'
+                        : view === 'trash'
+                          ? '删除的图片会先放在这里，可以恢复。'
+                          : importing
+                            ? '图片正在生成缩略图并写入本地库。'
+                            : isMobile
+                              ? '在微信/QQ 里长按图片「保存到手机」，开启相册自动收图后回到这里会自动入库；也可以点「导入图片」从相册选。'
+                              : '点右上角「导入图片」，或者把图片拖进窗口。'}
                   </p>
                   {!hasFilter && view === 'library' && !importing && (
                     <span className="stage">阶段 3 · 图库</span>
                   )}
                 </div>
+              ) : viewMode === 'list' ? (
+                <AssetList
+                  assets={filtered}
+                  inTrash={view === 'trash'}
+                  selectMode={selectMode}
+                  selectedId={selectedId}
+                  selectedIds={selectedIds}
+                  swapSourceId={swapSourceId}
+                  manualDragMode={manualDragMode}
+                  manualDropTarget={manualDropTarget}
+                  collections={collections}
+                  hiddenColumns={hiddenListColumns}
+                  sort={sort}
+                  sortDir={sortDir}
+                  onSortColumn={handleListSort}
+                  resetKey={gridResetKey}
+                  onSelect={handleCardSelect}
+                  onDoubleClickCard={handleCardDoubleClick}
+                  onPointerEnterCard={handleCardPointerEnter}
+                  onPointerDownCard={handleCardPointerDown}
+                  onDragStartCard={handleCardDragStart}
+                  onDragEndCard={handleManualDragEnd}
+                  onManualDragOverCard={handleManualDragOverCard}
+                  onManualDropCard={handleManualDropCard}
+                  onContextMenuCard={handleCardContextMenu}
+                />
               ) : (
                 <AssetGrid
                   assets={filtered}
@@ -2888,12 +3298,18 @@ export default function App() {
                   selectedId={selectedId}
                   selectedIds={selectedIds}
                   swapSourceId={swapSourceId}
+                  manualDragMode={manualDragMode}
+                  manualDropTarget={manualDropTarget}
                   resetKey={gridResetKey}
                   onSelect={handleCardSelect}
+                  onDoubleClickCard={handleCardDoubleClick}
                   onColumnsChange={setGridColumns}
                   onPointerEnterCard={handleCardPointerEnter}
                   onPointerDownCard={handleCardPointerDown}
                   onDragStartCard={handleCardDragStart}
+                  onDragEndCard={handleManualDragEnd}
+                  onManualDragOverCard={handleManualDragOverCard}
+                  onManualDropCard={handleManualDropCard}
                   onContextMenuCard={handleCardContextMenu}
                 />
               )}
@@ -3030,6 +3446,7 @@ export default function App() {
             setFavoriteOnly(false)
             setTagFilter(null)
             setCollectionFilter(null)
+            setSmartView(null)
             setSelectedId(id)
             setEditingId(id)
           }}

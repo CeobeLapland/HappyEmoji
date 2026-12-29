@@ -1,5 +1,10 @@
 export const ASSET_DRAG_TYPE = 'application/x-happyemoji-assets'
 export const FRAME_DRAG_TYPE = 'application/x-happyemoji-frame'
+export const MANUAL_ORDER_DRAG_TYPE = 'application/x-happyemoji-manual-order'
+
+export function hasManualOrderDrag(dataTransfer: DataTransfer): boolean {
+  return Array.from(dataTransfer.types).includes(MANUAL_ORDER_DRAG_TYPE)
+}
 
 const NATIVE_DRAG_TTL = 10_000
 

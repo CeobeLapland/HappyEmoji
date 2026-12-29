@@ -81,12 +81,26 @@ type AssetGridProps = {
   selectedId: string | null
   selectedIds: string[]
   swapSourceId?: string | null
+  manualDragMode?: boolean
+  manualDropTarget?: { id: string; side: 'before' | 'after' } | null
   resetKey: string
   onSelect: (id: string, event: MouseEvent<HTMLButtonElement>) => void
+  onDoubleClickCard?: (id: string) => void
   onColumnsChange: (columns: number) => void
   onPointerEnterCard: (id: string) => void
   onPointerDownCard: (event: PointerEvent<HTMLButtonElement>, id: string) => void
   onDragStartCard: (event: DragEvent<HTMLButtonElement>, id: string) => void
+  onDragEndCard?: (event: DragEvent<HTMLButtonElement>) => void
+  onManualDragOverCard?: (
+    event: DragEvent<HTMLButtonElement>,
+    id: string,
+    side: 'before' | 'after'
+  ) => void
+  onManualDropCard?: (
+    event: DragEvent<HTMLButtonElement>,
+    id: string,
+    side: 'before' | 'after'
+  ) => void
   onContextMenuCard: (event: MouseEvent<HTMLButtonElement>, id: string) => void
 }
 
@@ -99,8 +113,14 @@ export default function AssetGrid({
   selectedId,
   selectedIds,
   swapSourceId = null,
+  manualDragMode = false,
+  manualDropTarget = null,
   resetKey,
   onSelect,
+  onDoubleClickCard,
+  onDragEndCard,
+  onManualDragOverCard,
+  onManualDropCard,
   onColumnsChange,
   onPointerEnterCard,
   onPointerDownCard,
@@ -218,11 +238,15 @@ export default function AssetGrid({
         >
           {rowAssets.map((asset) => {
             const checked = selectedIds.includes(asset.id)
+            const dropSide =
+              manualDropTarget?.id === asset.id ? manualDropTarget.side : null
             return (
               <button
                 className={`card ${
                   (selectMode ? checked : selectedId === asset.id) ? 'selected' : ''
-                } ${selectMode ? 'selecting' : ''} ${swapSourceId === asset.id ? 'swap-source' : ''}`}
+                } ${selectMode ? 'selecting' : ''} ${swapSourceId === asset.id ? 'swap-source' : ''} ${
+                  dropSide ? `drop-${dropSide}` : ''
+                }`}
                 key={asset.id}
                 type="button"
                 title={asset.name}
@@ -230,8 +254,30 @@ export default function AssetGrid({
                 onPointerEnter={() => onPointerEnterCard(asset.id)}
                 onPointerDown={(event) => onPointerDownCard(event, asset.id)}
                 onDragStart={(event) => onDragStartCard(event, asset.id)}
+                onDragEnd={(event) => onDragEndCard?.(event)}
+                onDragOver={
+                  manualDragMode
+                    ? (event) => {
+                        const rect = event.currentTarget.getBoundingClientRect()
+                        const side =
+                          event.clientX >= rect.left + rect.width / 2 ? 'after' : 'before'
+                        onManualDragOverCard?.(event, asset.id, side)
+                      }
+                    : undefined
+                }
+                onDrop={
+                  manualDragMode
+                    ? (event) => {
+                        const rect = event.currentTarget.getBoundingClientRect()
+                        const side =
+                          event.clientX >= rect.left + rect.width / 2 ? 'after' : 'before'
+                        onManualDropCard?.(event, asset.id, side)
+                      }
+                    : undefined
+                }
                 onContextMenu={(event) => onContextMenuCard(event, asset.id)}
                 onClick={(event) => onSelect(asset.id, event)}
+                onDoubleClick={() => onDoubleClickCard?.(asset.id)}
               >
                 <Thumb id={asset.id} />
                 {showName && <span className="card-name">{asset.name}</span>}
@@ -259,7 +305,11 @@ export default function AssetGrid({
   }
 
   return (
-    <div className="grid-viewport" ref={viewportRef} onScroll={handleScroll}>
+    <div
+      className={`grid-viewport ${manualDragMode ? 'manual-order' : ''}`}
+      ref={viewportRef}
+      onScroll={handleScroll}
+    >
       <div className="virtual-grid" style={{ height: totalHeight }}>
         {rows}
       </div>

@@ -128,14 +128,21 @@ bash deploy/scripts/backup.sh      # 服务器在线备份（SQLite 快照 + blo
 
 - 搜索 `lib/search.ts`：`normalize`（NFKC/lowercase/trim）+ `tokenizeQuery` 空格分词；`parseSearchQuery` 在分词阶段解析 `tag:`/`fav:`/`gif:`/`size:`/`before:` 为 `{tokens, filters}`，失败原样落回 token；`matchesSearchFilters` 只读元数据先过滤，再 `matchesSearchTokens` 做包含 + `pinyin-pro` 全拼/首字母/顺序跳字；索引按资产签名缓存（名称/标签/备注/ocrText），拼音懒计算。搜索历史最多 8 条。
 - 网格 `AssetGrid.tsx`：按行虚拟化（视口 + 上下 2 行缓冲），卡片固定正方形，列数由视口宽/缩略图尺寸算出；`rAF` 合并滚动；模块内上限 240 的 LRU 缩略图 URL 缓存；收藏星标与 GIF/回收站角标避让。
-- 详情键盘导航复用 `filtered`：←/→、↑/↓ 按列跳行、Enter 编辑、Delete 移入回收站、Esc、Ctrl+F；输入框/编辑器/设置/右键菜单打开时让出按键。
+- 列表 `AssetList.tsx`：按行虚拟滚动（`ROW_HEIGHT=56`、上下 6 行缓冲），`ResizeObserver` 量视口高度、`resetKey` 重置滚动、选中项自动滚入视野；表头与行均用 flex 布局（列宽由 CSS 变量 `--w-<col>` 控制 flex-basis，剩余空间由 `.list-filler` 吸收，`min-width:0` 允许压缩），因此隐藏列后表头与行天然对齐；CSS container queries（`.list-wrap` 为 `inline-size` 容器）在 ≤900px 隐藏合集 / 日期、≤620px 再隐藏标签 / 尺寸 / 格式；视图偏好存 `lib/prefs.ts` 的 `happyemoji:library-view-mode`（`grid|list`）；`App.tsx` 顶部头部渲染 `.view-toggle` + 列表模式「列」菜单（`LIST_COLUMN_OPTIONS` 7 个可选列，隐藏列表存 `happyemoji:list-hidden-columns`，名称固定显示），列表模式隐藏缩略图大小滑杆。列宽拖动在 `AssetList` 内用 window pointermove/pointerup 实现（`LIST_COLUMN_WIDTH_LIMITS` 各列最小 / 最大宽，存 `happyemoji:list-column-widths`，双击表头分隔线 `.list-resizer` 删除该列自定义宽度）。
+- 列表排序与排序方向：`lib/grid.ts` 的 `SortKey` 新增 `dims`（按 `width×height` 面积降序，`SORT_OPTIONS` 同步新增「尺寸」）；`SortDir = 'asc'|'desc'`、`defaultSortDir(sort)`（名称 / 最早为 asc，其余 desc）、`sortAssets(assets, sort, manualOrder, dir)` 先按自然方向排序，若 `dir` 与自然方向相反则整体反转（`manual` 忽略方向）；`App.tsx` 维护 `sortDir` 并持久化 `happyemoji:sort-dir`（`readSortDir` / `rememberSortDir`，`manual` 固定 desc）；列表表头可排序列为 名称 / 尺寸 / 体积 / 时间（`newest`↔`oldest` 切换）/ 使用（`used` 方向切换），`handleListSort` 处理切换逻辑，列头显示 `ChevronUp / ChevronDown`。选择排序下拉时方向重置为该排序自然方向；`filtered` 与 `gridResetKey` 加入 `sortDir`。
+- 智能视图：`App.tsx` 定义 `SmartView = 'recent'|'unused'|'untagged'` 与 `SMART_VIEWS`（label / hint / 空状态文案），侧边栏「图库」下方渲染 `.smart-views` 三枚紧凑芯片（带数量，`smartCounts` 从 `assets` 统计：recent = `useCount>0 || lastUsedAt!==undefined`，unused = 其补集，untagged = `tags.length === 0`）；`filtered` 按 `smartView` 过滤（仅 library），与合集 / 标签 / 搜索可叠加；`selectSmartView` 与 `selectCollection` 互斥并清理其他筛选，切到 recent 时 `setSort('used')`；再点一次或「清除筛选」取消；`switchView` / `handleSaved` / 批量创建 / 新建空白 / AI 打开编辑器时清空 `smartView`。
+- 多选范围连选：`handleCardSelect` 在 `selectMode` 下用 `selectAnchorRef` 记录上次普通点击的 id；Shift + 点击时在 `filtered` 中取 anchor 到目标的区间并并入 `selectedIds`（网格 / 列表通用，收件箱同样生效）；退出多选时 `selectMode` 效应清空 anchor。
+- 手动排序插入：`manualDragMode = sort==='manual' && view==='library' && !selectMode && pickerMode!=='pixel'`；此时 `handleCardDragStart` 不按 Alt 时写 `ASSET_DRAG_TYPE`（保持侧边栏合集 / 回收站投放）+ `MANUAL_ORDER_DRAG_TYPE`（源 id），不启动原生拖出；Alt 拖动仍走原有原生发送。网格卡片按 `clientX` 与中点、列表行按 `clientY` 决定 `before/after`，`.drop-before/.drop-after` 显示插入线；`insertManualOrder` 以全局 `assets` 的 `sortAssets(..., 'manual', manualOrder)` 为基准移除源后按目标下标前 / 后插入并 `saveManualOrder`；`autoScrollForManualDrag` 在根 / 卡片 `dragover` 中靠近 `.grid-viewport, .list-viewport` 上下 56px 时每次滚动 22px。Shift + 点击交换逻辑保留。
+- 拖拽入口行为：非手动排序下普通拖动优先 `platform.startDrag` 原生拖出（拖出期间 `lib/drag.ts` 10 秒缓存让自家窗口的合集 / 回收站投放仍然生效），文件未就绪时退回 `ASSET_DRAG_TYPE` 内部拖拽；Shift 拖动始终纯内部；手动排序下普通拖动作内部插入（含 `MANUAL_ORDER_DRAG_TYPE`），Alt 拖动走原生拖出。三种情况都携带 `ASSET_DRAG_TYPE`，所以拖到侧边栏合集 / 回收站始终可用。
+- 双击：网格卡片与列表行在 library、非多选、非像素选择模式下双击调用 `handleEdit(id)` 进编辑器。
+- 详情键盘导航复用 `filtered`：网格 ←/→、↑/↓ 按列跳行；列表 ←/↑ 上一行、→/↓ 下一行；Enter 编辑、Delete 移入回收站、Esc、Ctrl+F；输入框/编辑器/设置/右键菜单打开时让出按键。
 - 标签面板：展示全部标签与数量、点击筛选、管理模式全局改名/删除；批量栏可加/移除标签。
 
 ### 发送、剪贴板与拖拽
 
 - `lib/send.ts`：复制图片（主进程 `clipboard.write(ClipboardItem)`；GIF/WebP 在渲染层取首帧转 PNG）；分享（原文件写 `%TEMP%\HappyEmoji\share`，以 `text/uri-list`/CF_HDROP 写入剪贴板，GIF 保留动画）；另存为（原生保存对话框，默认落在默认保存位置）。临时分享文件启动时清理、退出时保留。
 - 剪贴板收集：Electron 45 异步 `clipboard.read()` 取 `ClipboardItem`；全局热键由主进程 `globalShortcut` 注册并 `clipboard:image` 推给界面；自动监听默认关（1 秒轮询，启动时以当前内容为基线，应用内复制会刷新基线避免自收）；统一走 `importFiles`。
-- 拖出：`webContents.startDrag` 原生文件拖拽，悬停/按下预读原图，`dragstart` 用同步 IPC 写 `%TEMP%\HappyEmoji\drag`；拖出前重新嗅探格式保证扩展名一致；拖拽图标用缩略图生成 64×64 PNG；原生拖拽期间用 `lib/drag.ts` 10 秒缓存记住 id，自家窗口收到 `Files` 拖放时恢复 id 并拦截导入覆盖层；Shift 拖动走自定义 MIME `application/x-happyemoji-assets`。拖拽临时文件启动与退出清理。
+- 拖出：`webContents.startDrag` 原生文件拖拽，悬停/按下预读原图，`dragstart` 用同步 IPC 写 `%TEMP%\HappyEmoji\drag`；拖出前重新嗅探格式保证扩展名一致；拖拽图标用缩略图生成 64×64 PNG；原生拖拽期间用 `lib/drag.ts` 10 秒缓存记住 id，自家窗口收到 `Files` 拖放时恢复 id 并拦截导入覆盖层；Shift 拖动走自定义 MIME `application/x-happyemoji-assets`；手动排序普通拖动额外携带 `application/x-happyemoji-manual-order` 做内部插入（`hasManualOrderDrag` 判定），Alt 拖动不走内部插入。拖拽临时文件启动与退出清理。
 - 右键菜单为渲染层自定义浮层（视口收边、点外/Esc/滚动关闭），只针对单张资产。
 
 ### 备份、自动备份与回收站
