@@ -290,15 +290,23 @@ function authSession(server: string, payload: AuthPayload): CloudSession {
 export async function registerAccount(
   server: string,
   username: string,
-  password: string
+  password: string,
+  inviteCode?: string
 ): Promise<CloudSession> {
+  const body: Record<string, string> = {
+    username: username.trim(),
+    password,
+    deviceId: cloudDeviceId()
+  }
+  const invite = inviteCode?.trim()
+  if (invite) body.inviteCode = invite
   const payload = await requestJson<AuthPayload>(
     normalizeServer(server),
     '/api/auth/register',
     {
       method: 'POST',
       contentType: 'application/json',
-      body: JSON.stringify({ username: username.trim(), password, deviceId: cloudDeviceId() })
+      body: JSON.stringify(body)
     }
   )
   return authSession(server, payload)

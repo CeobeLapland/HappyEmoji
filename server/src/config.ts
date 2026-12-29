@@ -15,6 +15,21 @@ function numberFromEnv(key: string, fallback: number): number {
   return Number.isFinite(value) && value > 0 ? value : fallback
 }
 
+// 允许 0（表示不限制 / 使用默认值）的非负整数配置
+function nonNegativeFromEnv(key: string, fallback: number): number {
+  const raw = process.env[key]
+  if (raw === undefined || raw.trim() === '') return fallback
+  const value = Number(raw)
+  return Number.isFinite(value) && value >= 0 ? Math.floor(value) : fallback
+}
+
+function boolFromEnv(key: string, fallback: boolean): boolean {
+  const raw = process.env[key]
+  if (raw === undefined || raw.trim() === '') return fallback
+  const value = raw.trim().toLowerCase()
+  return !(value === '0' || value === 'false' || value === 'off' || value === 'no')
+}
+
 export const config = {
   port: numberFromEnv('PORT', 8787),
   host: process.env.HOST ?? '0.0.0.0',
@@ -27,6 +42,14 @@ export const config = {
   maxBlobBytes: numberFromEnv('MAX_BLOB_BYTES', 50 * 1024 * 1024),
   maxJsonBytes: 12 * 1024 * 1024,
   storageQuotaBytes: numberFromEnv('STORAGE_QUOTA_BYTES', 512 * 1024 * 1024),
+  // 磁盘余量：低于 MIN 拒绝写入，低于 WARN 在日志 / 管理统计里告警
+  diskMinFreeBytes: nonNegativeFromEnv('DISK_MIN_FREE_BYTES', 256 * 1024 * 1024),
+  diskWarnFreeBytes: nonNegativeFromEnv('DISK_WARN_FREE_BYTES', 2 * 1024 * 1024 * 1024),
+  // 注册治理（默认值，可在管理设置里覆盖并持久化到 app_settings）
+  registrationOpen: boolFromEnv('REGISTRATION_OPEN', true),
+  registrationInvite: (process.env.INVITE_CODE ?? '').trim(),
+  registrationLimit: nonNegativeFromEnv('REGISTRATION_LIMIT', 0),
+  newUserQuotaBytes: nonNegativeFromEnv('NEW_USER_QUOTA_BYTES', 0),
   cdnBaseUrl: (process.env.CDN_BASE_URL ?? '').trim().replace(/\/+$/, ''),
   adminUsernames: (process.env.ADMIN_USERNAMES ?? '')
     .split(',')

@@ -6,10 +6,10 @@ import {
   mkdirSync,
   readFileSync,
   rmSync,
-  statSync,
-  writeFileSync
+  statSync
 } from 'node:fs'
 import path from 'node:path'
+import type { Readable } from 'node:stream'
 import type { FastifyInstance } from 'fastify'
 import { zipSync, strToU8 } from 'fflate'
 import { config } from '../config.js'
@@ -18,6 +18,7 @@ import {
   getBlob,
   getUser,
   getUserByUsername,
+  transaction,
   type AssetRow,
   type CommentRow,
   type PostItemRow,
@@ -41,12 +42,19 @@ import {
   parseZod,
   postCanView,
   postCreateSchema,
+  postSummaries,
   postSummary,
   postUpdateSchema,
   reportCreateSchema,
   sendError
 } from '../helpers.js'
 import { allowRequest } from '../rateLimit.js'
+import {
+  HttpError,
+  assertDiskSpace,
+  atomicWriteFile,
+  readStreamBuffer
+} from '../storage.js'
 
 export function registerCommunityRoutes(app: FastifyInstance): void {
   app.post('/api/posts', async (request, reply) => {
@@ -90,29 +98,42 @@ export function registerCommunityRoutes(app: FastifyInstance): void {
     const postId = randomUUID()
     const now = Date.now()
     const postDir = path.join(config.postBlobDir, postId)
+    try {
+      assertDiskSpace(request.log)
+    } catch (error) {
+      if (error instanceof HttpError) {
+        return sendError(reply, error.status, error.code, error.message)
+      }
+      throw error
+    }
     mkdirSync(postDir, { recursive: true })
 
     const items: PostItemRow[] = []
-    for (const row of selected) {
-      const blob = getBlob(user.id, row.hash)
-      if (!blob || !existsSync(blob.path)) continue
-      const itemId = randomUUID()
-      const format = row.format.toLowerCase()
-      const blobPath = path.join(postDir, `${itemId}.${format}`)
-      copyFileSync(blob.path, blobPath)
-      items.push({
-        id: itemId,
-        post_id: postId,
-        position: items.length,
-        name: row.name,
-        type: row.type === 'animated' ? 'animated' : 'static',
-        format,
-        width: Number(row.width) || 0,
-        height: Number(row.height) || 0,
-        hash: row.hash,
-        blob_path: blobPath,
-        created_at: now
-      })
+    try {
+      for (const row of selected) {
+        const blob = getBlob(user.id, row.hash)
+        if (!blob || !existsSync(blob.path)) continue
+        const itemId = randomUUID()
+        const format = row.format.toLowerCase()
+        const blobPath = path.join(postDir, `${itemId}.${format}`)
+        copyFileSync(blob.path, blobPath)
+        items.push({
+          id: itemId,
+          post_id: postId,
+          position: items.length,
+          name: row.name,
+          type: row.type === 'animated' ? 'animated' : 'static',
+          format,
+          width: Number(row.width) || 0,
+          height: Number(row.height) || 0,
+          hash: row.hash,
+          blob_path: blobPath,
+          created_at: now
+        })
+      }
+    } catch (error) {
+      rmSync(postDir, { recursive: true, force: true })
+      throw error
     }
 
     if (items.length === 0) {
@@ -121,32 +142,48 @@ export function registerCommunityRoutes(app: FastifyInstance): void {
     }
 
     const status = isPostReviewEnabled() ? 'pending' : 'published'
-    db.prepare(
-      `INSERT INTO posts (
-        id, user_id, title, description, tags, status, created_at, updated_at,
-        like_count, favorite_count, comment_count
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0)`
-    ).run(postId, user.id, body.title, body.description, JSON.stringify(body.tags), status, now, now)
+    try {
+      transaction(() => {
+        db.prepare(
+          `INSERT INTO posts (
+            id, user_id, title, description, tags, status, created_at, updated_at,
+            like_count, favorite_count, comment_count
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0)`
+        ).run(
+          postId,
+          user.id,
+          body.title,
+          body.description,
+          JSON.stringify(body.tags),
+          status,
+          now,
+          now
+        )
 
-    const insertItem = db.prepare(
-      `INSERT INTO post_items (
-        id, post_id, position, name, type, format, width, height, hash, blob_path, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    )
-    for (const item of items) {
-      insertItem.run(
-        item.id,
-        postId,
-        item.position,
-        item.name,
-        item.type,
-        item.format,
-        item.width,
-        item.height,
-        item.hash,
-        item.blob_path,
-        item.created_at
-      )
+        const insertItem = db.prepare(
+          `INSERT INTO post_items (
+            id, post_id, position, name, type, format, width, height, hash, blob_path, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        for (const item of items) {
+          insertItem.run(
+            item.id,
+            postId,
+            item.position,
+            item.name,
+            item.type,
+            item.format,
+            item.width,
+            item.height,
+            item.hash,
+            item.blob_path,
+            item.created_at
+          )
+        }
+      })
+    } catch (error) {
+      rmSync(postDir, { recursive: true, force: true })
+      throw error
     }
 
     const post = getPost(postId)
@@ -197,26 +234,26 @@ export function registerCommunityRoutes(app: FastifyInstance): void {
     }
 
     if (sort === 'popular') {
-      // 热度 = 互动加权 / 时间衰减，越旧的热度折得越快
-      const all = db.prepare(sql).all(...params) as PostRow[]
+      // 热度 = (互动加权 + 1) / (小时龄 + 2)^0.6，直接在 SQLite 里排序分页，避免全表拉进 JS
       const now = Date.now()
-      const heatOf = (row: PostRow): number =>
-        Number(row.like_count) +
-        Number(row.favorite_count) * 2 +
-        Number(row.comment_count) * 3 +
-        Number(row.import_count ?? 0) * 4
-      const scoreOf = (row: PostRow): number => {
-        const ageHours = Math.max(0, now - Number(row.created_at)) / 3600000
-        return (heatOf(row) + 1) / Math.pow(ageHours + 2, 0.6)
-      }
-      all.sort((a, b) => scoreOf(b) - scoreOf(a) || Number(b.created_at) - Number(a.created_at))
-      const page = all.slice(offset, offset + limit)
-      const nextOffset = offset + page.length < all.length ? offset + page.length : null
+      const pageRows = db
+        .prepare(
+          `${sql} ORDER BY (
+             (like_count + favorite_count * 2 + comment_count * 3 + COALESCE(import_count, 0) * 4 + 1)
+             / pow(
+                 (CASE WHEN created_at > ? THEN 0 ELSE (? - created_at) / 3600000.0 END) + 2,
+                 0.6
+               )
+           ) DESC, created_at DESC LIMIT ? OFFSET ?`
+        )
+        .all(...params, now, now, limit + 1, offset) as PostRow[]
+      const hasMore = pageRows.length > limit
+      const page = hasMore ? pageRows.slice(0, limit) : pageRows
       return {
         ok: true,
-        items: page.map((row) => postSummary(row, viewerId)),
+        items: postSummaries(page, viewerId),
         nextBefore: null,
-        nextOffset
+        nextOffset: hasMore ? offset + page.length : null
       }
     }
 
@@ -227,7 +264,7 @@ export function registerCommunityRoutes(app: FastifyInstance): void {
       rows.length === limit ? Number(rows[rows.length - 1].created_at) : null
     return {
       ok: true,
-      items: rows.map((row) => postSummary(row, viewerId)),
+      items: postSummaries(rows, viewerId),
       nextBefore,
       nextOffset: null
     }
@@ -241,19 +278,16 @@ export function registerCommunityRoutes(app: FastifyInstance): void {
       30
     )
     const rows = db
-      .prepare("SELECT tags FROM posts WHERE status = 'published'")
-      .all() as { tags: string }[]
-    const counts = new Map<string, number>()
-    for (const row of rows) {
-      for (const tag of parseStringArray(row.tags)) {
-        counts.set(tag, (counts.get(tag) ?? 0) + 1)
-      }
-    }
-    const items = Array.from(counts.entries())
-      .map(([tag, count]) => ({ tag, count }))
-      .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag))
-      .slice(0, limit)
-    return { ok: true, items }
+      .prepare(
+        `SELECT je.value AS tag, COUNT(*) AS count
+         FROM posts p, json_each(p.tags) je
+         WHERE p.status = 'published' AND je.type = 'text'
+         GROUP BY je.value
+         ORDER BY count DESC, tag ASC
+         LIMIT ?`
+      )
+      .all(limit) as { tag: string; count: number }[]
+    return { ok: true, items: rows.map((row) => ({ tag: row.tag, count: Number(row.count) })) }
   })
 
   app.get('/api/posts/:id', async (request, reply) => {
@@ -354,8 +388,20 @@ export function registerCommunityRoutes(app: FastifyInstance): void {
     if (post.user_id !== user.id && user.role !== 'admin') {
       return sendError(reply, 403, 'FORBIDDEN', '只能修改自己的帖子封面')
     }
-    const body = request.body
-    if (!Buffer.isBuffer(body) || body.length < 12 || body.length > 2 * 1024 * 1024) {
+    const stream = request.body as Readable | undefined
+    if (!stream || typeof (stream as Readable)[Symbol.asyncIterator] !== 'function') {
+      return sendError(reply, 400, 'INVALID_COVER', '封面必须是 2MB 以内的 WebP')
+    }
+    let body: Buffer
+    try {
+      body = await readStreamBuffer(stream, 2 * 1024 * 1024)
+    } catch (error) {
+      if (error instanceof HttpError) {
+        return sendError(reply, 400, 'INVALID_COVER', '封面必须是 2MB 以内的 WebP')
+      }
+      throw error
+    }
+    if (body.length < 12 || body.length > 2 * 1024 * 1024) {
       return sendError(reply, 400, 'INVALID_COVER', '封面必须是 2MB 以内的 WebP')
     }
     const isWebp =
@@ -365,9 +411,7 @@ export function registerCommunityRoutes(app: FastifyInstance): void {
       return sendError(reply, 400, 'INVALID_COVER', '封面必须是 WebP')
     }
 
-    const dir = path.join(config.postBlobDir, post.id)
-    mkdirSync(dir, { recursive: true })
-    writeFileSync(path.join(dir, 'cover.webp'), body)
+    atomicWriteFile(path.join(config.postBlobDir, post.id, 'cover.webp'), body)
     return { ok: true }
   })
 
@@ -406,20 +450,27 @@ export function registerCommunityRoutes(app: FastifyInstance): void {
     const existing = db
       .prepare('SELECT 1 FROM post_likes WHERE post_id = ? AND user_id = ?')
       .get(post.id, user.id)
-    if (existing) {
-      db.prepare('DELETE FROM post_likes WHERE post_id = ? AND user_id = ?').run(
-        post.id,
-        user.id
-      )
+    transaction(() => {
+      if (existing) {
+        db.prepare('DELETE FROM post_likes WHERE post_id = ? AND user_id = ?').run(
+          post.id,
+          user.id
+        )
+        db.prepare(
+          "DELETE FROM notifications WHERE user_id = ? AND type = 'like' AND actor_id = ? AND post_id = ?"
+        ).run(post.user_id, user.id, post.id)
+      } else {
+        db.prepare('INSERT INTO post_likes (post_id, user_id, created_at) VALUES (?, ?, ?)').run(
+          post.id,
+          user.id,
+          Date.now()
+        )
+      }
       db.prepare(
-        "DELETE FROM notifications WHERE user_id = ? AND type = 'like' AND actor_id = ? AND post_id = ?"
-      ).run(post.user_id, user.id, post.id)
-    } else {
-      db.prepare('INSERT INTO post_likes (post_id, user_id, created_at) VALUES (?, ?, ?)').run(
-        post.id,
-        user.id,
-        Date.now()
-      )
+        'UPDATE posts SET like_count = (SELECT COUNT(*) FROM post_likes WHERE post_id = posts.id) WHERE id = ?'
+      ).run(post.id)
+    })
+    if (!existing) {
       notifyUser({
         userId: post.user_id,
         type: 'like',
@@ -430,11 +481,6 @@ export function registerCommunityRoutes(app: FastifyInstance): void {
         dedupe: true
       })
     }
-    db.prepare(
-      `UPDATE posts SET like_count =
-       CASE WHEN ? THEN like_count + 1 ELSE MAX(like_count - 1, 0) END
-       WHERE id = ?`
-    ).run(existing ? 0 : 1, post.id)
     const updated = db
       .prepare('SELECT like_count FROM posts WHERE id = ?')
       .get(post.id) as { like_count: number }
@@ -454,18 +500,25 @@ export function registerCommunityRoutes(app: FastifyInstance): void {
     const existing = db
       .prepare('SELECT 1 FROM post_favorites WHERE post_id = ? AND user_id = ?')
       .get(post.id, user.id)
-    if (existing) {
-      db.prepare('DELETE FROM post_favorites WHERE post_id = ? AND user_id = ?').run(
-        post.id,
-        user.id
-      )
+    transaction(() => {
+      if (existing) {
+        db.prepare('DELETE FROM post_favorites WHERE post_id = ? AND user_id = ?').run(
+          post.id,
+          user.id
+        )
+        db.prepare(
+          "DELETE FROM notifications WHERE user_id = ? AND type = 'favorite' AND actor_id = ? AND post_id = ?"
+        ).run(post.user_id, user.id, post.id)
+      } else {
+        db.prepare(
+          'INSERT INTO post_favorites (post_id, user_id, created_at) VALUES (?, ?, ?)'
+        ).run(post.id, user.id, Date.now())
+      }
       db.prepare(
-        "DELETE FROM notifications WHERE user_id = ? AND type = 'favorite' AND actor_id = ? AND post_id = ?"
-      ).run(post.user_id, user.id, post.id)
-    } else {
-      db.prepare(
-        'INSERT INTO post_favorites (post_id, user_id, created_at) VALUES (?, ?, ?)'
-      ).run(post.id, user.id, Date.now())
+        'UPDATE posts SET favorite_count = (SELECT COUNT(*) FROM post_favorites WHERE post_id = posts.id) WHERE id = ?'
+      ).run(post.id)
+    })
+    if (!existing) {
       notifyUser({
         userId: post.user_id,
         type: 'favorite',
@@ -476,11 +529,6 @@ export function registerCommunityRoutes(app: FastifyInstance): void {
         dedupe: true
       })
     }
-    db.prepare(
-      `UPDATE posts SET favorite_count =
-       CASE WHEN ? THEN favorite_count + 1 ELSE MAX(favorite_count - 1, 0) END
-       WHERE id = ?`
-    ).run(existing ? 0 : 1, post.id)
     const updated = db
       .prepare('SELECT favorite_count FROM posts WHERE id = ?')
       .get(post.id) as { favorite_count: number }
@@ -573,11 +621,15 @@ export function registerCommunityRoutes(app: FastifyInstance): void {
 
     const id = randomUUID()
     const now = Date.now()
-    db.prepare(
-      `INSERT INTO comments (id, post_id, user_id, author_name, content, status, parent_id, created_at)
-       VALUES (?, ?, ?, ?, ?, 'visible', ?, ?)`
-    ).run(id, post.id, user.id, user.display_name, body.content, parentId, now)
-    db.prepare('UPDATE posts SET comment_count = comment_count + 1 WHERE id = ?').run(post.id)
+    transaction(() => {
+      db.prepare(
+        `INSERT INTO comments (id, post_id, user_id, author_name, content, status, parent_id, created_at)
+         VALUES (?, ?, ?, ?, ?, 'visible', ?, ?)`
+      ).run(id, post.id, user.id, user.display_name, body.content, parentId, now)
+      db.prepare(
+        'UPDATE posts SET comment_count = (SELECT COUNT(*) FROM comments WHERE post_id = posts.id AND status = \'visible\') WHERE id = ?'
+      ).run(post.id)
+    })
 
     const preview =
       body.content.length > 60 ? `${body.content.slice(0, 60)}…` : body.content
@@ -742,30 +794,32 @@ export function registerCommunityRoutes(app: FastifyInstance): void {
     const existing = db
       .prepare('SELECT 1 FROM comment_likes WHERE comment_id = ? AND user_id = ?')
       .get(comment.id, user.id)
-    if (existing) {
-      db.prepare('DELETE FROM comment_likes WHERE comment_id = ? AND user_id = ?').run(
-        comment.id,
-        user.id
-      )
-      db.prepare(
-        "DELETE FROM notifications WHERE user_id = ? AND type = 'comment_like' AND actor_id = ? AND comment_id = ?"
-      ).run(comment.user_id, user.id, comment.id)
-    } else {
-      db.prepare(
-        'INSERT INTO comment_likes (comment_id, user_id, created_at) VALUES (?, ?, ?)'
-      ).run(comment.id, user.id, Date.now())
-      if (comment.user_id && comment.user_id !== user.id) {
-        notifyUser({
-          userId: comment.user_id,
-          type: 'comment_like',
-          actorId: user.id,
-          actorName: user.display_name,
-          postId: post.id,
-          commentId: comment.id,
-          text: `${user.display_name} 赞了你在《${post.title}》下的评论`,
-          dedupe: true
-        })
+    transaction(() => {
+      if (existing) {
+        db.prepare('DELETE FROM comment_likes WHERE comment_id = ? AND user_id = ?').run(
+          comment.id,
+          user.id
+        )
+        db.prepare(
+          "DELETE FROM notifications WHERE user_id = ? AND type = 'comment_like' AND actor_id = ? AND comment_id = ?"
+        ).run(comment.user_id, user.id, comment.id)
+      } else {
+        db.prepare(
+          'INSERT INTO comment_likes (comment_id, user_id, created_at) VALUES (?, ?, ?)'
+        ).run(comment.id, user.id, Date.now())
       }
+    })
+    if (!existing && comment.user_id && comment.user_id !== user.id) {
+      notifyUser({
+        userId: comment.user_id,
+        type: 'comment_like',
+        actorId: user.id,
+        actorName: user.display_name,
+        postId: post.id,
+        commentId: comment.id,
+        text: `${user.display_name} 赞了你在《${post.title}》下的评论`,
+        dedupe: true
+      })
     }
     const row = db
       .prepare('SELECT COUNT(*) AS count FROM comment_likes WHERE comment_id = ?')
@@ -811,7 +865,7 @@ export function registerCommunityRoutes(app: FastifyInstance): void {
     const rows = db
       .prepare('SELECT * FROM posts WHERE user_id = ? ORDER BY created_at DESC')
       .all(payload.uid) as PostRow[]
-    return { ok: true, items: rows.map((row) => postSummary(row, payload.uid)) }
+    return { ok: true, items: postSummaries(rows, payload.uid) }
   })
 
   app.get('/api/my/favorites', async (request, reply) => {
@@ -825,7 +879,7 @@ export function registerCommunityRoutes(app: FastifyInstance): void {
          ORDER BY f.created_at DESC LIMIT 200`
       )
       .all(payload.uid) as PostRow[]
-    return { ok: true, items: rows.map((row) => postSummary(row, payload.uid)) }
+    return { ok: true, items: postSummaries(rows, payload.uid) }
   })
 
   app.delete('/api/posts/:id', async (request, reply) => {
@@ -990,7 +1044,7 @@ export function registerCommunityRoutes(app: FastifyInstance): void {
           imports: Number(stats.imports)
         }
       },
-      posts: posts.map((row) => postSummary(row, viewer.id))
+      posts: postSummaries(posts, viewer.id)
     }
   })
 }

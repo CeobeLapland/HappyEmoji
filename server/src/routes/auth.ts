@@ -6,6 +6,7 @@ import {
   getRevision,
   getUser,
   getUserByUsername,
+  transaction,
   unrevokeDevice,
   type DeviceRow
 } from '../db.js'
@@ -20,6 +21,7 @@ import {
   accountDeleteSchema,
   deleteUserData,
   deviceSchema,
+  getRegistrationPolicy,
   isConfiguredAdmin,
   loginSchema,
   parseZod,
@@ -38,6 +40,20 @@ export function registerAuthRoutes(app: FastifyInstance): void {
     const body = parseZod(registerSchema, request.body, reply)
     if (!body) return
 
+    const policy = getRegistrationPolicy()
+    if (!policy.open) {
+      return sendError(reply, 403, 'REGISTRATION_CLOSED', '注册已关闭，请联系管理员')
+    }
+    if (policy.invite) {
+      const inviteCode = (body.inviteCode ?? '').trim()
+      if (!inviteCode) {
+        return sendError(reply, 403, 'INVITE_REQUIRED', '该服务器需要邀请码才能注册')
+      }
+      if (inviteCode !== policy.invite) {
+        return sendError(reply, 403, 'INVALID_INVITE', '邀请码不正确')
+      }
+    }
+
     const username = body.username.toLowerCase()
     if (getUserByUsername(username)) {
       return sendError(reply, 409, 'USERNAME_TAKEN', '用户名已被占用')
@@ -47,25 +63,39 @@ export function registerAuthRoutes(app: FastifyInstance): void {
     const userCount = Number(
       (db.prepare('SELECT COUNT(*) AS count FROM users').get() as { count: number }).count
     )
+    if (policy.limit > 0 && userCount >= policy.limit) {
+      return sendError(reply, 403, 'REGISTRATION_FULL', '注册人数已达上限，请联系管理员')
+    }
     const user = {
       id: randomUUID(),
       username,
-      password_hash: hashPassword(body.password),
+      password_hash: await hashPassword(body.password),
       display_name: body.displayName ?? body.username,
       role: userCount === 0 || isConfiguredAdmin(username) ? 'admin' : 'user',
       created_at: now,
       token_version: 0,
       avatar: '',
       bio: '',
-      disabled: 0
+      disabled: 0,
+      quota_bytes: policy.newUserQuotaBytes
     }
 
-    db.prepare(
-      `INSERT INTO users (
-         id, username, password_hash, display_name, role, created_at, token_version, avatar, bio, disabled
-       ) VALUES (?, ?, ?, ?, ?, ?, 0, '', '', 0)`
-    ).run(user.id, user.username, user.password_hash, user.display_name, user.role, user.created_at)
-    db.prepare('INSERT INTO user_state (user_id, revision) VALUES (?, 0)').run(user.id)
+    transaction(() => {
+      db.prepare(
+        `INSERT INTO users (
+           id, username, password_hash, display_name, role, created_at, token_version, avatar, bio, disabled, quota_bytes
+         ) VALUES (?, ?, ?, ?, ?, ?, 0, '', '', 0, ?)`
+      ).run(
+        user.id,
+        user.username,
+        user.password_hash,
+        user.display_name,
+        user.role,
+        user.created_at,
+        user.quota_bytes
+      )
+      db.prepare('INSERT INTO user_state (user_id, revision) VALUES (?, 0)').run(user.id)
+    })
 
     return {
       ok: true,
@@ -92,7 +122,7 @@ export function registerAuthRoutes(app: FastifyInstance): void {
     if (!body) return
 
     const user = getUserByUsername(body.username.trim().toLowerCase())
-    if (!user || !verifyPassword(body.password, user.password_hash)) {
+    if (!user || !(await verifyPassword(body.password, user.password_hash))) {
       return sendError(reply, 401, 'AUTH_BAD_CREDENTIALS', '用户名或密码不正确')
     }
     if (Number(user.disabled) === 1) {
@@ -146,13 +176,13 @@ export function registerAuthRoutes(app: FastifyInstance): void {
 
     const user = getUser(payload.uid)
     if (!user) return sendError(reply, 401, 'AUTH_USER_MISSING', '账号不存在')
-    if (!verifyPassword(body.currentPassword, user.password_hash)) {
+    if (!(await verifyPassword(body.currentPassword, user.password_hash))) {
       return sendError(reply, 400, 'PASSWORD_WRONG', '当前密码不正确')
     }
 
     const nextVersion = Number(user.token_version ?? 0) + 1
     db.prepare('UPDATE users SET password_hash = ?, token_version = ? WHERE id = ?').run(
-      hashPassword(body.newPassword),
+      await hashPassword(body.newPassword),
       nextVersion,
       user.id
     )
@@ -216,7 +246,7 @@ export function registerAuthRoutes(app: FastifyInstance): void {
 
     const user = getUser(payload.uid)
     if (!user) return sendError(reply, 401, 'AUTH_USER_MISSING', '账号不存在')
-    if (!verifyPassword(body.password, user.password_hash)) {
+    if (!(await verifyPassword(body.password, user.password_hash))) {
       return sendError(reply, 400, 'PASSWORD_WRONG', '密码不正确，无法注销')
     }
     deleteUserData(user.id)

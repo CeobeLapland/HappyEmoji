@@ -177,7 +177,12 @@ type LibraryState = {
   cloudSyncing: boolean
   cloudError: string | null
   cloudLogin: (server: string, username: string, password: string) => Promise<void>
-  cloudRegister: (server: string, username: string, password: string) => Promise<void>
+  cloudRegister: (
+    server: string,
+    username: string,
+    password: string,
+    inviteCode?: string
+  ) => Promise<void>
   cloudLogout: () => Promise<void>
   cloudUpdateProfile: (patch: { displayName?: string; avatar?: string; bio?: string }) => Promise<void>
   cloudChangePassword: (currentPassword: string, newPassword: string) => Promise<void>
@@ -436,11 +441,11 @@ export const useLibrary = create<LibraryState>((set, get) => {
       }
     },
 
-    cloudRegister: async (server, username, password) => {
+    cloudRegister: async (server, username, password, inviteCode) => {
       if (get().cloudSyncing) return
       set({ message: '正在注册云端账号…' })
       try {
-        const session = await registerAccount(server, username, password)
+        const session = await registerAccount(server, username, password, inviteCode)
         saveCloudSession(session)
         set({ cloudSession: session, message: `已注册并登录 ${session.user.displayName}` })
         await get().cloudSyncNow()

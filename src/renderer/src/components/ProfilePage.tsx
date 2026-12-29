@@ -119,6 +119,7 @@ export default function ProfilePage({ onOpenSettings }: Props) {
   const [server, setServer] = useState(readCloudServer)
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
+  const [inviteCode, setInviteCode] = useState('')
   const [busy, setBusy] = useState<'login' | 'register' | null>(null)
   const [autoSync, setAutoSync] = useState(readCloudAutoSync)
 
@@ -239,8 +240,9 @@ export default function ProfilePage({ onOpenSettings }: Props) {
     setBusy(mode)
     try {
       if (mode === 'login') await cloudLogin(address, account, password)
-      else await cloudRegister(address, account, password)
+      else await cloudRegister(address, account, password, inviteCode)
       setPassword('')
+      setInviteCode('')
     } finally {
       setBusy(null)
     }
@@ -557,6 +559,17 @@ export default function ProfilePage({ onOpenSettings }: Props) {
                     autoComplete="current-password"
                     placeholder="至少 6 位"
                     aria-label="云端密码"
+                  />
+                </label>
+                <label className="profile-field">
+                  <span>邀请码（需要时填写）</span>
+                  <input
+                    className="profile-input"
+                    value={inviteCode}
+                    onChange={(event) => setInviteCode(event.target.value)}
+                    placeholder="服务器开启邀请注册时填写"
+                    spellCheck={false}
+                    aria-label="邀请码"
                   />
                 </label>
 

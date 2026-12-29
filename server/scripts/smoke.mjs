@@ -40,7 +40,10 @@ async function main() {
   const token = registered.body.token
   const isAdmin = registered.body.user?.role === 'admin'
 
-  const image = Buffer.from(`happyemoji-smoke-${suffix}`)
+  const image = Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    Buffer.from(`happyemoji-smoke-${suffix}`)
+  ])
   const hash = createHash('sha256').update(image).digest('hex')
 
   const uploaded = await request(

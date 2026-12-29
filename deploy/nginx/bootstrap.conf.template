@@ -6,8 +6,27 @@ server {
 
     client_max_body_size 64m;
 
+    gzip on;
+    gzip_min_length 1024;
+    gzip_types text/plain text/css application/json application/javascript text/javascript image/svg+xml application/wasm;
+
     location /.well-known/acme-challenge/ {
         root /var/www/certbot;
+    }
+
+    # SSE 实时事件长连接：关闭缓冲、拉长超时
+    location /api/events {
+        proxy_pass http://api:8787;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Connection "";
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 1h;
+        proxy_send_timeout 1h;
     }
 
     location / {
@@ -17,7 +36,8 @@ server {
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_read_timeout 120s;
-        proxy_send_timeout 120s;
+        # 覆盖 AI 生成（默认 180s 超时）等长请求
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
     }
 }

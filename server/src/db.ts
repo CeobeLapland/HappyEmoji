@@ -12,6 +12,7 @@ export type UserRow = {
   avatar: string
   bio: string
   disabled: number
+  quota_bytes: number
 }
 
 export type DeviceRow = {
@@ -156,6 +157,8 @@ export const db = new DatabaseSync(config.dbPath)
 
 db.exec(`
   PRAGMA journal_mode = WAL;
+  PRAGMA synchronous = NORMAL;
+  PRAGMA busy_timeout = 5000;
   PRAGMA foreign_keys = ON;
 
   CREATE TABLE IF NOT EXISTS users (
@@ -219,6 +222,7 @@ db.exec(`
 
   CREATE INDEX IF NOT EXISTS assets_by_rev ON assets (user_id, rev);
   CREATE INDEX IF NOT EXISTS assets_by_hash ON assets (user_id, hash);
+  CREATE INDEX IF NOT EXISTS assets_by_library ON assets (user_id, deleted_at, created_at);
 
   CREATE TABLE IF NOT EXISTS collections (
     id TEXT PRIMARY KEY,
@@ -258,6 +262,7 @@ db.exec(`
 
   CREATE INDEX IF NOT EXISTS posts_by_feed ON posts (status, created_at);
   CREATE INDEX IF NOT EXISTS posts_by_user ON posts (user_id, created_at);
+  CREATE INDEX IF NOT EXISTS posts_by_user_status ON posts (user_id, status, created_at);
 
   CREATE TABLE IF NOT EXISTS post_views (
     post_id TEXT NOT NULL,
@@ -308,6 +313,8 @@ db.exec(`
   );
 
   CREATE INDEX IF NOT EXISTS comments_by_post ON comments (post_id, created_at);
+  CREATE INDEX IF NOT EXISTS comments_by_post_status ON comments (post_id, status, created_at);
+  CREATE INDEX IF NOT EXISTS comments_by_parent ON comments (parent_id);
 
   CREATE TABLE IF NOT EXISTS comment_likes (
     comment_id TEXT NOT NULL,
@@ -364,6 +371,7 @@ db.exec(`
   );
 
   CREATE INDEX IF NOT EXISTS notifications_by_user ON notifications (user_id, created_at);
+  CREATE INDEX IF NOT EXISTS notifications_by_unread ON notifications (user_id, read, created_at);
 
   CREATE TABLE IF NOT EXISTS admin_logs (
     id TEXT PRIMARY KEY,
@@ -429,10 +437,46 @@ if (!userColumns.some((column) => column.name === 'bio')) {
 if (!userColumns.some((column) => column.name === 'disabled')) {
   db.exec('ALTER TABLE users ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0')
 }
+if (!userColumns.some((column) => column.name === 'quota_bytes')) {
+  db.exec('ALTER TABLE users ADD COLUMN quota_bytes INTEGER NOT NULL DEFAULT 0')
+}
+
+// 热点查询补索引（旧库启动时自动创建）
+db.exec(`
+  CREATE INDEX IF NOT EXISTS devices_by_user ON devices (user_id, revoked);
+  CREATE INDEX IF NOT EXISTS post_likes_by_user ON post_likes (user_id);
+  CREATE INDEX IF NOT EXISTS post_favorites_by_user ON post_favorites (user_id, created_at);
+  CREATE INDEX IF NOT EXISTS post_views_by_post ON post_views (post_id);
+  CREATE INDEX IF NOT EXISTS comment_likes_by_comment ON comment_likes (comment_id);
+  CREATE INDEX IF NOT EXISTS comment_likes_by_user ON comment_likes (user_id);
+`)
 
 const deviceColumns = db.prepare('PRAGMA table_info(devices)').all() as { name: string }[]
 if (!deviceColumns.some((column) => column.name === 'revoked')) {
   db.exec('ALTER TABLE devices ADD COLUMN revoked INTEGER NOT NULL DEFAULT 0')
+}
+
+let txDepth = 0
+
+// 同步事务封装：node:sqlite 是同步 API，嵌套调用直接复用外层事务
+export function transaction<T>(fn: () => T): T {
+  if (txDepth > 0) return fn()
+  db.exec('BEGIN IMMEDIATE')
+  txDepth += 1
+  try {
+    const result = fn()
+    db.exec('COMMIT')
+    return result
+  } catch (error) {
+    try {
+      db.exec('ROLLBACK')
+    } catch {
+      // 事务可能已被 SQLite 自动回滚
+    }
+    throw error
+  } finally {
+    txDepth -= 1
+  }
 }
 
 export function getDeviceById(id: string): DeviceRow | undefined {

@@ -28,13 +28,17 @@ export async function buildApp(
     allowedHeaders: ['Content-Type', 'Authorization']
   })
 
-  app.addContentTypeParser(
-    'application/octet-stream',
-    { parseAs: 'buffer', bodyLimit: config.maxBlobBytes },
-    (_request, body, done) => done(null, body)
-  )
+  // 原始字节请求体不整包缓冲进内存：交给路由流式处理（blob 上传 / 帖子封面），由路由自己按上限读取
+  app.addContentTypeParser('application/octet-stream', (_request, payload, done) => {
+    done(null, payload)
+  })
 
-  app.get('/api/health', async () => ({ ok: true, app: 'HappyEmoji', version: 1 }))
+  app.get('/api/health', async () => ({
+    ok: true,
+    app: 'HappyEmoji',
+    version: 2,
+    uptimeSeconds: Math.floor(process.uptime())
+  }))
   app.get('/api/openapi.json', async () => openApiSpec)
   app.get('/docs', async (_request, reply) => {
     reply.header('Content-Type', 'text/html; charset=utf-8')
@@ -51,6 +55,15 @@ export async function buildApp(
   registerEventRoutes(app)
   // 同源托管网页端（放最后，/api、/docs、/share 等已注册路由优先匹配）
   registerWebRoutes(app)
+
+  app.setNotFoundHandler((request, reply) => {
+    const pathname = (request.raw.url ?? '/').split('?')[0]
+    if (pathname === '/api' || pathname.startsWith('/api/')) {
+      reply.code(404).send({ ok: false, code: 'NOT_FOUND', error: '接口不存在' })
+      return
+    }
+    reply.code(404).send({ ok: false, code: 'NOT_FOUND', error: '资源不存在' })
+  })
 
   app.setErrorHandler((error, request, reply) => {
     const rawStatus =

@@ -19,6 +19,7 @@
     "server:build": "npm --prefix server run build",
     "server:smoke": "npm --prefix server run smoke",
     "server:test": "npm --prefix server test",
+    "server:loadtest": "npm --prefix server run loadtest",
     "pixel:build": "node scripts/build-pixel-studio.mjs",
     "typecheck:node": "tsc --noEmit -p tsconfig.node.json",
     "typecheck:web": "tsc --noEmit -p tsconfig.web.json",

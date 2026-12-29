@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify'
 import {
   db,
   getUser,
+  transaction,
   type AdminLogRow,
   type CommentRow,
   type PostRow,
@@ -12,24 +13,26 @@ import { hashPassword } from '../auth.js'
 import { broadcast } from '../events.js'
 import {
   adminPasswordSchema,
+  adminQuotaSchema,
   adminRoleSchema,
   adminSettingsSchema,
   adminStatusSchema,
   appealResolveSchema,
   commentThreadIds,
+  getAdminSettings,
   getPost,
-  isPostReviewEnabled,
   logAdmin,
   notifyUser,
   parseZod,
   postStatusSchema,
-  postSummary,
+  postSummaries,
   reportResolveSchema,
   reportTargetInfo,
   requireAdmin,
   sendError,
   setSetting
 } from '../helpers.js'
+import { diskStatus, formatBytes } from '../storage.js'
 
 export function registerAdminRoutes(app: FastifyInstance): void {
   app.get('/api/admin/posts', async (request, reply) => {
@@ -68,7 +71,7 @@ export function registerAdminRoutes(app: FastifyInstance): void {
       rows.length === limit ? Number(rows[rows.length - 1].created_at) : null
     return {
       ok: true,
-      items: rows.map((row) => postSummary(row, admin.id)),
+      items: postSummaries(rows, admin.id),
       nextBefore
     }
   })
@@ -114,21 +117,25 @@ export function registerAdminRoutes(app: FastifyInstance): void {
 
     const ids = commentThreadIds(comment.id)
     const placeholders = ids.map(() => '?').join(',')
-    const visible = db
-      .prepare(
-        `SELECT COUNT(*) AS count FROM comments WHERE id IN (${placeholders}) AND status = 'visible'`
-      )
-      .get(...ids) as { count: number }
-    const removeLikes = db.prepare('DELETE FROM comment_likes WHERE comment_id = ?')
-    for (const id of ids) removeLikes.run(id)
-    const remove = db.prepare('DELETE FROM comments WHERE id = ?')
-    for (const id of ids) remove.run(id)
-    db.prepare(
-      'UPDATE posts SET comment_count = MAX(comment_count - ?, 0) WHERE id = ?'
-    ).run(Number(visible?.count ?? 0), comment.post_id)
-    const row = db
-      .prepare('SELECT comment_count FROM posts WHERE id = ?')
-      .get(comment.post_id) as { comment_count: number } | undefined
+    let commentCount = 0
+    transaction(() => {
+      const visible = db
+        .prepare(
+          `SELECT COUNT(*) AS count FROM comments WHERE id IN (${placeholders}) AND status = 'visible'`
+        )
+        .get(...ids) as { count: number }
+      const removeLikes = db.prepare('DELETE FROM comment_likes WHERE comment_id = ?')
+      for (const id of ids) removeLikes.run(id)
+      const remove = db.prepare('DELETE FROM comments WHERE id = ?')
+      for (const id of ids) remove.run(id)
+      db.prepare(
+        'UPDATE posts SET comment_count = MAX(comment_count - ?, 0) WHERE id = ?'
+      ).run(Number(visible?.count ?? 0), comment.post_id)
+      const row = db
+        .prepare('SELECT comment_count FROM posts WHERE id = ?')
+        .get(comment.post_id) as { comment_count: number } | undefined
+      commentCount = Number(row?.comment_count ?? 0)
+    })
     logAdmin(
       admin,
       'comment.delete',
@@ -136,13 +143,13 @@ export function registerAdminRoutes(app: FastifyInstance): void {
       comment.id,
       `删除评论：${comment.content.slice(0, 60)}`
     )
-    return { ok: true, commentCount: Number(row?.comment_count ?? 0) }
+    return { ok: true, commentCount }
   })
 
   app.get('/api/admin/settings', async (request, reply) => {
     const admin = requireAdmin(request, reply)
     if (!admin) return
-    return { ok: true, postReview: isPostReviewEnabled() }
+    return { ok: true, ...getAdminSettings() }
   })
 
   app.post('/api/admin/settings', async (request, reply) => {
@@ -150,9 +157,35 @@ export function registerAdminRoutes(app: FastifyInstance): void {
     if (!admin) return
     const body = parseZod(adminSettingsSchema, request.body, reply)
     if (!body) return
-    setSetting('post_review', body.postReview ? '1' : '0')
-    logAdmin(admin, 'settings.update', 'settings', 'post_review', body.postReview ? '开启先审后发' : '关闭先审后发')
-    return { ok: true, postReview: body.postReview }
+    const changes: string[] = []
+    if (body.postReview !== undefined) {
+      setSetting('post_review', body.postReview ? '1' : '0')
+      changes.push(body.postReview ? '开启先审后发' : '关闭先审后发')
+    }
+    if (body.registrationOpen !== undefined) {
+      setSetting('registration_open', body.registrationOpen ? '1' : '0')
+      changes.push(body.registrationOpen ? '开放注册' : '关闭注册')
+    }
+    if (body.registrationInvite !== undefined) {
+      const invite = body.registrationInvite.trim()
+      setSetting('registration_invite', invite)
+      changes.push(invite ? '设置注册邀请码' : '清空注册邀请码')
+    }
+    if (body.registrationLimit !== undefined) {
+      setSetting('registration_limit', String(body.registrationLimit))
+      changes.push(`注册人数上限 → ${body.registrationLimit || '不限'}`)
+    }
+    if (body.newUserQuotaBytes !== undefined) {
+      setSetting('new_user_quota_bytes', String(body.newUserQuotaBytes))
+      changes.push(
+        `新用户配额 → ${body.newUserQuotaBytes > 0 ? formatBytes(body.newUserQuotaBytes) : '默认'}`
+      )
+    }
+    if (changes.length === 0) {
+      return sendError(reply, 400, 'INVALID_INPUT', '没有需要修改的设置')
+    }
+    logAdmin(admin, 'settings.update', 'settings', 'app_settings', changes.join('；'))
+    return { ok: true, ...getAdminSettings() }
   })
 
   app.get('/api/admin/stats', async (request, reply) => {
@@ -163,6 +196,8 @@ export function registerAdminRoutes(app: FastifyInstance): void {
     const blobRow = db
       .prepare('SELECT COUNT(*) AS count, COALESCE(SUM(size), 0) AS bytes FROM blobs')
       .get() as { count: number; bytes: number }
+    const disk = diskStatus()
+    const memory = process.memoryUsage()
 
     return {
       ok: true,
@@ -176,7 +211,14 @@ export function registerAdminRoutes(app: FastifyInstance): void {
       reports: count("SELECT COUNT(*) AS count FROM reports WHERE status = 'open'"),
       postItems: count('SELECT COUNT(*) AS count FROM post_items'),
       blobCount: Number(blobRow.count),
-      blobBytes: Number(blobRow.bytes)
+      blobBytes: Number(blobRow.bytes),
+      diskFreeBytes: disk.freeBytes,
+      diskTotalBytes: disk.totalBytes,
+      storageWarning: disk.warning,
+      storageCritical: disk.critical,
+      processRssBytes: memory.rss,
+      processHeapUsedBytes: memory.heapUsed,
+      uptimeSeconds: Math.floor(process.uptime())
     }
   })
 
@@ -234,43 +276,47 @@ export function registerAdminRoutes(app: FastifyInstance): void {
     if (report.status !== 'open') return { ok: true }
 
     const now = Date.now()
-    let resolved: ReportRow[] = []
-    if (body.action === 'hide') {
-      resolved = db
-        .prepare(
-          "SELECT * FROM reports WHERE target_type = ? AND target_id = ? AND status = 'open'"
+    const resolved: ReportRow[] = []
+    transaction(() => {
+      if (body.action === 'hide') {
+        resolved.push(
+          ...(db
+            .prepare(
+              "SELECT * FROM reports WHERE target_type = ? AND target_id = ? AND status = 'open'"
+            )
+            .all(report.target_type, report.target_id) as ReportRow[])
         )
-        .all(report.target_type, report.target_id) as ReportRow[]
-      if (report.target_type === 'post') {
-        db.prepare('UPDATE posts SET status = ?, updated_at = ? WHERE id = ?').run(
-          'hidden',
-          now,
-          report.target_id
-        )
-      } else {
-        const comment = db
-          .prepare('SELECT * FROM comments WHERE id = ?')
-          .get(report.target_id) as CommentRow | undefined
-        if (comment && comment.status === 'visible') {
-          const ids = commentThreadIds(comment.id, true)
-          const hide = db.prepare("UPDATE comments SET status = 'hidden' WHERE id = ?")
-          for (const id of ids) hide.run(id)
-          db.prepare(
-            'UPDATE posts SET comment_count = MAX(comment_count - ?, 0) WHERE id = ?'
-          ).run(ids.length, comment.post_id)
+        if (report.target_type === 'post') {
+          db.prepare('UPDATE posts SET status = ?, updated_at = ? WHERE id = ?').run(
+            'hidden',
+            now,
+            report.target_id
+          )
+        } else {
+          const comment = db
+            .prepare('SELECT * FROM comments WHERE id = ?')
+            .get(report.target_id) as CommentRow | undefined
+          if (comment && comment.status === 'visible') {
+            const ids = commentThreadIds(comment.id, true)
+            const hide = db.prepare("UPDATE comments SET status = 'hidden' WHERE id = ?")
+            for (const id of ids) hide.run(id)
+            db.prepare(
+              'UPDATE posts SET comment_count = MAX(comment_count - ?, 0) WHERE id = ?'
+            ).run(ids.length, comment.post_id)
+          }
         }
+        db.prepare(
+          `UPDATE reports SET status = 'resolved', resolved_at = ?, resolved_by = ?
+           WHERE target_type = ? AND target_id = ? AND status = 'open'`
+        ).run(now, admin.id, report.target_type, report.target_id)
+      } else {
+        resolved.push(report)
+        db.prepare(
+          `UPDATE reports SET status = 'resolved', resolved_at = ?, resolved_by = ?
+           WHERE id = ? AND status = 'open'`
+        ).run(now, admin.id, report.id)
       }
-      db.prepare(
-        `UPDATE reports SET status = 'resolved', resolved_at = ?, resolved_by = ?
-         WHERE target_type = ? AND target_id = ? AND status = 'open'`
-      ).run(now, admin.id, report.target_type, report.target_id)
-    } else {
-      resolved = [report]
-      db.prepare(
-        `UPDATE reports SET status = 'resolved', resolved_at = ?, resolved_by = ?
-         WHERE id = ? AND status = 'open'`
-      ).run(now, admin.id, report.id)
-    }
+    })
 
     logAdmin(
       admin,
@@ -317,24 +363,38 @@ export function registerAdminRoutes(app: FastifyInstance): void {
     let sql = `SELECT u.*,
         (SELECT COUNT(*) FROM assets a WHERE a.user_id = u.id AND a.deleted_at IS NULL) AS asset_count,
         (SELECT COUNT(*) FROM posts p WHERE p.user_id = u.id) AS post_count,
-        (SELECT MAX(last_seen_at) FROM devices d WHERE d.user_id = u.id) AS last_seen_at
+        (SELECT MAX(last_seen_at) FROM devices d WHERE d.user_id = u.id) AS last_seen_at,
+        (SELECT COALESCE(SUM(size), 0) FROM blobs b WHERE b.user_id = u.id) AS blob_bytes
       FROM users u`
     const params: (string | number)[] = []
+    let whereSql = ''
     if (q) {
-      sql += ' WHERE u.username LIKE ? OR u.display_name LIKE ?'
+      whereSql = ' WHERE u.username LIKE ? OR u.display_name LIKE ?'
       params.push(`%${q}%`, `%${q}%`)
     }
-    sql += ' ORDER BY u.created_at DESC LIMIT ? OFFSET ?'
+    sql += `${whereSql} ORDER BY u.created_at DESC LIMIT ? OFFSET ?`
     params.push(limit, offset)
 
     const rows = db.prepare(sql).all(...params) as (UserRow & {
       asset_count: number
       post_count: number
       last_seen_at: number | null
+      blob_bytes: number
     })[]
-    const total = Number(
-      (db.prepare('SELECT COUNT(*) AS count FROM users').get() as { count: number }).count
-    )
+    const total = q
+      ? Number(
+          (
+            db
+              .prepare(
+                `SELECT COUNT(*) AS count FROM users u
+                 WHERE u.username LIKE ? OR u.display_name LIKE ?`
+              )
+              .get(`%${q}%`, `%${q}%`) as { count: number }
+          ).count
+        )
+      : Number(
+          (db.prepare('SELECT COUNT(*) AS count FROM users').get() as { count: number }).count
+        )
     return {
       ok: true,
       total,
@@ -351,9 +411,29 @@ export function registerAdminRoutes(app: FastifyInstance): void {
         assetCount: Number(row.asset_count),
         postCount: Number(row.post_count),
         lastSeenAt: row.last_seen_at ? Number(row.last_seen_at) : null,
+        quotaBytes: Number(row.quota_bytes ?? 0),
+        usedBytes: Number(row.blob_bytes ?? 0),
         isSelf: row.id === admin.id
       }))
     }
+  })
+
+  app.post('/api/admin/users/:id/quota', async (request, reply) => {
+    const admin = requireAdmin(request, reply)
+    if (!admin) return
+    const body = parseZod(adminQuotaSchema, request.body, reply)
+    if (!body) return
+    const target = getUser(String((request.params as { id?: string }).id ?? ''))
+    if (!target) return sendError(reply, 404, 'USER_NOT_FOUND', '用户不存在')
+    db.prepare('UPDATE users SET quota_bytes = ? WHERE id = ?').run(body.quotaBytes, target.id)
+    logAdmin(
+      admin,
+      'user.quota',
+      'user',
+      target.id,
+      `@${target.username} 配额 → ${body.quotaBytes > 0 ? formatBytes(body.quotaBytes) : '默认'}`
+    )
+    return { ok: true, quotaBytes: body.quotaBytes }
   })
 
   app.post('/api/admin/users/:id/role', async (request, reply) => {
@@ -407,7 +487,7 @@ export function registerAdminRoutes(app: FastifyInstance): void {
     if (!target) return sendError(reply, 404, 'USER_NOT_FOUND', '用户不存在')
     db.prepare(
       'UPDATE users SET password_hash = ?, token_version = token_version + 1 WHERE id = ?'
-    ).run(hashPassword(body.newPassword), target.id)
+    ).run(await hashPassword(body.newPassword), target.id)
     logAdmin(admin, 'user.password', 'user', target.id, `重置 @${target.username} 的密码`)
     return { ok: true }
   })
@@ -482,19 +562,18 @@ export function registerAdminRoutes(app: FastifyInstance): void {
     const post = getPost(appeal.post_id)
     const now = Date.now()
     const accepted = body.action === 'accept'
-    if (accepted && post) {
-      db.prepare("UPDATE posts SET status = 'published', updated_at = ? WHERE id = ?").run(
-        now,
-        post.id
-      )
-    }
     const nextStatus = accepted ? 'accepted' : 'rejected'
-    db.prepare('UPDATE appeals SET status = ?, resolved_at = ?, resolved_by = ? WHERE id = ?').run(
-      nextStatus,
-      now,
-      admin.id,
-      appeal.id
-    )
+    transaction(() => {
+      if (accepted && post) {
+        db.prepare("UPDATE posts SET status = 'published', updated_at = ? WHERE id = ?").run(
+          now,
+          post.id
+        )
+      }
+      db.prepare(
+        'UPDATE appeals SET status = ?, resolved_at = ?, resolved_by = ? WHERE id = ?'
+      ).run(nextStatus, now, admin.id, appeal.id)
+    })
     logAdmin(
       admin,
       'appeal.resolve',

@@ -9,8 +9,16 @@ const dataDir = mkdtempSync(path.join(tmpdir(), 'happyemoji-test-'))
 process.env.DATA_DIR = dataDir
 process.env.JWT_SECRET = 'happyemoji-test-secret-0123456789'
 process.env.STORAGE_QUOTA_BYTES = '1048576'
+process.env.MAX_BLOB_BYTES = '2097152'
 process.env.AI_PROVIDER = 'mock'
 process.env.AI_RATE_LIMIT = '6'
+
+const PNG_HEADER = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+
+// 服务端会校验图片文件头，测试用带 PNG 魔数的假图片字节
+function fakePng(tag) {
+  return Buffer.concat([PNG_HEADER, Buffer.from(tag)])
+}
 
 let app
 let base
@@ -231,7 +239,7 @@ test('登录失败限流', async () => {
 })
 
 test('上传资产并发布帖子', async () => {
-  const bytes = Buffer.from('fake-png-bytes-alice-1')
+  const bytes = fakePng('fake-png-bytes-alice-1')
   const hash = sha256(bytes)
   state.alice.hash = hash
 
@@ -543,7 +551,7 @@ test('管理后台用户管理', async () => {
 })
 
 test('同步用量、历史与孤儿 blob 清理', async () => {
-  const bytes = Buffer.from('fake-png-bytes-alice-2')
+  const bytes = fakePng('fake-png-bytes-alice-2')
   const hash = sha256(bytes)
   const upload = await api(`/api/sync/blobs/${hash}`, {
     method: 'PUT',
@@ -614,7 +622,7 @@ test('注销账号并清理云端数据', async () => {
   assert.equal(charlie.status, 200)
   const token = charlie.body.token
 
-  const bytes = Buffer.from('fake-png-bytes-charlie')
+  const bytes = fakePng('fake-png-bytes-charlie')
   const hash = sha256(bytes)
   await api(`/api/sync/blobs/${hash}`, { method: 'PUT', token, raw: bytes })
   const now = Date.now()
@@ -862,4 +870,234 @@ test('AI 表情工坊接口（Mock Provider）', async () => {
   assert.ok(spec.body.paths['/api/ai/generate'])
   assert.ok(spec.body.paths['/api/ai/status'])
   assert.ok(spec.body.paths['/api/ai/edit'])
+})
+
+test('blob 上传校验：文件头、hash、去重、大小上限与用户配额', async () => {
+  const nonImage = Buffer.from('not an image at all')
+  const rejectedImage = await api(`/api/sync/blobs/${sha256(nonImage)}`, {
+    method: 'PUT',
+    token: state.bob.token,
+    raw: nonImage
+  })
+  assert.equal(rejectedImage.status, 400)
+  assert.equal(rejectedImage.body.code, 'INVALID_IMAGE')
+
+  const png = fakePng('mismatch-check')
+  const mismatch = await api(`/api/sync/blobs/${sha256(Buffer.from('other-content'))}`, {
+    method: 'PUT',
+    token: state.bob.token,
+    raw: png
+  })
+  assert.equal(mismatch.status, 400)
+  assert.equal(mismatch.body.code, 'HASH_MISMATCH')
+
+  const emptyUsage = await api('/api/sync/usage', { token: state.bob.token })
+  assert.equal(emptyUsage.body.blobs, 0)
+  assert.equal(emptyUsage.body.blobBytes, 0)
+  assert.equal(emptyUsage.body.quotaBytes, 1048576)
+
+  // 管理员给 bob 单独下调配额
+  const setQuota = await api(`/api/admin/users/${state.bob.id}/quota`, {
+    method: 'POST',
+    token: state.alice.token,
+    json: { quotaBytes: 64 }
+  })
+  assert.equal(setQuota.status, 200)
+  assert.equal(setQuota.body.quotaBytes, 64)
+
+  const tooBigForQuota = fakePng('x'.repeat(80))
+  const quotaRejected = await api(`/api/sync/blobs/${sha256(tooBigForQuota)}`, {
+    method: 'PUT',
+    token: state.bob.token,
+    raw: tooBigForQuota
+  })
+  assert.equal(quotaRejected.status, 413)
+  assert.equal(quotaRejected.body.code, 'QUOTA_EXCEEDED')
+
+  const small = fakePng('a')
+  const smallHash = sha256(small)
+  const uploaded = await api(`/api/sync/blobs/${smallHash}`, {
+    method: 'PUT',
+    token: state.bob.token,
+    raw: small
+  })
+  assert.equal(uploaded.status, 200)
+  assert.equal(uploaded.body.size, small.length)
+  assert.equal(uploaded.body.deduped, false)
+
+  const reuploaded = await api(`/api/sync/blobs/${smallHash}`, {
+    method: 'PUT',
+    token: state.bob.token,
+    raw: small
+  })
+  assert.equal(reuploaded.status, 200)
+  assert.equal(reuploaded.body.deduped, true)
+
+  const usage = await api('/api/sync/usage', { token: state.bob.token })
+  assert.equal(usage.body.blobs, 1)
+  assert.equal(usage.body.blobBytes, small.length)
+  assert.equal(usage.body.quotaBytes, 64)
+
+  const users = await api('/api/admin/users?q=bob', { token: state.alice.token })
+  const bobRow = users.body.items.find((item) => item.id === state.bob.id)
+  assert.ok(bobRow)
+  assert.equal(bobRow.quotaBytes, 64)
+  assert.equal(bobRow.usedBytes, small.length)
+  assert.equal(users.body.total, 1)
+
+  const resetQuota = await api(`/api/admin/users/${state.bob.id}/quota`, {
+    method: 'POST',
+    token: state.alice.token,
+    json: { quotaBytes: 0 }
+  })
+  assert.equal(resetQuota.status, 200)
+  const usageAfterReset = await api('/api/sync/usage', { token: state.bob.token })
+  assert.equal(usageAfterReset.body.quotaBytes, 1048576)
+
+  // 超过 MAX_BLOB_BYTES 时直接拒绝，不依赖配额
+  const oversized = Buffer.alloc(2 * 1024 * 1024 + 1)
+  PNG_HEADER.copy(oversized)
+  const tooLarge = await api(`/api/sync/blobs/${sha256(oversized)}`, {
+    method: 'PUT',
+    token: state.bob.token,
+    raw: oversized
+  })
+  assert.equal(tooLarge.status, 413)
+  assert.equal(tooLarge.body.code, 'PAYLOAD_TOO_LARGE')
+})
+
+test('注册治理：关闭注册、邀请码、人数上限、新用户默认配额与管理员设置', async () => {
+  const denied = await api('/api/admin/settings', { token: state.bob.token })
+  assert.equal(denied.status, 403)
+  assert.equal(denied.body.code, 'ADMIN_REQUIRED')
+
+  const initial = await api('/api/admin/settings', { token: state.alice.token })
+  assert.equal(initial.status, 200)
+  assert.equal(initial.body.postReview, false)
+  assert.equal(initial.body.registrationOpen, true)
+  assert.equal(initial.body.registrationInvite, '')
+  assert.equal(initial.body.registrationLimit, 0)
+  assert.equal(initial.body.newUserQuotaBytes, 0)
+
+  const emptyUpdate = await api('/api/admin/settings', {
+    method: 'POST',
+    token: state.alice.token,
+    json: {}
+  })
+  assert.equal(emptyUpdate.status, 400)
+  assert.equal(emptyUpdate.body.code, 'INVALID_INPUT')
+
+  await api('/api/admin/settings', {
+    method: 'POST',
+    token: state.alice.token,
+    json: { registrationOpen: false }
+  })
+  const closed = await api('/api/auth/register', {
+    method: 'POST',
+    json: { username: 'reg_closed', password: 'reg-pass-123' },
+    ip: '10.11.0.1'
+  })
+  assert.equal(closed.status, 403)
+  assert.equal(closed.body.code, 'REGISTRATION_CLOSED')
+
+  const openedWithInvite = await api('/api/admin/settings', {
+    method: 'POST',
+    token: state.alice.token,
+    json: { registrationOpen: true, registrationInvite: 'open-sesame', newUserQuotaBytes: 4096 }
+  })
+  assert.equal(openedWithInvite.status, 200)
+  assert.equal(openedWithInvite.body.registrationOpen, true)
+  assert.equal(openedWithInvite.body.registrationInvite, 'open-sesame')
+  assert.equal(openedWithInvite.body.newUserQuotaBytes, 4096)
+
+  const noInvite = await api('/api/auth/register', {
+    method: 'POST',
+    json: { username: 'reg_no_invite', password: 'reg-pass-123' },
+    ip: '10.11.0.2'
+  })
+  assert.equal(noInvite.status, 403)
+  assert.equal(noInvite.body.code, 'INVITE_REQUIRED')
+
+  const wrongInvite = await api('/api/auth/register', {
+    method: 'POST',
+    json: { username: 'reg_wrong_invite', password: 'reg-pass-123', inviteCode: 'nope' },
+    ip: '10.11.0.3'
+  })
+  assert.equal(wrongInvite.status, 403)
+  assert.equal(wrongInvite.body.code, 'INVALID_INVITE')
+
+  const invited = await api('/api/auth/register', {
+    method: 'POST',
+    json: {
+      username: 'invited_user',
+      password: 'invited-pass-123',
+      displayName: '受邀用户',
+      inviteCode: 'open-sesame'
+    },
+    ip: '10.11.0.4'
+  })
+  assert.equal(invited.status, 200)
+  state.invited = { token: invited.body.token, id: invited.body.user.id }
+  const invitedUsage = await api('/api/sync/usage', { token: state.invited.token })
+  assert.equal(invitedUsage.body.quotaBytes, 4096)
+
+  const limited = await api('/api/admin/settings', {
+    method: 'POST',
+    token: state.alice.token,
+    json: { registrationLimit: 1 }
+  })
+  assert.equal(limited.status, 200)
+  const full = await api('/api/auth/register', {
+    method: 'POST',
+    json: {
+      username: 'reg_over_limit',
+      password: 'reg-pass-123',
+      inviteCode: 'open-sesame'
+    },
+    ip: '10.11.0.5'
+  })
+  assert.equal(full.status, 403)
+  assert.equal(full.body.code, 'REGISTRATION_FULL')
+
+  const restored = await api('/api/admin/settings', {
+    method: 'POST',
+    token: state.alice.token,
+    json: { registrationInvite: '', registrationLimit: 0, newUserQuotaBytes: 0 }
+  })
+  assert.equal(restored.body.registrationInvite, '')
+  assert.equal(restored.body.registrationLimit, 0)
+  assert.equal(restored.body.newUserQuotaBytes, 0)
+
+  const logs = await api('/api/admin/logs', { token: state.alice.token })
+  assert.ok(logs.body.items.some((item) => item.action === 'settings.update'))
+  assert.ok(logs.body.items.some((item) => item.action === 'user.quota'))
+})
+
+test('Feed 热门排序、标签统计与管理统计扩展字段', async () => {
+  const latest = await api('/api/feed?limit=5', { token: state.bob.token })
+  assert.equal(latest.status, 200)
+  assert.ok(latest.body.items.length >= 1)
+  const first = latest.body.items.find((item) => item.id === state.postId)
+  assert.ok(first)
+  assert.equal(first.itemCount, 1)
+  assert.ok(first.coverItemId)
+
+  const popular = await api('/api/feed?sort=popular&limit=5', { token: state.bob.token })
+  assert.equal(popular.status, 200)
+  assert.ok(popular.body.items.some((item) => item.id === state.postId))
+  assert.equal(popular.body.nextOffset, null)
+
+  const tags = await api('/api/tags/popular?limit=10', { token: state.bob.token })
+  assert.equal(tags.status, 200)
+  const testTag = tags.body.items.find((item) => item.tag === '测试')
+  assert.ok(testTag)
+  assert.ok(testTag.count >= 1)
+
+  const stats = await api('/api/admin/stats', { token: state.alice.token })
+  assert.equal(stats.status, 200)
+  assert.equal(typeof stats.body.diskFreeBytes, 'number')
+  assert.equal(typeof stats.body.diskTotalBytes, 'number')
+  assert.equal(typeof stats.body.storageWarning, 'boolean')
+  assert.ok(stats.body.processRssBytes > 0)
+  assert.ok(stats.body.uptimeSeconds >= 0)
 })

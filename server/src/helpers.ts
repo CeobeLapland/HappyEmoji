@@ -9,6 +9,7 @@ import {
   db,
   getAssetByHash,
   getUser,
+  transaction,
   type AssetRow,
   type CollectionRow,
   type CommentRow,
@@ -123,7 +124,15 @@ export const reportResolveSchema = z.object({
 })
 
 export const adminSettingsSchema = z.object({
-  postReview: z.boolean()
+  postReview: z.boolean().optional(),
+  registrationOpen: z.boolean().optional(),
+  registrationInvite: z.string().trim().max(80).optional(),
+  registrationLimit: z.number().int().min(0).max(1_000_000).optional(),
+  newUserQuotaBytes: z.number().int().min(0).max(1_000_000_000_000).optional()
+})
+
+export const adminQuotaSchema = z.object({
+  quotaBytes: z.number().int().min(0).max(1_000_000_000_000)
 })
 
 export const registerSchema = z.object({
@@ -134,7 +143,8 @@ export const registerSchema = z.object({
     .regex(/^[a-zA-Z0-9_-]+$/, '用户名只能包含字母、数字、下划线和短横线'),
   password: z.string().min(6).max(72),
   displayName: z.string().trim().min(1).max(32).optional(),
-  deviceId: z.string().min(1).max(80).optional()
+  deviceId: z.string().min(1).max(80).optional(),
+  inviteCode: z.string().trim().max(80).optional()
 })
 
 export const loginSchema = z.object({
@@ -366,6 +376,48 @@ export function isPostReviewEnabled(): boolean {
   return getSetting('post_review') === '1'
 }
 
+function settingNumber(key: string, fallback: number): number {
+  const raw = getSetting(key)
+  if (raw === undefined || raw.trim() === '') return fallback
+  const value = Number(raw)
+  return Number.isFinite(value) && value >= 0 ? Math.floor(value) : fallback
+}
+
+export type RegistrationPolicy = {
+  open: boolean
+  invite: string
+  limit: number
+  newUserQuotaBytes: number
+}
+
+// 注册治理：app_settings 优先，未设置时回退到环境变量 / 默认值
+export function getRegistrationPolicy(): RegistrationPolicy {
+  const openRaw = getSetting('registration_open')
+  return {
+    open: openRaw === undefined ? config.registrationOpen : openRaw === '1',
+    invite: getSetting('registration_invite') ?? config.registrationInvite,
+    limit: settingNumber('registration_limit', config.registrationLimit),
+    newUserQuotaBytes: settingNumber('new_user_quota_bytes', config.newUserQuotaBytes)
+  }
+}
+
+export function getAdminSettings(): {
+  postReview: boolean
+  registrationOpen: boolean
+  registrationInvite: string
+  registrationLimit: number
+  newUserQuotaBytes: number
+} {
+  const policy = getRegistrationPolicy()
+  return {
+    postReview: isPostReviewEnabled(),
+    registrationOpen: policy.open,
+    registrationInvite: policy.invite,
+    registrationLimit: policy.limit,
+    newUserQuotaBytes: policy.newUserQuotaBytes
+  }
+}
+
 export function publicComments(postId: string): {
   id: string
   content: string
@@ -489,45 +541,99 @@ export function reportTargetInfo(report: ReportRow): ReportTargetInfo | null {
   }
 }
 
-export function postSummary(post: PostRow, viewerId: string): Record<string, unknown> {
-  const items = getPostItems(post.id)
-  const liked = Boolean(
-    db.prepare('SELECT 1 FROM post_likes WHERE post_id = ? AND user_id = ?').get(post.id, viewerId)
+// 批量组装帖子摘要：把 items / 作者 / 当前用户点赞收藏一次查完，避免 Feed 等列表 N+1 查询
+export function postSummaries(posts: PostRow[], viewerId: string): Record<string, unknown>[] {
+  if (posts.length === 0) return []
+  const postIds = posts.map((post) => post.id)
+  const placeholders = postIds.map(() => '?').join(',')
+
+  const itemRows = db
+    .prepare(
+      `SELECT post_id, id FROM post_items
+       WHERE post_id IN (${placeholders})
+       ORDER BY post_id ASC, position ASC`
+    )
+    .all(...postIds) as { post_id: string; id: string }[]
+  const itemCountById = new Map<string, number>()
+  const coverItemById = new Map<string, string>()
+  for (const row of itemRows) {
+    itemCountById.set(row.post_id, (itemCountById.get(row.post_id) ?? 0) + 1)
+    if (!coverItemById.has(row.post_id)) coverItemById.set(row.post_id, row.id)
+  }
+
+  const authorIds = Array.from(new Set(posts.map((post) => post.user_id)))
+  const authorPlaceholders = authorIds.map(() => '?').join(',')
+  const authorRows = db
+    .prepare(
+      `SELECT id, display_name, avatar FROM users WHERE id IN (${authorPlaceholders})`
+    )
+    .all(...authorIds) as { id: string; display_name: string; avatar: string }[]
+  const authorById = new Map(authorRows.map((row) => [row.id, row]))
+
+  const likedIds = new Set(
+    (
+      db
+        .prepare(
+          `SELECT post_id FROM post_likes WHERE user_id = ? AND post_id IN (${placeholders})`
+        )
+        .all(viewerId, ...postIds) as { post_id: string }[]
+    ).map((row) => row.post_id)
   )
-  const favorited = Boolean(
-    db
-      .prepare('SELECT 1 FROM post_favorites WHERE post_id = ? AND user_id = ?')
-      .get(post.id, viewerId)
+  const favoritedIds = new Set(
+    (
+      db
+        .prepare(
+          `SELECT post_id FROM post_favorites WHERE user_id = ? AND post_id IN (${placeholders})`
+        )
+        .all(viewerId, ...postIds) as { post_id: string }[]
+    ).map((row) => row.post_id)
   )
 
-  return {
-    id: post.id,
-    title: post.title,
-    description: post.description,
-    tags: parseStringArray(post.tags),
-    status: post.status,
-    author: postAuthor(post),
-    createdAt: Number(post.created_at),
-    updatedAt: Number(post.updated_at),
-    likeCount: Number(post.like_count),
-    favoriteCount: Number(post.favorite_count),
-    commentCount: Number(post.comment_count),
-    viewCount: Number(post.view_count ?? 0),
-    importCount: Number(post.import_count ?? 0),
-    itemCount: items.length,
-    coverItemId: items[0]?.id ?? null,
-    liked,
-    favorited
-  }
+  return posts.map((post) => {
+    const author = authorById.get(post.user_id)
+    return {
+      id: post.id,
+      title: post.title,
+      description: post.description,
+      tags: parseStringArray(post.tags),
+      status: post.status,
+      author: {
+        id: post.user_id,
+        displayName: author?.display_name ?? '匿名用户',
+        avatar: author?.avatar ?? ''
+      },
+      createdAt: Number(post.created_at),
+      updatedAt: Number(post.updated_at),
+      likeCount: Number(post.like_count),
+      favoriteCount: Number(post.favorite_count),
+      commentCount: Number(post.comment_count),
+      viewCount: Number(post.view_count ?? 0),
+      importCount: Number(post.import_count ?? 0),
+      itemCount: itemCountById.get(post.id) ?? 0,
+      coverItemId: coverItemById.get(post.id) ?? null,
+      liked: likedIds.has(post.id),
+      favorited: favoritedIds.has(post.id)
+    }
+  })
 }
 
-export function upsertTombstone(userId: string, hash: string, deletedAt: number): boolean {
+export function postSummary(post: PostRow, viewerId: string): Record<string, unknown> {
+  const [summary] = postSummaries([post], viewerId)
+  return summary ?? {}
+}
+
+export function upsertTombstone(
+  userId: string,
+  hash: string,
+  deletedAt: number,
+  allocateRevision?: () => number
+): boolean {
   const existing = db
     .prepare('SELECT deleted_at FROM tombstones WHERE user_id = ? AND hash = ?')
     .get(userId, hash) as { deleted_at: number } | undefined
   if (existing && Number(existing.deleted_at) >= deletedAt) return false
 
-  const rev = bumpRevision(userId)
+  const rev = allocateRevision ? allocateRevision() : bumpRevision(userId)
   db.prepare(
     `INSERT INTO tombstones (user_id, hash, deleted_at, rev)
      VALUES (?, ?, ?, ?)
@@ -538,26 +644,32 @@ export function upsertTombstone(userId: string, hash: string, deletedAt: number)
   return true
 }
 
-export function applyTombstone(userId: string, tombstone: TombstoneMeta): boolean {
+export function applyTombstone(
+  userId: string,
+  tombstone: TombstoneMeta,
+  allocateRevision?: () => number
+): boolean {
   const asset = getAssetByHash(userId, tombstone.hash)
   if (!asset) {
-    return upsertTombstone(userId, tombstone.hash, tombstone.deletedAt)
+    return upsertTombstone(userId, tombstone.hash, tombstone.deletedAt, allocateRevision)
   }
 
   if (asset.deleted_at !== null) {
     if (Number(asset.deleted_at) < tombstone.deletedAt) {
+      const rev = allocateRevision ? allocateRevision() : bumpRevision(userId)
       db.prepare(
         'UPDATE assets SET deleted_at = ?, rev = ? WHERE user_id = ? AND hash = ?'
-      ).run(tombstone.deletedAt, bumpRevision(userId), userId, tombstone.hash)
+      ).run(tombstone.deletedAt, rev, userId, tombstone.hash)
       return true
     }
     return false
   }
 
   if (tombstone.deletedAt > Number(asset.updated_at)) {
+    const rev = allocateRevision ? allocateRevision() : bumpRevision(userId)
     db.prepare(
       'UPDATE assets SET deleted_at = ?, rev = ? WHERE user_id = ? AND hash = ?'
-    ).run(tombstone.deletedAt, bumpRevision(userId), userId, tombstone.hash)
+    ).run(tombstone.deletedAt, rev, userId, tombstone.hash)
     return true
   }
   return false
@@ -677,7 +789,7 @@ export function logAdmin(
   )
 }
 
-export function deletePostCompletely(post: PostRow): void {
+export function deletePostRows(post: PostRow): void {
   const commentIds = db
     .prepare('SELECT id FROM comments WHERE post_id = ?')
     .all(post.id) as { id: string }[]
@@ -696,14 +808,25 @@ export function deletePostCompletely(post: PostRow): void {
   db.prepare('DELETE FROM appeals WHERE post_id = ?').run(post.id)
   db.prepare('DELETE FROM notifications WHERE post_id = ?').run(post.id)
   db.prepare('DELETE FROM posts WHERE id = ?').run(post.id)
-  rmSync(path.join(config.postBlobDir, post.id), { recursive: true, force: true })
+}
+
+export function removePostBlobs(postId: string): void {
+  rmSync(path.join(config.postBlobDir, postId), { recursive: true, force: true })
+}
+
+export function deletePostCompletely(post: PostRow): void {
+  transaction(() => deletePostRows(post))
+  removePostBlobs(post.id)
 }
 
 export function deleteUserData(userId: string): void {
-  db.exec('BEGIN')
-  try {
+  const postIds: string[] = []
+  transaction(() => {
     const posts = db.prepare('SELECT * FROM posts WHERE user_id = ?').all(userId) as PostRow[]
-    for (const post of posts) deletePostCompletely(post)
+    for (const post of posts) {
+      postIds.push(post.id)
+      deletePostRows(post)
+    }
 
     const myComments = db
       .prepare('SELECT * FROM comments WHERE user_id = ?')
@@ -751,11 +874,8 @@ export function deleteUserData(userId: string): void {
     db.prepare('DELETE FROM blobs WHERE user_id = ?').run(userId)
     db.prepare('DELETE FROM sync_logs WHERE user_id = ?').run(userId)
     db.prepare('DELETE FROM users WHERE id = ?').run(userId)
-    db.exec('COMMIT')
-  } catch (error) {
-    db.exec('ROLLBACK')
-    throw error
-  }
+  })
+  for (const postId of postIds) removePostBlobs(postId)
   rmSync(path.join(config.blobDir, userId), { recursive: true, force: true })
 }
 
@@ -780,11 +900,18 @@ export function purgeOrphanBlobs(userId: string): { removed: number; bytes: numb
     )
     .all(userId, cutoff) as { hash: string; size: number; path: string }[]
 
+  if (rows.length === 0) return { removed: 0, bytes: 0 }
+
   let bytes = 0
-  const remove = db.prepare('DELETE FROM blobs WHERE user_id = ? AND hash = ?')
+  transaction(() => {
+    const remove = db.prepare('DELETE FROM blobs WHERE user_id = ? AND hash = ?')
+    for (const row of rows) {
+      remove.run(userId, row.hash)
+      bytes += Number(row.size)
+    }
+  })
+  // 数据库提交后再删文件，避免事务回滚导致记录还在但文件没了
   for (const row of rows) {
-    remove.run(userId, row.hash)
-    bytes += Number(row.size)
     try {
       rmSync(row.path, { force: true })
     } catch {

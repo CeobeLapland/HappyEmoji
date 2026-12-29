@@ -1,12 +1,20 @@
 import {
   createHmac,
   randomBytes,
-  scryptSync,
+  scrypt as scryptCallback,
   timingSafeEqual
 } from 'node:crypto'
+import { promisify } from 'node:util'
 import type { FastifyReply, FastifyRequest } from 'fastify'
 import { config } from './config.js'
 import { getDeviceById, getUser, type UserRow } from './db.js'
+
+// 异步 scrypt 走 libuv 线程池，避免注册/登录集中时阻塞事件循环
+const scrypt = promisify(scryptCallback) as (
+  password: string | Buffer,
+  salt: string | Buffer,
+  keylen: number
+) => Promise<Buffer>
 
 export type TokenPayload = {
   uid: string
@@ -65,17 +73,18 @@ export function verifyToken(token: string): TokenPayload | null {
   }
 }
 
-export function hashPassword(password: string): string {
+export async function hashPassword(password: string): Promise<string> {
   const salt = randomBytes(16).toString('hex')
-  const hash = scryptSync(password, salt, 64).toString('hex')
+  const hash = (await scrypt(password, salt, 64)).toString('hex')
   return `scrypt:${salt}:${hash}`
 }
 
-export function verifyPassword(password: string, stored: string): boolean {
+export async function verifyPassword(password: string, stored: string): Promise<boolean> {
   const [kind, salt, hash] = stored.split(':')
   if (kind !== 'scrypt' || !salt || !hash) return false
   const expected = Buffer.from(hash, 'hex')
-  const actual = scryptSync(password, salt, expected.length)
+  if (expected.length === 0) return false
+  const actual = await scrypt(password, salt, expected.length)
   return expected.length === actual.length && timingSafeEqual(expected, actual)
 }
 

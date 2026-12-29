@@ -1,18 +1,17 @@
-import { createHash, randomUUID } from 'node:crypto'
-import { createReadStream, existsSync, mkdirSync, writeFileSync } from 'node:fs'
-import path from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { createReadStream, existsSync, statSync } from 'node:fs'
+import type { Readable } from 'node:stream'
 import type { FastifyInstance } from 'fastify'
-import { config } from '../config.js'
 import {
   bumpRevision,
   db,
-  getAssetByHash,
   getBlob,
   getRevision,
+  getUser,
+  transaction,
   type AssetRow,
   type CollectionRow,
-  type SyncLogRow,
-  type TombstoneRow
+  type SyncLogRow
 } from '../db.js'
 import { requireUser } from '../auth.js'
 import { emitToUser } from '../events.js'
@@ -28,9 +27,9 @@ import {
   stamp,
   syncDeleteSchema,
   syncLogSchema,
-  type ConflictMeta,
-  type TombstoneMeta
+  type ConflictMeta
 } from '../helpers.js'
+import { HttpError, quotaLimitForUser, saveBlobFromStream } from '../storage.js'
 
 export function registerSyncRoutes(app: FastifyInstance): void {
   app.get('/api/sync/manifest', async (request, reply) => {
@@ -49,12 +48,12 @@ export function registerSyncRoutes(app: FastifyInstance): void {
       .all(userId) as CollectionRow[]
     const tombstoneRows = db
       .prepare('SELECT * FROM tombstones WHERE user_id = ? AND rev > ? ORDER BY rev ASC')
-      .all(userId, since) as TombstoneRow[]
+      .all(userId, since) as { hash: string; deleted_at: number; rev: number }[]
     const hashRows = db
       .prepare('SELECT hash FROM assets WHERE user_id = ? AND deleted_at IS NULL')
       .all(userId) as { hash: string }[]
 
-    const tombstones = new Map<string, TombstoneMeta>()
+    const tombstones = new Map<string, { hash: string; deletedAt: number }>()
     for (const row of assetRows) {
       if (row.deleted_at !== null) {
         tombstones.set(row.hash, { hash: row.hash, deletedAt: Number(row.deleted_at) })
@@ -82,38 +81,41 @@ export function registerSyncRoutes(app: FastifyInstance): void {
   app.put('/api/sync/blobs/:hash', async (request, reply) => {
     const payload = requireUser(request, reply)
     if (!payload) return
+    const user = getUser(payload.uid)
+    if (!user) return sendError(reply, 401, 'AUTH_USER_MISSING', '账号不存在')
 
     const hash = String((request.params as { hash?: string }).hash ?? '').toLowerCase()
     if (!/^[a-f0-9]{64}$/.test(hash)) {
       return sendError(reply, 400, 'INVALID_HASH', 'hash 不合法')
     }
 
-    const body = request.body
-    if (!Buffer.isBuffer(body) || body.length === 0) {
+    const body = request.body as Readable | undefined
+    if (!body || typeof (body as Readable)[Symbol.asyncIterator] !== 'function') {
       return sendError(reply, 400, 'EMPTY_BODY', '没有收到文件内容')
     }
+    const contentLengthHeader = request.headers['content-length']
+    const contentLength =
+      typeof contentLengthHeader === 'string' && /^\d+$/.test(contentLengthHeader)
+        ? Number(contentLengthHeader)
+        : null
 
-    const actual = createHash('sha256').update(body).digest('hex')
-    if (actual !== hash) {
-      return sendError(reply, 400, 'HASH_MISMATCH', '文件 hash 校验失败')
+    try {
+      const result = await saveBlobFromStream({
+        userId: user.id,
+        hash,
+        stream: body,
+        contentLength,
+        quotaBytes: quotaLimitForUser(user),
+        log: request.log
+      })
+      return { ok: true, hash, size: result.size, deduped: result.deduped }
+    } catch (error) {
+      if (error instanceof HttpError) {
+        return sendError(reply, error.status, error.code, error.message)
+      }
+      request.log.error(error)
+      return sendError(reply, 500, 'UPLOAD_FAILED', '上传失败，请稍后重试')
     }
-
-    const dir = path.join(config.blobDir, payload.uid)
-    mkdirSync(dir, { recursive: true })
-    const filePath = path.join(dir, hash)
-    if (!existsSync(filePath)) {
-      writeFileSync(filePath, body)
-    }
-
-    db.prepare(
-      `INSERT INTO blobs (user_id, hash, size, path, created_at)
-       VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT(user_id, hash) DO UPDATE SET
-         size = excluded.size,
-         path = excluded.path`
-    ).run(payload.uid, hash, body.length, filePath, Date.now())
-
-    return { ok: true, hash, size: body.length }
   })
 
   app.get('/api/sync/blobs/:hash', async (request, reply) => {
@@ -125,9 +127,15 @@ export function registerSyncRoutes(app: FastifyInstance): void {
     if (!blob || !existsSync(blob.path)) {
       return sendError(reply, 404, 'BLOB_NOT_FOUND', '文件不存在')
     }
+    let size = Number(blob.size)
+    try {
+      size = statSync(blob.path).size
+    } catch {
+      return sendError(reply, 404, 'BLOB_NOT_FOUND', '文件不存在')
+    }
 
     reply.header('Content-Type', 'application/octet-stream')
-    reply.header('Content-Length', String(blob.size))
+    reply.header('Content-Length', String(size))
     return reply.send(createReadStream(blob.path))
   })
 
@@ -147,127 +155,254 @@ export function registerSyncRoutes(app: FastifyInstance): void {
     const missingHashes: string[] = []
     const conflicts: ConflictMeta[] = []
 
-    for (const tombstone of patch.tombstones) {
-      if (applyTombstone(userId, tombstone)) deleted += 1
-    }
+    // 整批补丁放进一个事务：一次预取现有资产 / 合集 / 墓碑 / blob，全部变更共用一次修订号
+    transaction(() => {
+      let batchRevision = 0
+      const revOf = (): number => {
+        if (batchRevision === 0) batchRevision = bumpRevision(userId)
+        return batchRevision
+      }
 
-    for (const meta of patch.assets) {
-      const current = getAssetByHash(userId, meta.hash)
-      const remoteStamp = stamp(meta)
+      const assetsByHash = new Map<string, AssetRow>()
+      for (const row of db
+        .prepare('SELECT * FROM assets WHERE user_id = ?')
+        .all(userId) as AssetRow[]) {
+        assetsByHash.set(row.hash, row)
+      }
+      const tombstonesByHash = new Map<string, number>()
+      for (const row of db
+        .prepare('SELECT hash, deleted_at FROM tombstones WHERE user_id = ?')
+        .all(userId) as { hash: string; deleted_at: number }[]) {
+        tombstonesByHash.set(row.hash, Number(row.deleted_at))
+      }
+      const blobsByHash = new Map<string, { size: number }>()
+      for (const row of db
+        .prepare('SELECT hash, size FROM blobs WHERE user_id = ?')
+        .all(userId) as { hash: string; size: number }[]) {
+        blobsByHash.set(row.hash, { size: Number(row.size) })
+      }
+      const collectionsById = new Map<string, CollectionRow>()
+      for (const row of db
+        .prepare('SELECT * FROM collections WHERE user_id = ?')
+        .all(userId) as CollectionRow[]) {
+        collectionsById.set(row.id, row)
+      }
 
-      if (current) {
-        if (current.deleted_at !== null && remoteStamp <= Number(current.deleted_at)) continue
-        if (current.deleted_at === null && remoteStamp <= Number(current.updated_at)) {
-          if (metadataChanged(current, meta)) {
-            conflicts.push({
-              hash: meta.hash,
-              serverUpdatedAt: Number(current.updated_at),
-              clientUpdatedAt: remoteStamp,
-              serverAsset: rowToAsset(current),
-              clientAsset: meta
-            })
+      const updateAssetDeleted = db.prepare(
+        'UPDATE assets SET deleted_at = ?, rev = ? WHERE user_id = ? AND hash = ?'
+      )
+      const upsertTombstone = db.prepare(
+        `INSERT INTO tombstones (user_id, hash, deleted_at, rev)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(user_id, hash) DO UPDATE SET
+           deleted_at = excluded.deleted_at,
+           rev = excluded.rev`
+      )
+      const deleteTombstone = db.prepare(
+        'DELETE FROM tombstones WHERE user_id = ? AND hash = ?'
+      )
+      const updateAsset = db.prepare(
+        `UPDATE assets SET
+           name = ?, type = ?, format = ?, width = ?, height = ?, bytes = ?,
+           favorite = ?, tags = ?, note = ?, ocr_text = COALESCE(?, ocr_text), collection_ids = ?,
+           created_at = ?, updated_at = ?, deleted_at = NULL, rev = ?
+         WHERE user_id = ? AND hash = ?`
+      )
+      const insertAsset = db.prepare(
+        `INSERT INTO assets (
+           id, user_id, hash, name, type, format, width, height, bytes,
+           favorite, tags, note, ocr_text, collection_ids, created_at, updated_at, deleted_at, rev
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`
+      )
+      const updateCollection = db.prepare(
+        'UPDATE collections SET name = ?, rev = ? WHERE id = ? AND user_id = ?'
+      )
+      const insertCollection = db.prepare(
+        'INSERT INTO collections (id, user_id, name, created_at, rev) VALUES (?, ?, ?, ?, ?)'
+      )
+
+      for (const tombstone of patch.tombstones) {
+        const asset = assetsByHash.get(tombstone.hash)
+        if (!asset) {
+          const existingDeletedAt = tombstonesByHash.get(tombstone.hash)
+          if (existingDeletedAt !== undefined && existingDeletedAt >= tombstone.deletedAt) continue
+          upsertTombstone.run(userId, tombstone.hash, tombstone.deletedAt, revOf())
+          tombstonesByHash.set(tombstone.hash, tombstone.deletedAt)
+          deleted += 1
+          continue
+        }
+        if (asset.deleted_at !== null) {
+          if (Number(asset.deleted_at) < tombstone.deletedAt) {
+            const rev = revOf()
+            updateAssetDeleted.run(tombstone.deletedAt, rev, userId, tombstone.hash)
+            asset.deleted_at = tombstone.deletedAt
+            asset.rev = rev
+            deleted += 1
           }
           continue
         }
+        if (tombstone.deletedAt > Number(asset.updated_at)) {
+          const rev = revOf()
+          updateAssetDeleted.run(tombstone.deletedAt, rev, userId, tombstone.hash)
+          asset.deleted_at = tombstone.deletedAt
+          asset.rev = rev
+          deleted += 1
+        }
+      }
 
-        const wasDeleted = current.deleted_at !== null
-        db.prepare(
-          `UPDATE assets SET
-             name = ?, type = ?, format = ?, width = ?, height = ?, bytes = ?,
-             favorite = ?, tags = ?, note = ?, ocr_text = COALESCE(?, ocr_text), collection_ids = ?,
-             created_at = ?, updated_at = ?, deleted_at = NULL, rev = ?
-           WHERE user_id = ? AND hash = ?`
-        ).run(
+      for (const meta of patch.assets) {
+        const current = assetsByHash.get(meta.hash)
+        const remoteStamp = stamp(meta)
+
+        if (current) {
+          if (current.deleted_at !== null && remoteStamp <= Number(current.deleted_at)) continue
+          if (current.deleted_at === null && remoteStamp <= Number(current.updated_at)) {
+            if (metadataChanged(current, meta)) {
+              conflicts.push({
+                hash: meta.hash,
+                serverUpdatedAt: Number(current.updated_at),
+                clientUpdatedAt: remoteStamp,
+                serverAsset: rowToAsset(current),
+                clientAsset: meta
+              })
+            }
+            continue
+          }
+
+          const wasDeleted = current.deleted_at !== null
+          const rev = revOf()
+          const ocrText = typeof meta.ocrText === 'string' ? meta.ocrText : current.ocr_text
+          const tagsJson = JSON.stringify(meta.tags ?? [])
+          const collectionIdsJson = JSON.stringify(meta.collectionIds ?? [])
+          updateAsset.run(
+            meta.name,
+            meta.type,
+            meta.format,
+            meta.width,
+            meta.height,
+            meta.bytes,
+            meta.favorite ? 1 : 0,
+            tagsJson,
+            meta.note ?? '',
+            typeof meta.ocrText === 'string' ? meta.ocrText : null,
+            collectionIdsJson,
+            meta.createdAt,
+            remoteStamp,
+            rev,
+            userId,
+            meta.hash
+          )
+          deleteTombstone.run(userId, meta.hash)
+          tombstonesByHash.delete(meta.hash)
+          assetsByHash.set(meta.hash, {
+            ...current,
+            name: meta.name,
+            type: meta.type,
+            format: meta.format,
+            width: meta.width,
+            height: meta.height,
+            bytes: meta.bytes,
+            favorite: meta.favorite ? 1 : 0,
+            tags: tagsJson,
+            note: meta.note ?? '',
+            ocr_text: ocrText,
+            collection_ids: collectionIdsJson,
+            created_at: meta.createdAt,
+            updated_at: remoteStamp,
+            deleted_at: null,
+            rev
+          })
+
+          if (wasDeleted) restored += 1
+          else updated += 1
+          continue
+        }
+
+        const blob = blobsByHash.get(meta.hash)
+        if (!blob) {
+          missingHashes.push(meta.hash)
+          continue
+        }
+
+        const rev = revOf()
+        const id = randomUUID()
+        const bytes = meta.bytes || blob.size
+        const tagsJson = JSON.stringify(meta.tags ?? [])
+        const collectionIdsJson = JSON.stringify(meta.collectionIds ?? [])
+        const ocrText = meta.ocrText ?? ''
+        insertAsset.run(
+          id,
+          userId,
+          meta.hash,
           meta.name,
           meta.type,
           meta.format,
           meta.width,
           meta.height,
-          meta.bytes,
+          bytes,
           meta.favorite ? 1 : 0,
-          JSON.stringify(meta.tags ?? []),
+          tagsJson,
           meta.note ?? '',
-          typeof meta.ocrText === 'string' ? meta.ocrText : null,
-          JSON.stringify(meta.collectionIds ?? []),
+          ocrText,
+          collectionIdsJson,
           meta.createdAt,
           remoteStamp,
-          bumpRevision(userId),
-          userId,
-          meta.hash
+          rev
         )
-        db.prepare('DELETE FROM tombstones WHERE user_id = ? AND hash = ?').run(userId, meta.hash)
-
-        if (wasDeleted) restored += 1
-        else updated += 1
-        continue
+        deleteTombstone.run(userId, meta.hash)
+        tombstonesByHash.delete(meta.hash)
+        assetsByHash.set(meta.hash, {
+          id,
+          user_id: userId,
+          hash: meta.hash,
+          name: meta.name,
+          type: meta.type,
+          format: meta.format,
+          width: meta.width,
+          height: meta.height,
+          bytes,
+          favorite: meta.favorite ? 1 : 0,
+          tags: tagsJson,
+          note: meta.note ?? '',
+          ocr_text: ocrText,
+          collection_ids: collectionIdsJson,
+          created_at: meta.createdAt,
+          updated_at: remoteStamp,
+          deleted_at: null,
+          rev
+        })
+        added += 1
       }
 
-      const blob = getBlob(userId, meta.hash)
-      if (!blob) {
-        missingHashes.push(meta.hash)
-        continue
-      }
-
-      db.prepare(
-        `INSERT INTO assets (
-           id, user_id, hash, name, type, format, width, height, bytes,
-           favorite, tags, note, ocr_text, collection_ids, created_at, updated_at, deleted_at, rev
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`
-      ).run(
-        randomUUID(),
-        userId,
-        meta.hash,
-        meta.name,
-        meta.type,
-        meta.format,
-        meta.width,
-        meta.height,
-        meta.bytes || blob.size,
-        meta.favorite ? 1 : 0,
-        JSON.stringify(meta.tags ?? []),
-        meta.note ?? '',
-        meta.ocrText ?? '',
-        JSON.stringify(meta.collectionIds ?? []),
-        meta.createdAt,
-        remoteStamp,
-        bumpRevision(userId)
-      )
-      db.prepare('DELETE FROM tombstones WHERE user_id = ? AND hash = ?').run(userId, meta.hash)
-      added += 1
-    }
-
-    for (const meta of patch.collections) {
-      const existing = db
-        .prepare('SELECT * FROM collections WHERE id = ? AND user_id = ?')
-        .get(meta.id, userId) as CollectionRow | undefined
-      if (existing) {
-        if (existing.name !== meta.name) {
-          db.prepare('UPDATE collections SET name = ?, rev = ? WHERE id = ? AND user_id = ?').run(
-            meta.name,
-            bumpRevision(userId),
-            meta.id,
-            userId
-          )
-          collections += 1
+      for (const meta of patch.collections) {
+        const existing = collectionsById.get(meta.id)
+        if (existing) {
+          if (existing.name !== meta.name) {
+            const rev = revOf()
+            updateCollection.run(meta.name, rev, meta.id, userId)
+            existing.name = meta.name
+            existing.rev = rev
+            collections += 1
+          }
+          continue
         }
-        continue
+        const rev = revOf()
+        insertCollection.run(meta.id, userId, meta.name, meta.createdAt, rev)
+        collectionsById.set(meta.id, {
+          id: meta.id,
+          user_id: userId,
+          name: meta.name,
+          created_at: meta.createdAt,
+          rev
+        })
+        collections += 1
       }
-
-      db.prepare(
-        'INSERT INTO collections (id, user_id, name, created_at, rev) VALUES (?, ?, ?, ?, ?)'
-      ).run(meta.id, userId, meta.name, meta.createdAt, bumpRevision(userId))
-      collections += 1
-    }
+    })
 
     purgeOrphanBlobs(userId)
 
     const revision = getRevision(userId)
-    emitToUser(
-      userId,
-      'sync',
-      { revision },
-      { exceptDeviceId: payload.did }
-    )
+    emitToUser(userId, 'sync', { revision }, { exceptDeviceId: payload.did })
 
     return {
       ok: true,
@@ -289,11 +424,18 @@ export function registerSyncRoutes(app: FastifyInstance): void {
     if (!body) return
 
     let deleted = 0
-    for (const tombstone of body.tombstones) {
-      if (applyTombstone(payload.uid, tombstone)) deleted += 1
-    }
+    const revision = transaction(() => {
+      let batchRevision = 0
+      const revOf = (): number => {
+        if (batchRevision === 0) batchRevision = bumpRevision(payload.uid)
+        return batchRevision
+      }
+      for (const tombstone of body.tombstones) {
+        if (applyTombstone(payload.uid, tombstone, revOf)) deleted += 1
+      }
+      return getRevision(payload.uid)
+    })
     const purged = purgeOrphanBlobs(payload.uid)
-    const revision = getRevision(payload.uid)
     emitToUser(payload.uid, 'sync', { revision }, { exceptDeviceId: payload.did })
     return { ok: true, deleted, revision, purged: purged.removed }
   })
@@ -308,6 +450,8 @@ export function registerSyncRoutes(app: FastifyInstance): void {
   app.get('/api/sync/usage', async (request, reply) => {
     const payload = requireUser(request, reply)
     if (!payload) return
+    const user = getUser(payload.uid)
+    if (!user) return sendError(reply, 401, 'AUTH_USER_MISSING', '账号不存在')
     const userId = payload.uid
     const count = (sql: string): number =>
       Number((db.prepare(sql).get(userId) as { count: number }).count)
@@ -335,7 +479,7 @@ export function registerSyncRoutes(app: FastifyInstance): void {
       blobs: Number(blobRow.count),
       blobBytes: Number(blobRow.bytes),
       posts: count('SELECT COUNT(*) AS count FROM posts WHERE user_id = ?'),
-      quotaBytes: config.storageQuotaBytes
+      quotaBytes: quotaLimitForUser(user)
     }
   })
 

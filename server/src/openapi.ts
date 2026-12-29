@@ -11,7 +11,7 @@ type RouteDoc = {
 
 const ROUTES: RouteDoc[] = [
   // 账号与设备
-  { method: 'post', path: '/api/auth/register', tag: 'auth', summary: '注册并登录（空库首个用户自动成为管理员）', isPublic: true, body: '{ username, password, displayName?, deviceId? }' },
+  { method: 'post', path: '/api/auth/register', tag: 'auth', summary: '注册并登录（空库首个用户自动成为管理员；受注册开关 / 邀请码 / 人数上限约束）', isPublic: true, body: '{ username, password, displayName?, deviceId?, inviteCode? }' },
   { method: 'post', path: '/api/auth/login', tag: 'auth', summary: '登录，签发带 token_version 与设备 id 的 JWT', isPublic: true, body: '{ username, password, deviceId? }' },
   { method: 'post', path: '/api/auth/refresh', tag: 'auth', summary: '续期当前 token' },
   { method: 'post', path: '/api/auth/logout', tag: 'auth', summary: '退出登录（下线当前设备；无设备信息时失效全部 token）' },
@@ -25,12 +25,12 @@ const ROUTES: RouteDoc[] = [
 
   // 云端同步
   { method: 'get', path: '/api/sync/manifest', tag: 'sync', summary: '拉取增量清单（资产、合集、墓碑与全量 active hash）', query: [['since', '上次同步的 revision']] },
-  { method: 'put', path: '/api/sync/blobs/{hash}', tag: 'sync', summary: '上传图片字节（application/octet-stream，服务端重算 SHA-256 校验）', rawBody: true },
+  { method: 'put', path: '/api/sync/blobs/{hash}', tag: 'sync', summary: '流式上传图片字节（校验文件头 / SHA-256 / 单文件上限 / 用户配额与磁盘余量）', rawBody: true },
   { method: 'get', path: '/api/sync/blobs/{hash}', tag: 'sync', summary: '下载图片字节' },
   { method: 'post', path: '/api/sync/metadata', tag: 'sync', summary: '合并资产资料、合集与墓碑，返回缺失 hash 与冲突', body: '{ assets, collections, tombstones }' },
   { method: 'post', path: '/api/sync/delete', tag: 'sync', summary: '提交永久删除墓碑并清理孤儿 blob', body: '{ tombstones }' },
   { method: 'post', path: '/api/sync/gc', tag: 'sync', summary: '手动清理该用户的孤儿 blob（已墓碑化或超过 24 小时未被引用的上传）' },
-  { method: 'get', path: '/api/sync/usage', tag: 'sync', summary: '云端用量：资产 / 墓碑 / blob 数与字节、帖子数、配额' },
+  { method: 'get', path: '/api/sync/usage', tag: 'sync', summary: '云端用量：资产 / 墓碑 / blob 数与字节、帖子数、生效配额（个人配额或全局默认）' },
   { method: 'post', path: '/api/sync/logs', tag: 'sync', summary: '记录一次客户端同步结果（用于同步历史）', body: '{ uploaded, downloaded, updated, deleted, conflicts, failed, durationMs, deviceName? }' },
   { method: 'get', path: '/api/sync/logs', tag: 'sync', summary: '最近的同步历史', query: [['limit', '返回条数，默认 10，最大 50']] },
 
@@ -66,15 +66,16 @@ const ROUTES: RouteDoc[] = [
   { method: 'get', path: '/api/admin/posts', tag: 'admin', summary: '管理端帖子列表（按状态 / 关键词筛选）', query: [['status', 'published | pending | hidden'], ['q', '关键词'], ['before', '游标'], ['limit', '每页条数']] },
   { method: 'post', path: '/api/admin/posts/{id}/status', tag: 'admin', summary: '修改帖子状态（published / pending / hidden）', body: '{ status }' },
   { method: 'delete', path: '/api/admin/comments/{id}', tag: 'admin', summary: '删除评论及其子孙回复' },
-  { method: 'get', path: '/api/admin/settings', tag: 'admin', summary: '读取管理设置（先审后发）' },
-  { method: 'post', path: '/api/admin/settings', tag: 'admin', summary: '更新管理设置', body: '{ postReview }' },
-  { method: 'get', path: '/api/admin/stats', tag: 'admin', summary: '管理统计（用户 / 资产 / 帖子 / 评论 / 举报 / blob）' },
+  { method: 'get', path: '/api/admin/settings', tag: 'admin', summary: '读取管理设置（先审后发、注册开关 / 邀请码 / 人数上限 / 新用户配额）' },
+  { method: 'post', path: '/api/admin/settings', tag: 'admin', summary: '更新管理设置（字段均可选，只更新传入项）', body: '{ postReview?, registrationOpen?, registrationInvite?, registrationLimit?, newUserQuotaBytes? }' },
+  { method: 'get', path: '/api/admin/stats', tag: 'admin', summary: '管理统计（用户 / 资产 / 帖子 / 评论 / 举报 / blob / 磁盘余量 / 进程内存）' },
   { method: 'get', path: '/api/admin/reports', tag: 'admin', summary: '举报列表', query: [['status', 'open | resolved | all'], ['limit', '每页条数'], ['offset', '偏移']] },
   { method: 'post', path: '/api/admin/reports/{id}/resolve', tag: 'admin', summary: '处理举报（驳回或隐藏内容，并通知举报人）', body: '{ action: dismiss | hide }' },
   { method: 'get', path: '/api/admin/users', tag: 'admin', summary: '用户管理列表（含资产 / 帖子 / 最近活跃）', query: [['q', '用户名或昵称'], ['limit', '每页条数'], ['offset', '偏移']] },
   { method: 'post', path: '/api/admin/users/{id}/role', tag: 'admin', summary: '设置用户角色（user / admin）', body: '{ role }' },
   { method: 'post', path: '/api/admin/users/{id}/status', tag: 'admin', summary: '停用或恢复账号（停用会立即踢下线）', body: '{ disabled }' },
   { method: 'post', path: '/api/admin/users/{id}/password', tag: 'admin', summary: '管理员重置用户密码', body: '{ newPassword }' },
+  { method: 'post', path: '/api/admin/users/{id}/quota', tag: 'admin', summary: '设置单个用户的云端存储配额（0 表示恢复全局默认）', body: '{ quotaBytes }' },
   { method: 'get', path: '/api/admin/appeals', tag: 'admin', summary: '申诉列表', query: [['status', 'open | resolved | all'], ['limit', '每页条数'], ['offset', '偏移']] },
   { method: 'post', path: '/api/admin/appeals/{id}/resolve', tag: 'admin', summary: '处理申诉（通过恢复公开 / 驳回），并通知申诉人', body: '{ action: accept | reject }' },
   { method: 'get', path: '/api/admin/logs', tag: 'admin', summary: '管理操作审计日志', query: [['limit', '每页条数'], ['offset', '偏移']] },
