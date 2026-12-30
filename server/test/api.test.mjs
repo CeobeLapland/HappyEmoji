@@ -978,6 +978,7 @@ test('注册治理：关闭注册、邀请码、人数上限、新用户默认�
   assert.equal(initial.body.registrationInvite, '')
   assert.equal(initial.body.registrationLimit, 0)
   assert.equal(initial.body.newUserQuotaBytes, 0)
+  assert.equal(typeof initial.body.defaultQuotaBytes, 'number')
 
   const emptyUpdate = await api('/api/admin/settings', {
     method: 'POST',
@@ -1100,4 +1101,194 @@ test('Feed 热门排序、标签统计与管理统计扩展字段', async () => 
   assert.equal(typeof stats.body.storageWarning, 'boolean')
   assert.ok(stats.body.processRssBytes > 0)
   assert.ok(stats.body.uptimeSeconds >= 0)
+})
+
+test('管理端批量操作与标签筛选', async () => {
+  const created = await api('/api/posts', {
+    method: 'POST',
+    token: state.alice.token,
+    json: {
+      title: '批量管理测试帖',
+      tags: ['批量标签'],
+      assetHashes: [state.alice.hash]
+    }
+  })
+  assert.equal(created.status, 200)
+  const postId = created.body.post.id
+
+  const tagged = await api(`/api/admin/posts?tag=${encodeURIComponent('批量标签')}`, {
+    token: state.alice.token
+  })
+  assert.equal(tagged.status, 200)
+  assert.ok(tagged.body.items.some((item) => item.id === postId))
+  const missing = await api(`/api/admin/posts?tag=${encodeURIComponent('不存在的标签')}`, {
+    token: state.alice.token
+  })
+  assert.ok(!missing.body.items.some((item) => item.id === postId))
+
+  const denied = await api('/api/admin/posts/batch', {
+    method: 'POST',
+    token: state.bob.token,
+    json: { ids: [postId], action: 'hidden' }
+  })
+  assert.equal(denied.status, 403)
+  assert.equal(denied.body.code, 'ADMIN_REQUIRED')
+
+  const empty = await api('/api/admin/posts/batch', {
+    method: 'POST',
+    token: state.alice.token,
+    json: { ids: [], action: 'hidden' }
+  })
+  assert.equal(empty.status, 400)
+  assert.equal(empty.body.code, 'INVALID_INPUT')
+
+  const hidden = await api('/api/admin/posts/batch', {
+    method: 'POST',
+    token: state.alice.token,
+    json: { ids: [postId, postId, 'missing-post-id'], action: 'hidden' }
+  })
+  assert.equal(hidden.status, 200)
+  assert.equal(hidden.body.updated, 1)
+  const hiddenDetail = await api(`/api/posts/${postId}`, { token: state.alice.token })
+  assert.equal(hiddenDetail.body.post.status, 'hidden')
+
+  const published = await api('/api/admin/posts/batch', {
+    method: 'POST',
+    token: state.alice.token,
+    json: { ids: [postId], action: 'published' }
+  })
+  assert.equal(published.status, 200)
+  assert.equal(published.body.updated, 1)
+  const publishedDetail = await api(`/api/posts/${postId}`, { token: state.alice.token })
+  assert.equal(publishedDetail.body.post.status, 'published')
+
+  const deleted = await api('/api/admin/posts/batch', {
+    method: 'POST',
+    token: state.alice.token,
+    json: { ids: [postId], action: 'delete' }
+  })
+  assert.equal(deleted.status, 200)
+  assert.equal(deleted.body.deleted, 1)
+  const gone = await api(`/api/posts/${postId}`, { token: state.alice.token })
+  assert.equal(gone.status, 404)
+
+  const logs = await api('/api/admin/logs', { token: state.alice.token })
+  assert.ok(logs.body.items.some((item) => item.action === 'post.batch_delete'))
+})
+
+test('用户搜索、关注粉丝与用户主页分页', async () => {
+  const created = await api('/api/posts', {
+    method: 'POST',
+    token: state.alice.token,
+    json: {
+      title: '关注测试帖子',
+      tags: ['关注测试'],
+      assetHashes: [state.alice.hash]
+    }
+  })
+  assert.equal(created.status, 200)
+  const postId = created.body.post.id
+
+  const searched = await api('/api/users/search?q=ali', { token: state.bob.token })
+  assert.equal(searched.status, 200)
+  const aliceResult = searched.body.items.find((item) => item.id === state.alice.id)
+  assert.ok(aliceResult)
+  assert.equal(aliceResult.following, false)
+  assert.equal(typeof aliceResult.followersCount, 'number')
+  assert.ok(aliceResult.postsCount >= 2)
+  const selfSearch = await api('/api/users/search?q=ali', { token: state.alice.token })
+  assert.equal(selfSearch.body.items.find((item) => item.id === state.alice.id).isSelf, true)
+
+  const selfFollow = await api(`/api/users/${state.alice.id}/follow`, {
+    method: 'POST',
+    token: state.alice.token
+  })
+  assert.equal(selfFollow.status, 400)
+  assert.equal(selfFollow.body.code, 'CANNOT_FOLLOW_SELF')
+
+  const follow = await api(`/api/users/${state.alice.id}/follow`, {
+    method: 'POST',
+    token: state.bob.token
+  })
+  assert.equal(follow.status, 200)
+  assert.equal(follow.body.following, true)
+  assert.ok(follow.body.followersCount >= 1)
+
+  const aliceNotes = await api('/api/notifications?limit=10', { token: state.alice.token })
+  const followNote = aliceNotes.body.items.find(
+    (item) => item.type === 'follow' && item.actor.id === state.bob.id
+  )
+  assert.ok(followNote)
+  assert.ok(followNote.text.includes('关注了你'))
+
+  const followingFeed = await api('/api/feed?scope=following&limit=10', {
+    token: state.bob.token
+  })
+  assert.equal(followingFeed.status, 200)
+  assert.ok(followingFeed.body.items.some((item) => item.author.id === state.alice.id))
+  const strangerFollowingFeed = await api('/api/feed?scope=following&limit=10', {
+    token: state.invited.token
+  })
+  assert.equal(strangerFollowingFeed.status, 200)
+  assert.equal(
+    strangerFollowingFeed.body.items.some((item) => item.author.id === state.alice.id),
+    false
+  )
+
+  const profile = await api(`/api/users/${state.alice.id}?limit=1`, {
+    token: state.bob.token
+  })
+  assert.equal(profile.status, 200)
+  assert.equal(profile.body.user.following, true)
+  assert.ok(profile.body.user.followersCount >= 1)
+  assert.equal(profile.body.posts.length, 1)
+  assert.ok(profile.body.nextBefore > 0)
+  const profileNext = await api(
+    `/api/users/${state.alice.id}?limit=1&before=${profile.body.nextBefore}`,
+    { token: state.bob.token }
+  )
+  assert.equal(profileNext.body.posts.length, 1)
+  assert.notEqual(profileNext.body.posts[0].id, profile.body.posts[0].id)
+
+  const followers = await api(`/api/users/${state.alice.id}/connections?type=followers`, {
+    token: state.bob.token
+  })
+  assert.equal(followers.status, 200)
+  const bobInFollowers = followers.body.items.find((item) => item.id === state.bob.id)
+  assert.ok(bobInFollowers)
+  assert.equal(bobInFollowers.isSelf, true)
+  const invalidConnections = await api(`/api/users/${state.alice.id}/connections?type=bad`, {
+    token: state.bob.token
+  })
+  assert.equal(invalidConnections.status, 400)
+
+  const authorFeed = await api('/api/feed?q=alice&limit=10', { token: state.bob.token })
+  assert.equal(authorFeed.status, 200)
+  assert.ok(authorFeed.body.items.some((item) => item.author.id === state.alice.id))
+
+  const unfollow = await api(`/api/users/${state.alice.id}/follow`, {
+    method: 'POST',
+    token: state.bob.token
+  })
+  assert.equal(unfollow.body.following, false)
+  assert.ok(unfollow.body.followersCount < follow.body.followersCount)
+  const aliceNotesAfter = await api('/api/notifications?limit=10', { token: state.alice.token })
+  assert.ok(
+    !aliceNotesAfter.body.items.some(
+      (item) => item.type === 'follow' && item.actor.id === state.bob.id
+    )
+  )
+  const followingFeedAfter = await api('/api/feed?scope=following&limit=10', {
+    token: state.bob.token
+  })
+  assert.equal(
+    followingFeedAfter.body.items.some((item) => item.author.id === state.alice.id),
+    false
+  )
+
+  await api('/api/admin/posts/batch', {
+    method: 'POST',
+    token: state.alice.token,
+    json: { ids: [postId], action: 'delete' }
+  })
 })

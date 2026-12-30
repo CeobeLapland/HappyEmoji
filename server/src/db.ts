@@ -449,6 +449,14 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS post_views_by_post ON post_views (post_id);
   CREATE INDEX IF NOT EXISTS comment_likes_by_comment ON comment_likes (comment_id);
   CREATE INDEX IF NOT EXISTS comment_likes_by_user ON comment_likes (user_id);
+  CREATE TABLE IF NOT EXISTS user_follows (
+    follower_id TEXT NOT NULL,
+    following_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (follower_id, following_id)
+  );
+  CREATE INDEX IF NOT EXISTS user_follows_by_following ON user_follows (following_id, created_at);
+  CREATE INDEX IF NOT EXISTS user_follows_by_follower ON user_follows (follower_id, created_at);
 `)
 
 const deviceColumns = db.prepare('PRAGMA table_info(devices)').all() as { name: string }[]

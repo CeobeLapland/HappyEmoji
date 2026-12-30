@@ -23,7 +23,8 @@ import {
   type CommentRow,
   type PostItemRow,
   type PostRow,
-  type ReportRow
+  type ReportRow,
+  type UserRow
 } from '../db.js'
 import { requireUser } from '../auth.js'
 import { broadcast } from '../events.js'
@@ -205,6 +206,7 @@ export function registerCommunityRoutes(app: FastifyInstance): void {
     const query = request.query as {
       q?: string
       tag?: string
+      scope?: string
       before?: string
       offset?: string
       limit?: string
@@ -213,6 +215,7 @@ export function registerCommunityRoutes(app: FastifyInstance): void {
     const viewerId = payload.uid
     const q = String(query.q ?? '').trim().slice(0, 80)
     const tag = String(query.tag ?? '').trim().slice(0, 24)
+    const scope = String(query.scope ?? '').toLowerCase()
     const before = Number(query.before) || 0
     const offset = Math.min(Math.max(Number(query.offset) || 0, 0), 1000)
     const limit = Math.min(Math.max(Number(query.limit) || 12, 1), 30)
@@ -220,9 +223,14 @@ export function registerCommunityRoutes(app: FastifyInstance): void {
 
     let sql = "SELECT * FROM posts WHERE status = 'published'"
     const params: (string | number)[] = []
+    if (scope === 'following') {
+      sql += ' AND user_id IN (SELECT following_id FROM user_follows WHERE follower_id = ?)'
+      params.push(viewerId)
+    }
     if (q) {
-      sql += ' AND (title LIKE ? OR description LIKE ? OR tags LIKE ?)'
-      params.push(`%${q}%`, `%${q}%`, `%${q}%`)
+      sql +=
+        " AND (title LIKE ? OR description LIKE ? OR tags LIKE ? OR user_id IN (SELECT id FROM users WHERE username LIKE ? OR display_name LIKE ?))"
+      params.push(`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`)
     }
     if (tag) {
       sql += ' AND tags LIKE ?'
@@ -275,7 +283,7 @@ export function registerCommunityRoutes(app: FastifyInstance): void {
     if (!payload) return
     const limit = Math.min(
       Math.max(Number((request.query as { limit?: string }).limit) || 16, 1),
-      30
+      100
     )
     const rows = db
       .prepare(
@@ -1004,6 +1012,149 @@ export function registerCommunityRoutes(app: FastifyInstance): void {
     return { ok: true }
   })
 
+  function userSummary(user: UserRow, viewerId: string): Record<string, unknown> {
+    const counts = db
+      .prepare(
+        `SELECT
+           (SELECT COUNT(*) FROM posts WHERE user_id = ? AND status = 'published') AS posts_count,
+           (SELECT COUNT(*) FROM user_follows WHERE following_id = ?) AS followers_count,
+           (SELECT COUNT(*) FROM user_follows WHERE follower_id = ?) AS following_count,
+           EXISTS (
+             SELECT 1 FROM user_follows WHERE follower_id = ? AND following_id = ?
+           ) AS is_following`
+      )
+      .get(user.id, user.id, user.id, viewerId, user.id) as {
+      posts_count: number
+      followers_count: number
+      following_count: number
+      is_following: number
+    }
+    return {
+      id: user.id,
+      username: user.username,
+      displayName: user.display_name,
+      avatar: user.avatar ?? '',
+      bio: user.bio ?? '',
+      role: user.role,
+      createdAt: Number(user.created_at),
+      postsCount: Number(counts.posts_count),
+      followersCount: Number(counts.followers_count),
+      followingCount: Number(counts.following_count),
+      following: Number(counts.is_following) === 1,
+      isSelf: user.id === viewerId
+    }
+  }
+
+  app.get('/api/users/search', async (request, reply) => {
+    const payload = requireUser(request, reply)
+    if (!payload) return
+    const viewer = getUser(payload.uid)
+    if (!viewer) return sendError(reply, 401, 'AUTH_USER_MISSING', '账号不存在')
+    const q = String((request.query as { q?: string }).q ?? '').trim().slice(0, 40)
+    if (!q) return { ok: true, items: [] }
+    const like = `%${q}%`
+    const rows = db
+      .prepare(
+        `SELECT u.* FROM users u
+         WHERE u.disabled = 0 AND (u.username LIKE ? OR u.display_name LIKE ?)
+         ORDER BY CASE WHEN LOWER(u.username) = ? OR LOWER(u.display_name) = ? THEN 0 ELSE 1 END,
+                  (SELECT COUNT(*) FROM user_follows f WHERE f.following_id = u.id) DESC,
+                  u.created_at ASC
+         LIMIT 20`
+      )
+      .all(like, like, q.toLowerCase(), q.toLowerCase()) as UserRow[]
+    return { ok: true, items: rows.map((row) => userSummary(row, viewer.id)) }
+  })
+
+  app.get('/api/users/:id/connections', async (request, reply) => {
+    const payload = requireUser(request, reply)
+    if (!payload) return
+    const viewer = getUser(payload.uid)
+    if (!viewer) return sendError(reply, 401, 'AUTH_USER_MISSING', '账号不存在')
+    const target = getUser(String((request.params as { id?: string }).id ?? ''))
+    if (!target) return sendError(reply, 404, 'USER_NOT_FOUND', '用户不存在')
+    const query = request.query as { type?: string; limit?: string }
+    const type = String(query.type ?? 'followers')
+    if (type !== 'followers' && type !== 'following') {
+      return sendError(reply, 400, 'INVALID_INPUT', 'type 只能是 followers 或 following')
+    }
+    const limit = Math.min(Math.max(Number(query.limit) || 50, 1), 100)
+    const rows = (
+      type === 'followers'
+        ? db
+            .prepare(
+              `SELECT u.* FROM user_follows f
+               JOIN users u ON u.id = f.follower_id
+               WHERE f.following_id = ? AND u.disabled = 0
+               ORDER BY f.created_at DESC LIMIT ?`
+            )
+            .all(target.id, limit)
+        : db
+            .prepare(
+              `SELECT u.* FROM user_follows f
+               JOIN users u ON u.id = f.following_id
+               WHERE f.follower_id = ? AND u.disabled = 0
+               ORDER BY f.created_at DESC LIMIT ?`
+            )
+            .all(target.id, limit)
+    ) as UserRow[]
+    return {
+      ok: true,
+      type,
+      items: rows.map((row) => userSummary(row, viewer.id))
+    }
+  })
+
+  app.post('/api/users/:id/follow', async (request, reply) => {
+    const payload = requireUser(request, reply)
+    if (!payload) return
+    const viewer = getUser(payload.uid)
+    if (!viewer) return sendError(reply, 401, 'AUTH_USER_MISSING', '账号不存在')
+    const target = getUser(String((request.params as { id?: string }).id ?? ''))
+    if (!target || Number(target.disabled) === 1) {
+      return sendError(reply, 404, 'USER_NOT_FOUND', '用户不存在')
+    }
+    if (target.id === viewer.id) {
+      return sendError(reply, 400, 'CANNOT_FOLLOW_SELF', '不能关注自己')
+    }
+    const existing = db
+      .prepare('SELECT 1 FROM user_follows WHERE follower_id = ? AND following_id = ?')
+      .get(viewer.id, target.id)
+    transaction(() => {
+      if (existing) {
+        db.prepare('DELETE FROM user_follows WHERE follower_id = ? AND following_id = ?').run(
+          viewer.id,
+          target.id
+        )
+        db.prepare(
+          "DELETE FROM notifications WHERE user_id = ? AND type = 'follow' AND actor_id = ?"
+        ).run(target.id, viewer.id)
+      } else {
+        db.prepare(
+          'INSERT INTO user_follows (follower_id, following_id, created_at) VALUES (?, ?, ?)'
+        ).run(viewer.id, target.id, Date.now())
+      }
+    })
+    if (!existing) {
+      notifyUser({
+        userId: target.id,
+        type: 'follow',
+        actorId: viewer.id,
+        actorName: viewer.display_name,
+        text: `${viewer.display_name} 关注了你`,
+        dedupe: true
+      })
+    }
+    const followersCount = Number(
+      (
+        db
+          .prepare('SELECT COUNT(*) AS count FROM user_follows WHERE following_id = ?')
+          .get(target.id) as { count: number }
+      ).count
+    )
+    return { ok: true, following: !existing, followersCount }
+  })
+
   app.get('/api/users/:id', async (request, reply) => {
     const payload = requireUser(request, reply)
     if (!payload) return
@@ -1012,11 +1163,22 @@ export function registerCommunityRoutes(app: FastifyInstance): void {
     const target = getUser(String((request.params as { id?: string }).id ?? ''))
     if (!target) return sendError(reply, 404, 'USER_NOT_FOUND', '用户不存在')
 
-    const posts = db
-      .prepare(
-        "SELECT * FROM posts WHERE user_id = ? AND status = 'published' ORDER BY created_at DESC LIMIT 30"
-      )
-      .all(target.id) as PostRow[]
+    const query = request.query as { limit?: string; before?: string }
+    const limit = Math.min(Math.max(Number(query.limit) || 30, 1), 60)
+    const before = Number(query.before) || 0
+    let postSql = "SELECT * FROM posts WHERE user_id = ? AND status = 'published'"
+    const postParams: (string | number)[] = [target.id]
+    if (before > 0) {
+      postSql += ' AND created_at < ?'
+      postParams.push(before)
+    }
+    postSql += ' ORDER BY created_at DESC LIMIT ?'
+    postParams.push(limit + 1)
+    const postRows = db.prepare(postSql).all(...postParams) as PostRow[]
+    const hasMore = postRows.length > limit
+    const pagePosts = hasMore ? postRows.slice(0, limit) : postRows
+    const nextBefore = hasMore ? Number(pagePosts[pagePosts.length - 1].created_at) : null
+
     const stats = db
       .prepare(
         `SELECT COUNT(*) AS posts,
@@ -1026,6 +1188,7 @@ export function registerCommunityRoutes(app: FastifyInstance): void {
          FROM posts WHERE user_id = ? AND status = 'published'`
       )
       .get(target.id) as { posts: number; likes: number; favorites: number; imports: number }
+    const summary = userSummary(target, viewer.id)
 
     return {
       ok: true,
@@ -1037,6 +1200,10 @@ export function registerCommunityRoutes(app: FastifyInstance): void {
         bio: target.bio ?? '',
         role: target.role,
         createdAt: Number(target.created_at),
+        following: Boolean(summary.following),
+        followersCount: Number(summary.followersCount),
+        followingCount: Number(summary.followingCount),
+        isSelf: target.id === viewer.id,
         stats: {
           posts: Number(stats.posts),
           likes: Number(stats.likes),
@@ -1044,7 +1211,8 @@ export function registerCommunityRoutes(app: FastifyInstance): void {
           imports: Number(stats.imports)
         }
       },
-      posts: postSummaries(posts, viewer.id)
+      posts: postSummaries(pagePosts, viewer.id),
+      nextBefore
     }
   })
 }

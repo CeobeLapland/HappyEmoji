@@ -612,6 +612,50 @@ async function main() {
       !commentsAfter.body.items.some((item) => item.id === replyId),
       '删除父评论后回复仍存在'
     )
+
+    const batchPost = await request(
+      '/api/posts',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          title: '冒烟批量管理',
+          tags: ['冒烟批量'],
+          assetHashes: [hash]
+        })
+      },
+      token
+    )
+    assert(batchPost.status === 200, '批量测试帖子发布失败')
+    const batchId = batchPost.body.post.id
+    const tagFiltered = await request(
+      `/api/admin/posts?tag=${encodeURIComponent('冒烟批量')}`,
+      {},
+      token
+    )
+    assert(
+      tagFiltered.body.items.some((item) => item.id === batchId),
+      '管理标签筛选失败'
+    )
+    const batchHidden = await request(
+      '/api/admin/posts/batch',
+      { method: 'POST', body: JSON.stringify({ ids: [batchId], action: 'hidden' }) },
+      token
+    )
+    assert(
+      batchHidden.status === 200 && batchHidden.body.updated === 1,
+      '批量隐藏失败'
+    )
+    const batchDeleted = await request(
+      '/api/admin/posts/batch',
+      { method: 'POST', body: JSON.stringify({ ids: [batchId], action: 'delete' }) },
+      token
+    )
+    assert(
+      batchDeleted.status === 200 && batchDeleted.body.deleted === 1,
+      '批量删除失败'
+    )
+    const batchGone = await request(`/api/posts/${batchId}`, {}, token)
+    assert(batchGone.status === 404, '批量删除后帖子仍存在')
   } else {
     const adminList = await request('/api/admin/posts', {}, token)
     assert(adminList.status === 403, '非管理员不应访问管理列表')
@@ -668,6 +712,20 @@ async function main() {
   )
   assert(!afterSyncDelete.body.hashes.includes(hash), '删除后 hash 索引仍包含资产')
 
+  let cleanup = 'kept'
+  if (process.env.SMOKE_KEEP !== '1') {
+    try {
+      const removed = await request(
+        '/api/me',
+        { method: 'DELETE', body: JSON.stringify({ password }) },
+        token
+      )
+      cleanup = removed.status === 200 && removed.body?.ok ? 'done' : `failed:${removed.status}`
+    } catch {
+      cleanup = 'failed'
+    }
+  }
+
   console.log(
     JSON.stringify(
       {
@@ -676,6 +734,7 @@ async function main() {
         hash,
         role: isAdmin ? 'admin' : 'user',
         revision: afterRestore.body.revision,
+        cleanup,
         checks: [
           'register',
           'upload',
@@ -707,8 +766,9 @@ async function main() {
           isAdmin ? 'admin-hide' : 'admin-denied',
           isAdmin ? 'admin-stats' : 'admin-stats-denied',
           ...(isAdmin
-            ? ['admin-report', 'admin-review', 'admin-restore', 'admin-comment-delete']
-            : [])
+            ? ['admin-report', 'admin-review', 'admin-restore', 'admin-comment-delete', 'admin-batch']
+            : []),
+          ...(cleanup === 'done' ? ['cleanup-account'] : [])
         ]
       },
       null,

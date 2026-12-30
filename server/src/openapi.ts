@@ -36,8 +36,8 @@ const ROUTES: RouteDoc[] = [
 
   // 社区
   { method: 'post', path: '/api/posts', tag: 'community', summary: '发布合集或选中资产为帖子（支持先审后发）', body: '{ title, description?, tags?, collectionId?, assetHashes? }' },
-  { method: 'get', path: '/api/feed', tag: 'community', summary: '社区 Feed：最新 / 热门（时间衰减）/ 搜索 / 标签', query: [['q', '关键词'], ['tag', '标签'], ['sort', 'latest | popular'], ['before', '最新排序游标'], ['offset', '热门排序分页'], ['limit', '每页条数']] },
-  { method: 'get', path: '/api/tags/popular', tag: 'community', summary: '热门标签统计' },
+  { method: 'get', path: '/api/feed', tag: 'community', summary: '社区 Feed：最新 / 热门（时间衰减）/ 关注的人 / 搜索帖子或作者 / 标签', query: [['q', '帖子标题、描述、标签或作者用户名 / 昵称'], ['tag', '标签'], ['scope', 'following = 只看已关注作者的公开帖'], ['sort', 'latest | popular'], ['before', '最新 / 关注排序游标'], ['offset', '热门排序分页'], ['limit', '每页条数']] },
+  { method: 'get', path: '/api/tags/popular', tag: 'community', summary: '热门标签统计', query: [['limit', '返回条数，默认 16，最大 100']] },
   { method: 'get', path: '/api/posts/{id}', tag: 'community', summary: '帖子详情（含图片列表，按用户去重累计浏览量）' },
   { method: 'patch', path: '/api/posts/{id}', tag: 'community', summary: '编辑帖子标题 / 描述 / 标签', body: '{ title, description?, tags? }' },
   { method: 'delete', path: '/api/posts/{id}', tag: 'community', summary: '删除帖子（作者或管理员）' },
@@ -55,7 +55,10 @@ const ROUTES: RouteDoc[] = [
   { method: 'get', path: '/api/my/posts', tag: 'community', summary: '我发布的帖子（含待审 / 隐藏）' },
   { method: 'get', path: '/api/my/favorites', tag: 'community', summary: '我收藏的公开帖子' },
   { method: 'get', path: '/api/posts/{id}/package', tag: 'community', summary: '下载帖子整包 zip 用于导入（通知作者导入数）' },
-  { method: 'get', path: '/api/users/{id}', tag: 'community', summary: '作者公开主页：资料、统计与公开帖子' },
+  { method: 'get', path: '/api/users/search', tag: 'community', summary: '按用户名 / 昵称搜索用户（返回关注 / 粉丝数与是否已关注）', query: [['q', '关键词']] },
+  { method: 'get', path: '/api/users/{id}', tag: 'community', summary: '用户公开主页：资料、统计、关注 / 粉丝数与公开帖子', query: [['limit', '每页帖子数，默认 30，最大 60'], ['before', '帖子游标']] },
+  { method: 'post', path: '/api/users/{id}/follow', tag: 'community', summary: '关注 / 取消关注用户（切换，不能关注自己；新关注给作者发 follow 通知）' },
+  { method: 'get', path: '/api/users/{id}/connections', tag: 'community', summary: '用户的粉丝或关注列表', query: [['type', 'followers | following'], ['limit', '默认 50，最大 100']] },
 
   // 通知
   { method: 'get', path: '/api/notifications', tag: 'notifications', summary: '通知列表与未读数', query: [['before', '按时间游标翻页'], ['limit', '每页条数，默认 20']] },
@@ -63,10 +66,11 @@ const ROUTES: RouteDoc[] = [
   { method: 'post', path: '/api/notifications/read', tag: 'notifications', summary: '标记通知已读（不传 ids 表示全部已读）', body: '{ ids? }' },
 
   // 管理
-  { method: 'get', path: '/api/admin/posts', tag: 'admin', summary: '管理端帖子列表（按状态 / 关键词筛选）', query: [['status', 'published | pending | hidden'], ['q', '关键词'], ['before', '游标'], ['limit', '每页条数']] },
+  { method: 'get', path: '/api/admin/posts', tag: 'admin', summary: '管理端帖子列表（按状态 / 关键词 / 标签筛选）', query: [['status', 'published | pending | hidden'], ['q', '关键词'], ['tag', '标签'], ['before', '游标'], ['limit', '每页条数']] },
+  { method: 'post', path: '/api/admin/posts/batch', tag: 'admin', summary: '批量公开 / 隐藏 / 删除帖子（最多 200 条，删除同时清理帖子快照目录）', body: '{ ids, action: published | hidden | delete }' },
   { method: 'post', path: '/api/admin/posts/{id}/status', tag: 'admin', summary: '修改帖子状态（published / pending / hidden）', body: '{ status }' },
   { method: 'delete', path: '/api/admin/comments/{id}', tag: 'admin', summary: '删除评论及其子孙回复' },
-  { method: 'get', path: '/api/admin/settings', tag: 'admin', summary: '读取管理设置（先审后发、注册开关 / 邀请码 / 人数上限 / 新用户配额）' },
+  { method: 'get', path: '/api/admin/settings', tag: 'admin', summary: '读取管理设置（先审后发、注册开关 / 邀请码 / 人数上限 / 新用户配额、全局默认配额）' },
   { method: 'post', path: '/api/admin/settings', tag: 'admin', summary: '更新管理设置（字段均可选，只更新传入项）', body: '{ postReview?, registrationOpen?, registrationInvite?, registrationLimit?, newUserQuotaBytes? }' },
   { method: 'get', path: '/api/admin/stats', tag: 'admin', summary: '管理统计（用户 / 资产 / 帖子 / 评论 / 举报 / blob / 磁盘余量 / 进程内存）' },
   { method: 'get', path: '/api/admin/reports', tag: 'admin', summary: '举报列表', query: [['status', 'open | resolved | all'], ['limit', '每页条数'], ['offset', '偏移']] },

@@ -77,6 +77,39 @@ export function saveLibraryViewMode(value: LibraryViewMode): void {
   window.localStorage.setItem(LIBRARY_VIEW_MODE_KEY, value)
 }
 
+export type CommunityViewMode = 'grid' | 'list'
+
+const COMMUNITY_VIEW_MODE_KEY = 'happyemoji:community-view-mode'
+const COMMUNITY_CARD_SIZE_KEY = 'happyemoji:community-card-size'
+export const COMMUNITY_CARD_SIZE_MIN = 180
+export const COMMUNITY_CARD_SIZE_MAX = 420
+export const COMMUNITY_CARD_SIZE_DEFAULT = 280
+
+export function readCommunityViewMode(): CommunityViewMode {
+  return window.localStorage.getItem(COMMUNITY_VIEW_MODE_KEY) === 'list' ? 'list' : 'grid'
+}
+
+export function saveCommunityViewMode(value: CommunityViewMode): void {
+  window.localStorage.setItem(COMMUNITY_VIEW_MODE_KEY, value)
+}
+
+export function readCommunityCardSize(): number {
+  const value = Number(window.localStorage.getItem(COMMUNITY_CARD_SIZE_KEY))
+  if (!Number.isFinite(value)) return COMMUNITY_CARD_SIZE_DEFAULT
+  return Math.min(
+    COMMUNITY_CARD_SIZE_MAX,
+    Math.max(COMMUNITY_CARD_SIZE_MIN, Math.round(value))
+  )
+}
+
+export function saveCommunityCardSize(value: number): void {
+  const clamped = Math.min(
+    COMMUNITY_CARD_SIZE_MAX,
+    Math.max(COMMUNITY_CARD_SIZE_MIN, Math.round(value))
+  )
+  window.localStorage.setItem(COMMUNITY_CARD_SIZE_KEY, String(clamped))
+}
+
 export type ListColumnKey =
   | 'tags'
   | 'collections'

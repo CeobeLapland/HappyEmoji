@@ -104,6 +104,13 @@ export type CommunityAdminStats = {
   postItems: number
   blobCount: number
   blobBytes: number
+  diskFreeBytes?: number
+  diskTotalBytes?: number
+  storageWarning?: boolean
+  storageCritical?: boolean
+  processRssBytes?: number
+  processHeapUsedBytes?: number
+  uptimeSeconds?: number
 }
 
 export type CommunityFeedResult = {
@@ -134,6 +141,7 @@ export async function fetchCommunityFeed(
   params: {
     q?: string
     tag?: string
+    scope?: 'following'
     before?: number
     offset?: number
     limit?: number
@@ -143,6 +151,7 @@ export async function fetchCommunityFeed(
   const search = new URLSearchParams()
   if (params.q?.trim()) search.set('q', params.q.trim())
   if (params.tag?.trim()) search.set('tag', params.tag.trim())
+  if (params.scope === 'following') search.set('scope', 'following')
   if (params.before && params.before > 0) search.set('before', String(params.before))
   if (params.offset && params.offset > 0) search.set('offset', String(params.offset))
   if (params.limit) search.set('limit', String(params.limit))
@@ -219,7 +228,7 @@ export async function fetchPopularCommunityTags(
 ): Promise<CommunityTag[]> {
   const payload = await requestJson<{ ok: true; items: CommunityTag[] }>(
     session.server,
-    `/api/tags/popular?limit=${Math.max(1, Math.min(30, limit))}`,
+    `/api/tags/popular?limit=${Math.max(1, Math.min(100, limit))}`,
     { token: session.token }
   )
   return Array.isArray(payload.items) ? payload.items : []
@@ -229,6 +238,7 @@ export async function fetchAdminCommunityPosts(
   session: CloudSession,
   params: {
     q?: string
+    tag?: string
     status?: 'published' | 'pending' | 'hidden'
     before?: number
     limit?: number
@@ -236,6 +246,7 @@ export async function fetchAdminCommunityPosts(
 ): Promise<CommunityFeedResult> {
   const search = new URLSearchParams()
   if (params.q?.trim()) search.set('q', params.q.trim())
+  if (params.tag?.trim()) search.set('tag', params.tag.trim())
   if (params.status) search.set('status', params.status)
   if (params.before && params.before > 0) search.set('before', String(params.before))
   if (params.limit) search.set('limit', String(params.limit))
@@ -249,6 +260,27 @@ export async function fetchAdminCommunityPosts(
     items: Array.isArray(payload.items) ? payload.items : [],
     nextBefore: Number(payload.nextBefore) || null,
     nextOffset: null
+  }
+}
+
+export async function batchAdminCommunityPosts(
+  session: CloudSession,
+  ids: string[],
+  action: 'published' | 'hidden' | 'delete'
+): Promise<{ updated: number; deleted: number }> {
+  const payload = await requestJson<{
+    ok: true
+    updated: number
+    deleted: number
+  }>(session.server, '/api/admin/posts/batch', {
+    method: 'POST',
+    token: session.token,
+    contentType: 'application/json',
+    body: JSON.stringify({ ids, action })
+  })
+  return {
+    updated: Number(payload.updated) || 0,
+    deleted: Number(payload.deleted) || 0
   }
 }
 
@@ -418,14 +450,31 @@ export async function resolveAdminReport(
   )
 }
 
+export type CommunityAdminSettings = {
+  postReview: boolean
+  registrationOpen: boolean
+  registrationInvite: string
+  registrationLimit: number
+  newUserQuotaBytes: number
+  defaultQuotaBytes: number
+}
+
 export async function fetchAdminSettings(
   session: CloudSession
-): Promise<{ postReview: boolean }> {
-  return requestJson<{ ok: true; postReview: boolean }>(
+): Promise<CommunityAdminSettings> {
+  const payload = await requestJson<{ ok: true } & Partial<CommunityAdminSettings>>(
     session.server,
     '/api/admin/settings',
     { token: session.token }
   )
+  return {
+    postReview: Boolean(payload.postReview),
+    registrationOpen: payload.registrationOpen !== false,
+    registrationInvite: payload.registrationInvite ?? '',
+    registrationLimit: Number(payload.registrationLimit) || 0,
+    newUserQuotaBytes: Number(payload.newUserQuotaBytes) || 0,
+    defaultQuotaBytes: Number(payload.defaultQuotaBytes) || 0
+  }
 }
 
 export async function fetchAdminStats(
@@ -440,14 +489,26 @@ export async function fetchAdminStats(
 
 export async function updateAdminSettings(
   session: CloudSession,
-  postReview: boolean
-): Promise<void> {
-  await requestJson<{ ok: true }>(session.server, '/api/admin/settings', {
-    method: 'POST',
-    token: session.token,
-    contentType: 'application/json',
-    body: JSON.stringify({ postReview })
-  })
+  patch: Partial<Omit<CommunityAdminSettings, 'defaultQuotaBytes'>>
+): Promise<CommunityAdminSettings> {
+  const payload = await requestJson<{ ok: true } & Partial<CommunityAdminSettings>>(
+    session.server,
+    '/api/admin/settings',
+    {
+      method: 'POST',
+      token: session.token,
+      contentType: 'application/json',
+      body: JSON.stringify(patch)
+    }
+  )
+  return {
+    postReview: Boolean(payload.postReview),
+    registrationOpen: payload.registrationOpen !== false,
+    registrationInvite: payload.registrationInvite ?? '',
+    registrationLimit: Number(payload.registrationLimit) || 0,
+    newUserQuotaBytes: Number(payload.newUserQuotaBytes) || 0,
+    defaultQuotaBytes: Number(payload.defaultQuotaBytes) || 0
+  }
 }
 
 async function fetchBlob(session: CloudSession, path: string): Promise<Blob> {
@@ -537,6 +598,7 @@ export type CommunityNotification = {
     | 'comment_like'
     | 'mention'
     | 'appeal_result'
+    | 'follow'
     | 'system'
   actor: { id: string; name: string }
   postId: string
@@ -602,22 +664,99 @@ export type CommunityUserProfile = {
   bio: string
   role: string
   createdAt: number
+  following: boolean
+  followersCount: number
+  followingCount: number
+  isSelf: boolean
   stats: { posts: number; likes: number; favorites: number; imports: number }
+}
+
+export type CommunityUserSummary = {
+  id: string
+  username: string
+  displayName: string
+  avatar: string
+  bio: string
+  role: string
+  createdAt: number
+  postsCount: number
+  followersCount: number
+  followingCount: number
+  following: boolean
+  isSelf: boolean
 }
 
 export async function fetchCommunityUser(
   session: CloudSession,
-  userId: string
-): Promise<{ user: CommunityUserProfile; posts: CommunityPost[] }> {
+  userId: string,
+  params: { limit?: number; before?: number } = {}
+): Promise<{ user: CommunityUserProfile; posts: CommunityPost[]; nextBefore: number | null }> {
+  const search = new URLSearchParams()
+  if (params.limit) search.set('limit', String(params.limit))
+  if (params.before && params.before > 0) search.set('before', String(params.before))
+  const query = search.toString()
   const payload = await requestJson<{
     ok: true
     user: CommunityUserProfile
     posts: CommunityPost[]
-  }>(session.server, `/api/users/${encodeURIComponent(userId)}`, { token: session.token })
+    nextBefore?: number | null
+  }>(session.server, `/api/users/${encodeURIComponent(userId)}${query ? `?${query}` : ''}`, {
+    token: session.token
+  })
   return {
     user: payload.user,
-    posts: Array.isArray(payload.posts) ? payload.posts : []
+    posts: Array.isArray(payload.posts) ? payload.posts : [],
+    nextBefore: Number(payload.nextBefore) || null
   }
+}
+
+export async function searchCommunityUsers(
+  session: CloudSession,
+  q: string
+): Promise<CommunityUserSummary[]> {
+  const keyword = q.trim()
+  if (!keyword) return []
+  const payload = await requestJson<{ ok: true; items: CommunityUserSummary[] }>(
+    session.server,
+    `/api/users/search?q=${encodeURIComponent(keyword)}`,
+    { token: session.token }
+  )
+  return Array.isArray(payload.items) ? payload.items : []
+}
+
+export async function followCommunityUser(
+  session: CloudSession,
+  userId: string
+): Promise<{ following: boolean; followersCount: number }> {
+  const payload = await requestJson<{
+    ok: true
+    following: boolean
+    followersCount: number
+  }>(session.server, `/api/users/${encodeURIComponent(userId)}/follow`, {
+    method: 'POST',
+    token: session.token
+  })
+  return {
+    following: Boolean(payload.following),
+    followersCount: Number(payload.followersCount) || 0
+  }
+}
+
+export async function fetchCommunityConnections(
+  session: CloudSession,
+  userId: string,
+  type: 'followers' | 'following',
+  limit = 50
+): Promise<CommunityUserSummary[]> {
+  const payload = await requestJson<{ ok: true; items: CommunityUserSummary[] }>(
+    session.server,
+    `/api/users/${encodeURIComponent(userId)}/connections?type=${type}&limit=${Math.min(
+      100,
+      Math.max(1, limit)
+    )}`,
+    { token: session.token }
+  )
+  return Array.isArray(payload.items) ? payload.items : []
 }
 
 export type CommunityAdminUser = {
@@ -632,6 +771,8 @@ export type CommunityAdminUser = {
   assetCount: number
   postCount: number
   lastSeenAt: number | null
+  quotaBytes?: number
+  usedBytes?: number
   isSelf: boolean
 }
 
@@ -694,6 +835,24 @@ export async function resetAdminUserPassword(
     contentType: 'application/json',
     body: JSON.stringify({ newPassword })
   })
+}
+
+export async function setAdminUserQuota(
+  session: CloudSession,
+  userId: string,
+  quotaBytes: number
+): Promise<number> {
+  const payload = await requestJson<{ ok: true; quotaBytes: number }>(
+    session.server,
+    `/api/admin/users/${userId}/quota`,
+    {
+      method: 'POST',
+      token: session.token,
+      contentType: 'application/json',
+      body: JSON.stringify({ quotaBytes })
+    }
+  )
+  return Number(payload.quotaBytes) || 0
 }
 
 export type CommunityAdminLog = {

@@ -10,7 +10,8 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "npm run build && node --test test/api.test.mjs test/ai.test.mjs",
     "smoke": "node scripts/smoke.mjs",
-    "loadtest": "node scripts/loadtest.mjs"
+    "loadtest": "node scripts/loadtest.mjs",
+    "admin": "node scripts/admin.mjs"
   },
   "dependencies": {
     "@fastify/cors": "^11.1.0",

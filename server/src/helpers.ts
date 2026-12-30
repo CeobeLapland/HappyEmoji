@@ -114,6 +114,11 @@ export const postStatusSchema = z.object({
   status: z.enum(['published', 'pending', 'hidden'])
 })
 
+export const adminPostBatchSchema = z.object({
+  ids: z.array(z.string().min(1).max(80)).min(1).max(200),
+  action: z.enum(['published', 'hidden', 'delete'])
+})
+
 export const reportCreateSchema = z.object({
   reason: z.enum(['illegal', 'adult', 'ads', 'copyright', 'other']),
   detail: z.string().trim().max(500).default('')
@@ -407,6 +412,7 @@ export function getAdminSettings(): {
   registrationInvite: string
   registrationLimit: number
   newUserQuotaBytes: number
+  defaultQuotaBytes: number
 } {
   const policy = getRegistrationPolicy()
   return {
@@ -414,7 +420,8 @@ export function getAdminSettings(): {
     registrationOpen: policy.open,
     registrationInvite: policy.invite,
     registrationLimit: policy.limit,
-    newUserQuotaBytes: policy.newUserQuotaBytes
+    newUserQuotaBytes: policy.newUserQuotaBytes,
+    defaultQuotaBytes: config.storageQuotaBytes
   }
 }
 
@@ -687,6 +694,7 @@ export function notifyUser(input: {
     | 'comment_like'
     | 'mention'
     | 'appeal_result'
+    | 'follow'
     | 'system'
   actorId?: string
   actorName?: string

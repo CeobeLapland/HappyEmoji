@@ -13,12 +13,14 @@ import { hashPassword } from '../auth.js'
 import { broadcast } from '../events.js'
 import {
   adminPasswordSchema,
+  adminPostBatchSchema,
   adminQuotaSchema,
   adminRoleSchema,
   adminSettingsSchema,
   adminStatusSchema,
   appealResolveSchema,
   commentThreadIds,
+  deletePostRows,
   getAdminSettings,
   getPost,
   logAdmin,
@@ -26,6 +28,7 @@ import {
   parseZod,
   postStatusSchema,
   postSummaries,
+  removePostBlobs,
   reportResolveSchema,
   reportTargetInfo,
   requireAdmin,
@@ -40,11 +43,13 @@ export function registerAdminRoutes(app: FastifyInstance): void {
     if (!admin) return
     const query = request.query as {
       q?: string
+      tag?: string
       status?: string
       before?: string
       limit?: string
     }
     const q = String(query.q ?? '').trim().slice(0, 80)
+    const tag = String(query.tag ?? '').trim().slice(0, 24)
     const status = String(query.status ?? '').trim()
     const before = Number(query.before) || 0
     const limit = Math.min(Math.max(Number(query.limit) || 20, 1), 30)
@@ -56,8 +61,13 @@ export function registerAdminRoutes(app: FastifyInstance): void {
       params.push(status)
     }
     if (q) {
-      sql += ' AND (title LIKE ? OR description LIKE ? OR tags LIKE ?)'
-      params.push(`%${q}%`, `%${q}%`, `%${q}%`)
+      sql +=
+        " AND (title LIKE ? OR description LIKE ? OR tags LIKE ? OR user_id IN (SELECT id FROM users WHERE username LIKE ? OR display_name LIKE ?))"
+      params.push(`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`)
+    }
+    if (tag) {
+      sql += ' AND tags LIKE ?'
+      params.push(`%"${tag}"%`)
     }
     if (before > 0) {
       sql += ' AND created_at < ?'
@@ -74,6 +84,61 @@ export function registerAdminRoutes(app: FastifyInstance): void {
       items: postSummaries(rows, admin.id),
       nextBefore
     }
+  })
+
+  app.post('/api/admin/posts/batch', async (request, reply) => {
+    const admin = requireAdmin(request, reply)
+    if (!admin) return
+    const body = parseZod(adminPostBatchSchema, request.body, reply)
+    if (!body) return
+    const ids = Array.from(new Set(body.ids))
+    const posts = ids
+      .map((id) => getPost(id))
+      .filter((post): post is PostRow => Boolean(post))
+    if (posts.length === 0) {
+      return { ok: true, action: body.action, updated: 0, deleted: 0 }
+    }
+
+    if (body.action === 'delete') {
+      transaction(() => {
+        for (const post of posts) deletePostRows(post)
+      })
+      for (const post of posts) removePostBlobs(post.id)
+      logAdmin(
+        admin,
+        'post.batch_delete',
+        'post',
+        posts
+          .slice(0, 10)
+          .map((post) => post.id)
+          .join(','),
+        `批量删除 ${posts.length} 条帖子：${posts
+          .slice(0, 5)
+          .map((post) => `《${post.title}》`)
+          .join('、')}${posts.length > 5 ? ' 等' : ''}`
+      )
+      return { ok: true, action: 'delete', updated: 0, deleted: posts.length }
+    }
+
+    const now = Date.now()
+    transaction(() => {
+      const update = db.prepare('UPDATE posts SET status = ?, updated_at = ? WHERE id = ?')
+      for (const post of posts) update.run(body.action, now, post.id)
+    })
+    logAdmin(
+      admin,
+      'post.batch_status',
+      'post',
+      posts
+        .slice(0, 10)
+        .map((post) => post.id)
+        .join(','),
+      `批量将 ${posts.length} 条帖子设为 ${body.action}`
+    )
+    if (body.action === 'published') {
+      broadcast('post', { count: posts.length, ids: posts.map((post) => post.id) })
+    }
+    return { ok: true, action: body.action, updated: posts.length, deleted: 0 }
   })
 
   app.post('/api/admin/posts/:id/status', async (request, reply) => {
