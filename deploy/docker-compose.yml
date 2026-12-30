@@ -31,6 +31,7 @@ services:
       - ./nginx/https.conf.template:/etc/nginx/templates-src/https.conf.template:ro
       - ./certbot/conf:/etc/letsencrypt:ro
       - ./certbot/www:/var/www/certbot:ro
+      - nginx_cache:/var/cache/nginx
     command:
       - /bin/sh
       - -c
@@ -64,3 +65,6 @@ services:
           certbot renew --webroot -w /var/www/certbot --quiet
           sleep 12h & wait $$!
         done
+
+volumes:
+  nginx_cache:

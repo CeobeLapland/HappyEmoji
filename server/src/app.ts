@@ -1,6 +1,7 @@
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify'
 import cors from '@fastify/cors'
 import { config } from './config.js'
+import { publishDueScheduledPosts } from './helpers.js'
 import { openApiSpec, renderDocsHtml } from './openapi.js'
 import { registerAuthRoutes } from './routes/auth.js'
 import { registerSyncRoutes } from './routes/sync.js'
@@ -55,6 +56,21 @@ export async function buildApp(
   registerEventRoutes(app)
   // 同源托管网页端（放最后，/api、/docs、/share 等已注册路由优先匹配）
   registerWebRoutes(app)
+
+  // 定时发布调度：启动即检查一次，之后按间隔轮询；unref 避免阻止进程退出
+  const runScheduler = (): void => {
+    try {
+      publishDueScheduledPosts()
+    } catch (error) {
+      app.log.error(error, 'scheduled publish failed')
+    }
+  }
+  runScheduler()
+  const schedulerTimer = setInterval(runScheduler, Math.max(200, config.schedulerIntervalMs))
+  schedulerTimer.unref?.()
+  app.addHook('onClose', async () => {
+    clearInterval(schedulerTimer)
+  })
 
   app.setNotFoundHandler((request, reply) => {
     const pathname = (request.raw.url ?? '/').split('?')[0]

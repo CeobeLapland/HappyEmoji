@@ -62,6 +62,8 @@ export const config = {
   aiModel: (process.env.AI_MODEL ?? '').trim(),
   aiRateLimit: numberFromEnv('AI_RATE_LIMIT', 30),
   aiTimeoutMs: numberFromEnv('AI_TIMEOUT_MS', 180000),
+  // 定时发布调度轮询间隔（毫秒，测试可调小）
+  schedulerIntervalMs: numberFromEnv('SCHEDULER_INTERVAL_MS', 30000),
   comfyUiBaseUrl: (process.env.COMFYUI_BASE_URL ?? 'http://127.0.0.1:8188')
     .trim()
     .replace(/\/+$/, ''),

@@ -1,11 +1,18 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import {
   ArrowLeft,
+  BadgeCheck,
   Bell,
+  BellOff,
+  BellRing,
+  CalendarClock,
+  CalendarRange,
   Check,
   CheckSquare,
   ChevronDown,
+  Clock,
   Compass,
+  Copy,
   Download,
   Eye,
   EyeOff,
@@ -14,14 +21,23 @@ import {
   Flag,
   Heart,
   LayoutGrid,
+  Layers,
   Link,
   List,
   MessageCircle,
   Pencil,
+  Pin,
+  PinOff,
   Plus,
+  QrCode,
+  RefreshCw,
+  Rows3,
+  Save,
   Search,
+  Send,
   Shield,
   SlidersHorizontal,
+  Sparkles,
   Square,
   Star,
   Tag,
@@ -30,15 +46,19 @@ import {
   X,
   ZoomIn
 } from 'lucide-react'
+import qrcode from 'qrcode-generator'
 import { avatarInitial, isImageAvatar } from '../lib/avatar'
 import { restoreBackup } from '../lib/backup'
 import {
   addCommunityComment,
   appealCommunityPost,
   batchAdminCommunityPosts,
+  buildCommunityShareText,
   createCommunityPost,
+  createFollowGroup,
   deleteCommunityComment,
   deleteCommunityPost,
+  deleteFollowGroup,
   downloadCommunityPackage,
   fetchAdminAppeals,
   fetchAdminCommunityPosts,
@@ -50,24 +70,34 @@ import {
   fetchCommunityComments,
   fetchCommunityConnections,
   fetchCommunityCover,
+  fetchCommunityDiscover,
   fetchCommunityFeed,
   fetchCommunityItem,
+  fetchCommunityNotificationPrefs,
   fetchCommunityNotifications,
   fetchCommunityPost,
   fetchCommunityUnread,
   fetchCommunityUser,
+  fetchFollowGroups,
+  EMPTY_NOTIFICATION_UNREAD,
+  DEFAULT_NOTIFICATION_PREFS,
   fetchMyCommunityFavorites,
   fetchMyCommunityPosts,
   fetchPopularCommunityTags,
   followCommunityUser,
   markCommunityNotificationsRead,
+  pinAdminCommunityPost,
+  publishCommunityDraft,
   reportCommunityComment,
   reportCommunityPost,
   resetAdminUserPassword,
   resolveAdminAppeal,
   resolveAdminReport,
+  saveCommunityNotificationPrefs,
+  scheduleCommunityPost,
   searchCommunityUsers,
   setAdminUserDisabled,
+  setAdminUserOfficial,
   setAdminUserQuota,
   setAdminUserRole,
   setCommunityPostStatus,
@@ -75,6 +105,7 @@ import {
   toggleCommunityFavorite,
   toggleCommunityLike,
   updateAdminSettings,
+  updateCommunityFollowPrefs,
   updateCommunityPost,
   uploadCommunityCover,
   type CommunityAdminAppeal,
@@ -82,7 +113,12 @@ import {
   type CommunityAdminSettings,
   type CommunityAdminUser,
   type CommunityComment,
+  type CommunityDiscover,
+  type CommunityFollowGroup,
   type CommunityNotification,
+  type CommunityNotificationGroup,
+  type CommunityNotificationPrefs,
+  type CommunityNotificationUnread,
   type CommunityPost,
   type CommunityPostDetail,
   type CommunityReport,
@@ -97,10 +133,15 @@ import { useLibrary } from '../lib/library'
 import {
   COMMUNITY_CARD_SIZE_MAX,
   COMMUNITY_CARD_SIZE_MIN,
+  COMMUNITY_COVER_RATIO_OPTIONS,
+  communityCoverRatioCss,
   readCommunityCardSize,
+  readCommunityCoverRatio,
   readCommunityViewMode,
   saveCommunityCardSize,
+  saveCommunityCoverRatio,
   saveCommunityViewMode,
+  type CommunityCoverRatio,
   type CommunityViewMode
 } from '../lib/prefs'
 import { subscribeRealtime } from '../lib/realtime'
@@ -132,6 +173,21 @@ function renderCommentContent(content: string) {
   )
 }
 
+const NOTIFY_FILTERS: { value: 'all' | CommunityNotificationGroup; label: string }[] = [
+  { value: 'all', label: '全部' },
+  { value: 'comments', label: '评论回复' },
+  { value: 'likes', label: '赞与收藏' },
+  { value: 'follows', label: '关注' },
+  { value: 'system', label: '系统' }
+]
+
+function notificationGroupOf(type: string): CommunityNotificationGroup {
+  if (type === 'comment' || type === 'reply' || type === 'mention') return 'comments'
+  if (type === 'follow' || type === 'follow_post') return 'follows'
+  if (type === 'report_result' || type === 'appeal_result' || type === 'system') return 'system'
+  return 'likes'
+}
+
 const REPORT_REASONS: { value: CommunityReportReason; label: string }[] = [
   { value: 'illegal', label: '违法违规' },
   { value: 'adult', label: '色情低俗' },
@@ -150,6 +206,111 @@ function formatSize(bytes: number): string {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
   if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`
   return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`
+}
+
+function dateInputValue(timestamp: number): string {
+  const date = new Date(timestamp)
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+  return `${date.getFullYear()}-${month}-${day}`
+}
+
+function parseDateBoundary(value: string, endOfDay = false): number {
+  if (!value) return 0
+  const parsed = new Date(
+    `${value}T${endOfDay ? '23:59:59.999' : '00:00:00.000'}`
+  ).getTime()
+  return Number.isFinite(parsed) ? parsed : 0
+}
+
+function formatDateRange(from: number, to: number): string {
+  if (!from && !to) return ''
+  const start = from ? dateInputValue(from) : '最早'
+  const end = to ? dateInputValue(to) : '至今'
+  return `${start} ~ ${end}`
+}
+
+function groupNameOf(groups: CommunityFollowGroup[], groupId?: string | null): string {
+  if (!groupId) return ''
+  return groups.find((group) => group.id === groupId)?.name ?? ''
+}
+
+function toDateTimeLocal(timestamp: number): string {
+  const date = new Date(timestamp)
+  const pad = (value: number) => String(value).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(
+    date.getHours()
+  )}:${pad(date.getMinutes())}`
+}
+
+function fromDateTimeLocal(value: string): number {
+  if (!value) return 0
+  const parsed = new Date(value).getTime()
+  return Number.isFinite(parsed) ? parsed : 0
+}
+
+function makeQrSvg(text: string): string {
+  const qr = qrcode(0, 'M')
+  qr.addData(text)
+  qr.make()
+  return qr.createSvgTag({ cellSize: 5, margin: 2, scalable: true })
+}
+
+function AuthorBadges({ author }: { author: { role?: string; official?: boolean } }) {
+  if (author.official) {
+    return (
+      <span className="community-official-badge" title="官方账号">
+        <BadgeCheck size={11} />
+        官方
+      </span>
+    )
+  }
+  if (author.role === 'admin') {
+    return <span className="community-role-badge">管理员</span>
+  }
+  return null
+}
+
+type CommentSort = 'oldest' | 'newest' | 'hot'
+
+const COMMENT_SORT_OPTIONS: { value: CommentSort; label: string }[] = [
+  { value: 'oldest', label: '最早' },
+  { value: 'newest', label: '最新' },
+  { value: 'hot', label: '最热' }
+]
+
+const MINE_STATUS_OPTIONS: {
+  value: 'all' | 'published' | 'pending' | 'hidden' | 'draft' | 'scheduled'
+  label: string
+}[] = [
+  { value: 'all', label: '全部' },
+  { value: 'published', label: '公开' },
+  { value: 'pending', label: '待审核' },
+  { value: 'hidden', label: '已隐藏' },
+  { value: 'draft', label: '草稿' },
+  { value: 'scheduled', label: '定时发布' }
+]
+
+type MineStatusFilter = 'all' | 'published' | 'pending' | 'hidden' | 'draft' | 'scheduled'
+
+type FeedTab =
+  | 'latest'
+  | 'popular'
+  | 'official'
+  | 'discover'
+  | 'following'
+  | 'favorites'
+  | 'mine'
+  | 'admin'
+  | 'reports'
+
+type FeedFilterExtra = {
+  author?: string
+  from?: number
+  to?: number
+  group?: string
+  series?: string
+  mineStatus?: MineStatusFilter
 }
 
 function AuthorAvatar({
@@ -302,10 +463,21 @@ export default function CommunityPage({ onOpenProfile }: Props) {
   const [error, setError] = useState('')
   const [query, setQuery] = useState('')
   const [activeQuery, setActiveQuery] = useState('')
-  const [feedTab, setFeedTab] = useState<
-    'latest' | 'popular' | 'following' | 'favorites' | 'mine' | 'admin' | 'reports'
-  >('latest')
+  const [feedTab, setFeedTab] = useState<FeedTab>('latest')
   const [activeTag, setActiveTag] = useState('')
+  const [activeSeries, setActiveSeries] = useState('')
+  const [authorFilter, setAuthorFilter] = useState('')
+  const [fromDate, setFromDate] = useState('')
+  const [toDate, setToDate] = useState('')
+  const [filterPanelOpen, setFilterPanelOpen] = useState(false)
+  const [mineStatus, setMineStatus] = useState<MineStatusFilter>('all')
+  const [discover, setDiscover] = useState<CommunityDiscover | null>(null)
+  const [discoverLoading, setDiscoverLoading] = useState(false)
+  const [activeGroup, setActiveGroup] = useState('')
+  const [followGroups, setFollowGroups] = useState<CommunityFollowGroup[]>([])
+  const [groupPanelOpen, setGroupPanelOpen] = useState(false)
+  const [newGroupName, setNewGroupName] = useState('')
+  const [groupBusy, setGroupBusy] = useState(false)
   const [popularTags, setPopularTags] = useState<CommunityTag[]>([])
   const [coverUrls, setCoverUrls] = useState<Record<string, string>>({})
   const [brokenCovers, setBrokenCovers] = useState<Record<string, boolean>>({})
@@ -314,10 +486,12 @@ export default function CommunityPage({ onOpenProfile }: Props) {
   const [authorLoading, setAuthorLoading] = useState(false)
   const [communityView, setCommunityView] = useState<CommunityViewMode>(() => readCommunityViewMode())
   const [cardMinWidth, setCardMinWidth] = useState(() => readCommunityCardSize())
+  const [coverRatio, setCoverRatio] = useState<CommunityCoverRatio>(() => readCommunityCoverRatio())
   const [tagPanelOpen, setTagPanelOpen] = useState(false)
   const [tagSearch, setTagSearch] = useState('')
   const [cardDeleteConfirm, setCardDeleteConfirm] = useState<string | null>(null)
   const [cardBusyId, setCardBusyId] = useState<string | null>(null)
+  const [cardImportId, setCardImportId] = useState<string | null>(null)
   const [selectedAdminIds, setSelectedAdminIds] = useState<string[]>([])
   const [adminBulkBusy, setAdminBulkBusy] = useState(false)
   const [adminBulkConfirmDelete, setAdminBulkConfirmDelete] = useState(false)
@@ -358,6 +532,9 @@ export default function CommunityPage({ onOpenProfile }: Props) {
   const [comments, setComments] = useState<CommunityComment[]>([])
   const [commentText, setCommentText] = useState('')
   const [replyTo, setReplyTo] = useState<{ id: string; name: string } | null>(null)
+  const [commentSort, setCommentSort] = useState<CommentSort>('oldest')
+  const [expandedThreads, setExpandedThreads] = useState<Record<string, boolean>>({})
+  const [expandedComments, setExpandedComments] = useState<Record<string, boolean>>({})
   const commentInputRef = useRef<HTMLInputElement>(null)
   const [commentBusy, setCommentBusy] = useState(false)
   const [referencing, setReferencing] = useState(false)
@@ -365,6 +542,9 @@ export default function CommunityPage({ onOpenProfile }: Props) {
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [statusBusy, setStatusBusy] = useState(false)
   const [shareBusy, setShareBusy] = useState(false)
+  const [shareOpen, setShareOpen] = useState(false)
+  const [scheduleInput, setScheduleInput] = useState('')
+  const [scheduleBusy, setScheduleBusy] = useState(false)
   const [commentDeleting, setCommentDeleting] = useState<string | null>(null)
   const [commentLiking, setCommentLiking] = useState<string | null>(null)
   const [appealOpen, setAppealOpen] = useState(false)
@@ -374,7 +554,9 @@ export default function CommunityPage({ onOpenProfile }: Props) {
   const [editTitle, setEditTitle] = useState('')
   const [editDescription, setEditDescription] = useState('')
   const [editTags, setEditTags] = useState('')
+  const [editSeries, setEditSeries] = useState('')
   const [savingEdit, setSavingEdit] = useState(false)
+  const [publishingDraft, setPublishingDraft] = useState(false)
 
   const [publishOpen, setPublishOpen] = useState(false)
   const [publishMode, setPublishMode] = useState<'collection' | 'assets'>('collection')
@@ -383,6 +565,8 @@ export default function CommunityPage({ onOpenProfile }: Props) {
   const [publishTitle, setPublishTitle] = useState('')
   const [publishDescription, setPublishDescription] = useState('')
   const [publishTags, setPublishTags] = useState('')
+  const [publishSeries, setPublishSeries] = useState('')
+  const [publishScheduleAt, setPublishScheduleAt] = useState('')
   const [publishing, setPublishing] = useState(false)
 
   const [unreadCount, setUnreadCount] = useState(0)
@@ -390,6 +574,18 @@ export default function CommunityPage({ onOpenProfile }: Props) {
   const [notifications, setNotifications] = useState<CommunityNotification[]>([])
   const [notifyLoading, setNotifyLoading] = useState(false)
   const [notifyNextBefore, setNotifyNextBefore] = useState<number | null>(null)
+  const [notifyFilter, setNotifyFilter] = useState<'all' | CommunityNotificationGroup>('all')
+  const [notifyUnreadOnly, setNotifyUnreadOnly] = useState(false)
+  const [notifyUnreadByGroup, setNotifyUnreadByGroup] =
+    useState<CommunityNotificationUnread>(EMPTY_NOTIFICATION_UNREAD)
+  const [notifyPrefs, setNotifyPrefs] = useState<CommunityNotificationPrefs>(
+    DEFAULT_NOTIFICATION_PREFS
+  )
+  const [notifyPrefsDraft, setNotifyPrefsDraft] = useState<CommunityNotificationPrefs>(
+    DEFAULT_NOTIFICATION_PREFS
+  )
+  const [notifyPrefsOpen, setNotifyPrefsOpen] = useState(false)
+  const [notifyPrefsBusy, setNotifyPrefsBusy] = useState(false)
   const [feedNotice, setFeedNotice] = useState(false)
 
   const [authorView, setAuthorView] = useState<{
@@ -401,6 +597,7 @@ export default function CommunityPage({ onOpenProfile }: Props) {
   const [profileConnections, setProfileConnections] = useState<CommunityUserSummary[]>([])
   const [profileConnectionsLoading, setProfileConnectionsLoading] = useState(false)
   const [profileFollowingBusy, setProfileFollowingBusy] = useState(false)
+  const [profilePrefBusy, setProfilePrefBusy] = useState(false)
   const [profileConnectionBusy, setProfileConnectionBusy] = useState<string | null>(null)
   const [profileLoadingMore, setProfileLoadingMore] = useState(false)
   const [userSearchResults, setUserSearchResults] = useState<CommunityUserSummary[]>([])
@@ -428,6 +625,9 @@ export default function CommunityPage({ onOpenProfile }: Props) {
   const coverLoadingRef = useRef(new Set<string>())
   const postImageUrlsRef = useRef(new Map<string, string>())
   const feedScrollRef = useRef(0)
+  const notifyScrollRef = useRef(0)
+  const notifyReturnRef = useRef(false)
+  const notifyRequestRef = useRef(0)
   const authorRequestRef = useRef(0)
   const connectionsRequestRef = useRef(0)
   const profileReturnRef = useRef<{
@@ -442,6 +642,7 @@ export default function CommunityPage({ onOpenProfile }: Props) {
   const showFeedControls =
     feedTab === 'latest' ||
     feedTab === 'popular' ||
+    feedTab === 'official' ||
     feedTab === 'following' ||
     feedTab === 'favorites' ||
     feedTab === 'mine' ||
@@ -453,6 +654,16 @@ export default function CommunityPage({ onOpenProfile }: Props) {
   }, [popularTags, tagSearch])
   const adminAllSelected =
     feed.length > 0 && feed.every((item) => selectedAdminIds.includes(item.id))
+  const notifyMuteCount = (
+    ['comments', 'likes', 'follows', 'system'] as CommunityNotificationGroup[]
+  ).filter((group) => notifyPrefs.muted[group]).length
+  const hasNotifyPrefs = notifyMuteCount > 0 || notifyPrefs.dnd.enabled
+  const hasAuthorTimeFilter = Boolean(authorFilter.trim() || fromDate || toDate || activeSeries)
+  const shareUrl = cloudSession && post ? `${cloudSession.server}/share/${post.id}` : ''
+  const shareQrSvg = useMemo(
+    () => (shareOpen && shareUrl ? makeQrSvg(shareUrl) : ''),
+    [shareOpen, shareUrl]
+  )
 
   const commentThreads = useMemo(() => {
     const byId = new Map(comments.map((comment) => [comment.id, comment]))
@@ -479,8 +690,18 @@ export default function CommunityPage({ onOpenProfile }: Props) {
         replies.set(root.id, list)
       }
     }
+    roots.sort((a, b) => {
+      if (commentSort === 'newest') return b.createdAt - a.createdAt
+      if (commentSort === 'hot') {
+        return b.likeCount - a.likeCount || a.createdAt - b.createdAt
+      }
+      return a.createdAt - b.createdAt
+    })
+    for (const list of replies.values()) {
+      list.sort((a, b) => a.createdAt - b.createdAt)
+    }
     return { roots, replies }
-  }, [comments])
+  }, [comments, commentSort])
 
   async function loadPopularTags(): Promise<void> {
     const session = cloudSession
@@ -560,7 +781,7 @@ export default function CommunityPage({ onOpenProfile }: Props) {
       }
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [notifyOpen, cloudSession?.server, cloudSession?.token])
+  }, [notifyOpen, notifyFilter, notifyUnreadOnly, cloudSession?.server, cloudSession?.token])
 
   useEffect(() => {
     if (feedTab !== 'admin' || !isAdmin) return
@@ -576,6 +797,10 @@ export default function CommunityPage({ onOpenProfile }: Props) {
       if (event.key !== 'Escape') return
       if (previewImage) {
         setPreviewImage(null)
+        return
+      }
+      if (notifyOpen) {
+        closeNotifications()
         return
       }
       if (reportOpen) {
@@ -595,18 +820,35 @@ export default function CommunityPage({ onOpenProfile }: Props) {
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [previewImage, reportOpen, reportSubmitting, authorView, authorLoading, publishOpen, publishing, tagPanelOpen])
+  }, [
+    previewImage,
+    notifyOpen,
+    reportOpen,
+    reportSubmitting,
+    authorView,
+    authorLoading,
+    publishOpen,
+    publishing,
+    tagPanelOpen
+  ])
 
   async function loadFeed(
     reset: boolean,
     keyword = activeQuery,
-    tab = feedTab,
+    tab: FeedTab = feedTab,
     adminFilter: 'all' | 'published' | 'pending' | 'hidden' = adminStatus,
-    tag = activeTag
+    tag = activeTag,
+    extra: FeedFilterExtra = {}
   ): Promise<void> {
-    if (tab === 'reports') return
+    if (tab === 'reports' || tab === 'discover') return
     const session = cloudSession
     if (!session) return
+    const author = (extra.author ?? authorFilter).trim()
+    const from = extra.from ?? parseDateBoundary(fromDate)
+    const to = extra.to ?? parseDateBoundary(toDate, true)
+    const group = extra.group ?? activeGroup
+    const series = (extra.series ?? activeSeries).trim()
+    const statusFilter = extra.mineStatus ?? mineStatus
     if (reset) {
       setLoadingFeed(true)
       setError('')
@@ -637,12 +879,30 @@ export default function CommunityPage({ onOpenProfile }: Props) {
           )
         }
         if (tag) items = items.filter((item) => item.tags.includes(tag))
+        if (tab === 'mine' && statusFilter !== 'all') {
+          items = items.filter((item) => (item.status ?? 'published') === statusFilter)
+        }
+        if (author) {
+          const needle = author.toLowerCase()
+          items = items.filter(
+            (item) =>
+              item.author.id === author ||
+              item.author.displayName.toLowerCase().includes(needle)
+          )
+        }
+        if (from > 0) items = items.filter((item) => item.createdAt >= from)
+        if (to > 0) items = items.filter((item) => item.createdAt <= to)
+        if (series) items = items.filter((item) => (item.series ?? '') === series)
         next = null
       } else if (tab === 'admin') {
         const result = await fetchAdminCommunityPosts(session, {
           q: keyword,
           tag: tag || undefined,
           status: adminFilter === 'all' ? undefined : adminFilter,
+          author: author || undefined,
+          series: series || undefined,
+          from: from > 0 ? from : undefined,
+          to: to > 0 ? to : undefined,
           before: reset ? undefined : nextBefore ?? undefined,
           limit: 20
         })
@@ -652,14 +912,25 @@ export default function CommunityPage({ onOpenProfile }: Props) {
         const result = await fetchCommunityFeed(session, {
           q: keyword,
           tag: tag || undefined,
-          scope: tab === 'following' ? 'following' : undefined,
+          scope:
+            tab === 'following' ? 'following' : tab === 'official' ? 'official' : undefined,
+          group: tab === 'following' && group ? group : undefined,
+          author: author || undefined,
+          series: series || undefined,
+          from: from > 0 ? from : undefined,
+          to: to > 0 ? to : undefined,
           before:
             tab === 'latest' || tab === 'following'
               ? reset
                 ? undefined
                 : nextBefore ?? undefined
               : undefined,
-          offset: tab === 'popular' ? (reset ? undefined : nextOffset ?? undefined) : undefined,
+          offset:
+            tab === 'popular' || tab === 'official'
+              ? reset
+                ? undefined
+                : nextOffset ?? undefined
+              : undefined,
           limit: 12,
           sort: tab === 'popular' ? 'popular' : 'latest'
         })
@@ -693,19 +964,60 @@ export default function CommunityPage({ onOpenProfile }: Props) {
     }
   }
 
-  function chooseFeedTab(
-    tab: 'latest' | 'popular' | 'following' | 'favorites' | 'mine' | 'admin' | 'reports'
-  ): void {
+  function chooseFeedTab(tab: FeedTab): void {
     setFeedTab(tab)
     setError('')
     setNotifyOpen(false)
     setTagPanelOpen(false)
     if (tab === 'admin') setAdminView('overview')
+    if (tab === 'following') void loadFollowGroups()
+    if (tab === 'discover') {
+      void loadDiscover()
+      return
+    }
     if (tab === 'reports') {
       void loadReports(true)
       return
     }
     void loadFeed(true, activeQuery, tab, adminStatus, activeTag)
+  }
+
+  async function loadDiscover(): Promise<void> {
+    const session = cloudSession
+    if (!session) {
+      setDiscover(null)
+      return
+    }
+    setDiscoverLoading(true)
+    try {
+      setDiscover(await fetchCommunityDiscover(session, 12))
+    } catch (discoverError) {
+      notify(discoverError instanceof Error ? discoverError.message : '社区发现加载失败')
+    } finally {
+      setDiscoverLoading(false)
+    }
+  }
+
+  function browseSeries(series: string): void {
+    const value = series.trim()
+    if (!value) return
+    if (selectedPostId) closePost()
+    setActiveSeries(value)
+    setTagPanelOpen(false)
+    setFilterPanelOpen(false)
+    const targetTab: FeedTab =
+      feedTab === 'reports' || feedTab === 'discover' || feedTab === 'admin'
+        ? 'latest'
+        : feedTab
+    setFeedTab(targetTab)
+    setError('')
+    void loadFeed(true, activeQuery, targetTab, adminStatus, activeTag, { series: value })
+  }
+
+  function clearSeries(): void {
+    setActiveSeries('')
+    if (feedTab === 'reports' || feedTab === 'discover') return
+    void loadFeed(true, activeQuery, feedTab, adminStatus, activeTag, { series: '' })
   }
 
   function browseTag(tag: string): void {
@@ -716,7 +1028,8 @@ export default function CommunityPage({ onOpenProfile }: Props) {
     setQuery('')
     setActiveQuery('')
     setTagPanelOpen(false)
-    const targetTab = feedTab === 'reports' ? 'latest' : feedTab
+    const targetTab: FeedTab =
+      feedTab === 'reports' || feedTab === 'discover' ? 'latest' : feedTab
     setFeedTab(targetTab)
     setError('')
     void loadFeed(true, '', targetTab, adminStatus, value)
@@ -734,11 +1047,24 @@ export default function CommunityPage({ onOpenProfile }: Props) {
     setUserSearchResults([])
     setUserSearchLoading(false)
     setActiveTag('')
+    setActiveSeries('')
     setTagPanelOpen(false)
-    const targetTab = feedTab === 'reports' ? 'latest' : feedTab
+    setAuthorFilter('')
+    setFromDate('')
+    setToDate('')
+    setFilterPanelOpen(false)
+    if (feedTab === 'mine') setMineStatus('all')
+    const targetTab: FeedTab =
+      feedTab === 'reports' || feedTab === 'discover' ? 'latest' : feedTab
     setFeedTab(targetTab)
     setError('')
-    void loadFeed(true, '', targetTab, adminStatus, '')
+    void loadFeed(true, '', targetTab, adminStatus, '', {
+      author: '',
+      from: 0,
+      to: 0,
+      series: '',
+      mineStatus: 'all'
+    })
   }
 
   function chooseCommunityView(mode: CommunityViewMode): void {
@@ -750,6 +1076,132 @@ export default function CommunityPage({ onOpenProfile }: Props) {
     const next = Math.min(COMMUNITY_CARD_SIZE_MAX, Math.max(COMMUNITY_CARD_SIZE_MIN, size))
     setCardMinWidth(next)
     saveCommunityCardSize(next)
+  }
+
+  function chooseCommunityCoverRatio(value: CommunityCoverRatio): void {
+    setCoverRatio(value)
+    saveCommunityCoverRatio(value)
+  }
+
+  function applyFeedFilters(): void {
+    setFilterPanelOpen(false)
+    const targetTab = feedTab === 'reports' ? 'latest' : feedTab
+    if (feedTab === 'reports') setFeedTab('latest')
+    void loadFeed(true, activeQuery, targetTab)
+  }
+
+  function clearAuthorTimeFilters(): void {
+    setAuthorFilter('')
+    setFromDate('')
+    setToDate('')
+    const targetTab = feedTab === 'reports' ? 'latest' : feedTab
+    if (feedTab === 'reports') setFeedTab('latest')
+    void loadFeed(true, activeQuery, targetTab, adminStatus, activeTag, {
+      author: '',
+      from: 0,
+      to: 0
+    })
+  }
+
+  function applyQuickRange(days: number): void {
+    if (days <= 0) {
+      setFromDate('')
+      setToDate('')
+      const targetTab = feedTab === 'reports' ? 'latest' : feedTab
+      if (feedTab === 'reports') setFeedTab('latest')
+      void loadFeed(true, activeQuery, targetTab, adminStatus, activeTag, { from: 0, to: 0 })
+      return
+    }
+    const fromTs = Date.now() - days * 24 * 60 * 60 * 1000
+    setFromDate(dateInputValue(fromTs))
+    setToDate('')
+    const targetTab = feedTab === 'reports' ? 'latest' : feedTab
+    if (feedTab === 'reports') setFeedTab('latest')
+    void loadFeed(true, activeQuery, targetTab, adminStatus, activeTag, {
+      from: fromTs,
+      to: 0
+    })
+  }
+
+  function chooseMineStatus(status: MineStatusFilter): void {
+    setMineStatus(status)
+    if (feedTab === 'mine') {
+      void loadFeed(true, activeQuery, 'mine', adminStatus, activeTag, { mineStatus: status })
+    }
+  }
+
+  async function loadFollowGroups(): Promise<void> {
+    const session = cloudSession
+    if (!session) {
+      setFollowGroups([])
+      return
+    }
+    try {
+      const groups = await fetchFollowGroups(session)
+      setFollowGroups(groups)
+      if (activeGroup && !groups.some((group) => group.id === activeGroup)) {
+        setActiveGroup('')
+      }
+    } catch {
+      // 分组加载失败不阻塞关注流
+    }
+  }
+
+  function chooseFollowGroup(groupId: string): void {
+    setActiveGroup(groupId)
+    if (feedTab === 'following') {
+      void loadFeed(true, activeQuery, 'following', adminStatus, activeTag, { group: groupId })
+    }
+  }
+
+  async function submitCreateGroup(): Promise<void> {
+    const session = cloudSession
+    const name = newGroupName.trim()
+    if (!session || groupBusy) return
+    if (!name) {
+      notify('请输入分组名称')
+      return
+    }
+    setGroupBusy(true)
+    try {
+      const created = await createFollowGroup(session, name)
+      setFollowGroups((current) => [...current, created])
+      setNewGroupName('')
+      notify(`已创建分组「${created.name}」`)
+    } catch (groupError) {
+      notify(groupError instanceof Error ? groupError.message : '创建分组失败')
+    } finally {
+      setGroupBusy(false)
+    }
+  }
+
+  async function removeFollowGroup(group: CommunityFollowGroup): Promise<void> {
+    const session = cloudSession
+    if (!session || groupBusy) return
+    setGroupBusy(true)
+    try {
+      await deleteFollowGroup(session, group.id)
+      setFollowGroups((current) => current.filter((item) => item.id !== group.id))
+      setProfileConnections((current) =>
+        current.map((item) => (item.groupId === group.id ? { ...item, groupId: null } : item))
+      )
+      setAuthorView((current) =>
+        current && current.user.groupId === group.id
+          ? { ...current, user: { ...current.user, groupId: null } }
+          : current
+      )
+      if (activeGroup === group.id) {
+        setActiveGroup('')
+        if (feedTab === 'following') {
+          void loadFeed(true, activeQuery, 'following', adminStatus, activeTag, { group: '' })
+        }
+      }
+      notify(`已删除分组「${group.name}」，里面的关注已移到未分组`)
+    } catch (groupError) {
+      notify(groupError instanceof Error ? groupError.message : '删除分组失败')
+    } finally {
+      setGroupBusy(false)
+    }
   }
 
   async function loadReports(reset: boolean): Promise<void> {
@@ -1023,14 +1475,22 @@ export default function CommunityPage({ onOpenProfile }: Props) {
     }
     setAdminBulkBusy(true)
     try {
-      const result = await batchAdminCommunityPosts(session, selectedAdminIds, action)
-      const count = action === 'delete' ? result.deleted : result.updated
+      // 服务端单次上限 1000 条，这里按 500 条自动分批，选得再多也能处理完
+      const BATCH_CHUNK = 500
+      let count = 0
+      let notFound = 0
+      for (let index = 0; index < selectedAdminIds.length; index += BATCH_CHUNK) {
+        const chunk = selectedAdminIds.slice(index, index + BATCH_CHUNK)
+        const result = await batchAdminCommunityPosts(session, chunk, action)
+        count += action === 'delete' ? result.deleted : result.updated
+        notFound += result.notFound
+      }
       notify(
-        action === 'delete'
+        (action === 'delete'
           ? `已删除 ${count} 条帖子`
           : action === 'published'
             ? `已公开 ${count} 条帖子`
-            : `已隐藏 ${count} 条帖子`
+            : `已隐藏 ${count} 条帖子`) + (notFound > 0 ? `（${notFound} 条已不存在）` : '')
       )
       setSelectedAdminIds([])
       setAdminBulkConfirmDelete(false)
@@ -1133,34 +1593,128 @@ export default function CommunityPage({ onOpenProfile }: Props) {
     )
   }
 
-  async function loadNotificationsPage(reset: boolean): Promise<void> {
+  async function loadNotificationsPage(
+    reset: boolean,
+    options: { filter?: 'all' | CommunityNotificationGroup; unreadOnly?: boolean } = {}
+  ): Promise<void> {
     const session = cloudSession
-    if (!session || notifyLoading) return
+    if (!session) return
+    if (!reset && notifyLoading) return
+    const requestId = notifyRequestRef.current + 1
+    notifyRequestRef.current = requestId
+    const filter = options.filter ?? notifyFilter
+    const unreadOnly = options.unreadOnly ?? notifyUnreadOnly
     setNotifyLoading(true)
+    if (reset) setNotifications([])
     try {
       const result = await fetchCommunityNotifications(session, {
         before: reset ? undefined : notifyNextBefore ?? undefined,
-        limit: 20
+        limit: 30,
+        group: filter === 'all' ? undefined : filter,
+        unreadOnly
       })
-      setNotifications((current) => (reset ? result.items : [...current, ...result.items]))
+      if (notifyRequestRef.current !== requestId) return
+      setNotifications((current) => {
+        if (reset) return result.items
+        const existing = new Set(current.map((item) => item.id))
+        return [...current, ...result.items.filter((item) => !existing.has(item.id))]
+      })
       setUnreadCount(result.unread)
+      setNotifyUnreadByGroup(result.unreadByGroup)
       setNotifyNextBefore(result.nextBefore)
     } catch (notifyError) {
+      if (notifyRequestRef.current !== requestId) return
       notify(notifyError instanceof Error ? notifyError.message : '通知加载失败')
     } finally {
-      setNotifyLoading(false)
+      if (notifyRequestRef.current === requestId) setNotifyLoading(false)
+    }
+  }
+
+  async function loadNotificationPrefs(syncDraft = false): Promise<void> {
+    const session = cloudSession
+    if (!session) return
+    try {
+      const prefs = await fetchCommunityNotificationPrefs(session)
+      setNotifyPrefs(prefs)
+      if (syncDraft) setNotifyPrefsDraft(prefs)
+    } catch {
+      // 读取失败时沿用默认偏好
+    }
+  }
+
+  function toggleNotifyPrefsPanel(): void {
+    const next = !notifyPrefsOpen
+    setNotifyPrefsOpen(next)
+    if (next) {
+      setNotifyPrefsDraft({
+        muted: { ...notifyPrefs.muted },
+        dnd: { ...notifyPrefs.dnd }
+      })
+      void loadNotificationPrefs(true)
+    }
+  }
+
+  async function saveNotifyPrefs(): Promise<void> {
+    const session = cloudSession
+    if (!session || notifyPrefsBusy) return
+    const { start, end } = notifyPrefsDraft.dnd
+    if (!/^\d{2}:\d{2}$/.test(start) || !/^\d{2}:\d{2}$/.test(end)) {
+      notify('免打扰时间格式应为 HH:MM')
+      return
+    }
+    if (notifyPrefsDraft.dnd.enabled && start === end) {
+      notify('免打扰开始和结束时间不能相同')
+      return
+    }
+    setNotifyPrefsBusy(true)
+    try {
+      const saved = await saveCommunityNotificationPrefs(session, notifyPrefsDraft)
+      setNotifyPrefs(saved)
+      setNotifyPrefsDraft(saved)
+      notify('通知偏好已保存')
+    } catch (prefsError) {
+      notify(prefsError instanceof Error ? prefsError.message : '通知偏好保存失败')
+    } finally {
+      setNotifyPrefsBusy(false)
     }
   }
 
   async function openNotifications(): Promise<void> {
     const session = cloudSession
     if (!session) return
-    if (notifyOpen) {
-      setNotifyOpen(false)
-      return
-    }
+    const scrollElement = communityScrollElement()
+    if (scrollElement) notifyScrollRef.current = scrollElement.scrollTop
+    setNotifyFilter('all')
+    setNotifyUnreadOnly(false)
+    setNotifyPrefsOpen(false)
     setNotifyOpen(true)
-    await loadNotificationsPage(true)
+    void loadNotificationsPage(true, { filter: 'all', unreadOnly: false })
+    void loadNotificationPrefs(true)
+    window.requestAnimationFrame(() => {
+      const container = communityScrollElement()
+      if (container) container.scrollTop = 0
+    })
+  }
+
+  function closeNotifications(): void {
+    setNotifyOpen(false)
+    window.requestAnimationFrame(() => {
+      const container = communityScrollElement()
+      if (container) container.scrollTop = notifyScrollRef.current
+    })
+  }
+
+  function chooseNotifyFilter(filter: 'all' | CommunityNotificationGroup): void {
+    setNotifyFilter(filter)
+    setNotifyNextBefore(null)
+    void loadNotificationsPage(true, { filter })
+  }
+
+  function toggleNotifyUnreadOnly(): void {
+    const next = !notifyUnreadOnly
+    setNotifyUnreadOnly(next)
+    setNotifyNextBefore(null)
+    void loadNotificationsPage(true, { unreadOnly: next })
   }
 
   async function loadMoreNotifications(): Promise<void> {
@@ -1172,9 +1726,40 @@ export default function CommunityPage({ onOpenProfile }: Props) {
     const session = cloudSession
     if (!session) return
     try {
-      const unread = await markCommunityNotificationsRead(session)
-      setUnreadCount(unread)
+      const result = await markCommunityNotificationsRead(session)
+      setUnreadCount(result.unread)
+      setNotifyUnreadByGroup(result.unreadByGroup)
+      if (notifyUnreadOnly) {
+        void loadNotificationsPage(true)
+        return
+      }
       setNotifications((list) => list.map((item) => ({ ...item, read: true })))
+      notify('全部通知已标为已读')
+    } catch (readError) {
+      notify(readError instanceof Error ? readError.message : '操作失败')
+    }
+  }
+
+  async function markNotifyGroupRead(): Promise<void> {
+    const session = cloudSession
+    if (!session || notifyFilter === 'all') {
+      await markAllRead()
+      return
+    }
+    try {
+      const result = await markCommunityNotificationsRead(session, undefined, notifyFilter)
+      setUnreadCount(result.unread)
+      setNotifyUnreadByGroup(result.unreadByGroup)
+      if (notifyUnreadOnly) {
+        void loadNotificationsPage(true)
+        return
+      }
+      setNotifications((list) =>
+        list.map((item) =>
+          notificationGroupOf(item.type) === notifyFilter ? { ...item, read: true } : item
+        )
+      )
+      notify('该分类的通知已标为已读')
     } catch (readError) {
       notify(readError instanceof Error ? readError.message : '操作失败')
     }
@@ -1185,8 +1770,9 @@ export default function CommunityPage({ onOpenProfile }: Props) {
     if (!session) return
     if (!note.read) {
       try {
-        const unread = await markCommunityNotificationsRead(session, [note.id])
-        setUnreadCount(unread)
+        const result = await markCommunityNotificationsRead(session, [note.id])
+        setUnreadCount(result.unread)
+        setNotifyUnreadByGroup(result.unreadByGroup)
         setNotifications((list) =>
           list.map((item) => (item.id === note.id ? { ...item, read: true } : item))
         )
@@ -1194,17 +1780,20 @@ export default function CommunityPage({ onOpenProfile }: Props) {
         // 已读失败不阻塞跳转
       }
     }
-    setNotifyOpen(false)
     if (note.type === 'follow' && note.actor?.id) {
+      notifyReturnRef.current = true
+      setNotifyOpen(false)
       await openAuthor(note.actor.id)
       return
     }
     if (note.postId) {
+      notifyReturnRef.current = true
+      setNotifyOpen(false)
       setAuthorView(null)
       await openPost(note.postId)
-    } else {
-      notify('原帖子已删除')
+      return
     }
+    notify('原帖子已删除')
   }
 
   async function openAuthor(userId: string): Promise<void> {
@@ -1230,6 +1819,7 @@ export default function CommunityPage({ onOpenProfile }: Props) {
       if (authorRequestRef.current !== requestId) return
       setAuthorView(result)
       void loadCovers(result.posts)
+      void loadFollowGroups()
       window.requestAnimationFrame(() => {
         const container = communityScrollElement()
         if (container) container.scrollTop = 0
@@ -1251,6 +1841,7 @@ export default function CommunityPage({ onOpenProfile }: Props) {
     setProfileConnections([])
     setProfileConnectionsLoading(false)
     setProfileFollowingBusy(false)
+    setProfilePrefBusy(false)
     setProfileConnectionBusy(null)
     setProfileLoadingMore(false)
     if (!selectedPostId) {
@@ -1263,7 +1854,17 @@ export default function CommunityPage({ onOpenProfile }: Props) {
 
   function backFromProfile(): void {
     profileReturnRef.current = null
+    const fromNotify = notifyReturnRef.current
+    notifyReturnRef.current = false
     closeAuthor()
+    if (fromNotify) {
+      setNotifyOpen(true)
+      void loadNotificationsPage(true)
+      window.requestAnimationFrame(() => {
+        const container = communityScrollElement()
+        if (container) container.scrollTop = 0
+      })
+    }
   }
 
   function openPostFromProfile(postId: string): void {
@@ -1289,7 +1890,9 @@ export default function CommunityPage({ onOpenProfile }: Props) {
               user: {
                 ...current.user,
                 following: result.following,
-                followersCount: result.followersCount
+                followersCount: result.followersCount,
+                notifyPosts: result.notifyPosts,
+                groupId: result.groupId
               }
             }
           : current
@@ -1297,15 +1900,117 @@ export default function CommunityPage({ onOpenProfile }: Props) {
       setProfileConnections((current) =>
         current.map((item) =>
           item.id === authorView.user.id
-            ? { ...item, following: result.following, followersCount: result.followersCount }
+            ? {
+                ...item,
+                following: result.following,
+                followersCount: result.followersCount,
+                notifyPosts: result.notifyPosts,
+                groupId: result.groupId
+              }
             : item
         )
       )
-      notify(result.following ? '已关注' : '已取消关注')
+      notify(result.following ? '已关注，可在旁边设置新帖提醒和分组' : '已取消关注')
+      void loadFollowGroups()
     } catch (followError) {
       notify(followError instanceof Error ? followError.message : '操作失败')
     } finally {
       setProfileFollowingBusy(false)
+    }
+  }
+
+  async function updateProfileFollowPrefs(patch: {
+    notifyPosts?: boolean
+    groupId?: string | null
+  }): Promise<void> {
+    const session = cloudSession
+    if (!session || !authorView || authorView.user.isSelf || !authorView.user.following) return
+    if (profilePrefBusy) return
+    setProfilePrefBusy(true)
+    try {
+      const result = await updateCommunityFollowPrefs(session, authorView.user.id, patch)
+      setAuthorView((current) =>
+        current && current.user.id === authorView.user.id
+          ? {
+              ...current,
+              user: {
+                ...current.user,
+                notifyPosts: result.notifyPosts,
+                groupId: result.groupId
+              }
+            }
+          : current
+      )
+      setProfileConnections((current) =>
+        current.map((item) =>
+          item.id === authorView.user.id
+            ? { ...item, notifyPosts: result.notifyPosts, groupId: result.groupId }
+            : item
+        )
+      )
+      if (patch.notifyPosts !== undefined) {
+        notify(result.notifyPosts ? '已开启 TA 的新帖提醒' : '已关闭 TA 的新帖提醒')
+      } else {
+        notify(
+          result.groupId
+            ? `已移到分组「${groupNameOf(followGroups, result.groupId) || '新分组'}」`
+            : '已移到未分组'
+        )
+      }
+      void loadFollowGroups()
+    } catch (prefError) {
+      notify(prefError instanceof Error ? prefError.message : '关注设置保存失败')
+    } finally {
+      setProfilePrefBusy(false)
+    }
+  }
+
+  async function assignConnectionGroup(
+    user: CommunityUserSummary,
+    groupId: string
+  ): Promise<void> {
+    const session = cloudSession
+    if (!session || profileConnectionBusy) return
+    setProfileConnectionBusy(user.id)
+    try {
+      const result = await updateCommunityFollowPrefs(session, user.id, {
+        groupId: groupId || null
+      })
+      setProfileConnections((current) =>
+        current.map((item) =>
+          item.id === user.id ? { ...item, groupId: result.groupId } : item
+        )
+      )
+      void loadFollowGroups()
+    } catch (groupError) {
+      notify(groupError instanceof Error ? groupError.message : '分组保存失败')
+    } finally {
+      setProfileConnectionBusy(null)
+    }
+  }
+
+  async function toggleConnectionNotify(user: CommunityUserSummary): Promise<void> {
+    const session = cloudSession
+    if (!session || profileConnectionBusy) return
+    setProfileConnectionBusy(user.id)
+    try {
+      const result = await updateCommunityFollowPrefs(session, user.id, {
+        notifyPosts: user.notifyPosts === false
+      })
+      setProfileConnections((current) =>
+        current.map((item) =>
+          item.id === user.id ? { ...item, notifyPosts: result.notifyPosts } : item
+        )
+      )
+      notify(
+        result.notifyPosts
+          ? `已开启 @${user.username} 的新帖提醒`
+          : `已关闭 @${user.username} 的新帖提醒`
+      )
+    } catch (prefError) {
+      notify(prefError instanceof Error ? prefError.message : '关注设置保存失败')
+    } finally {
+      setProfileConnectionBusy(null)
     }
   }
 
@@ -1319,14 +2024,26 @@ export default function CommunityPage({ onOpenProfile }: Props) {
       setProfileConnections((current) =>
         current.map((item) =>
           item.id === target.id
-            ? { ...item, following: result.following, followersCount: result.followersCount }
+            ? {
+                ...item,
+                following: result.following,
+                followersCount: result.followersCount,
+                notifyPosts: result.notifyPosts,
+                groupId: result.groupId
+              }
             : item
         )
       )
       setUserSearchResults((current) =>
         current.map((item) =>
           item.id === target.id
-            ? { ...item, following: result.following, followersCount: result.followersCount }
+            ? {
+                ...item,
+                following: result.following,
+                followersCount: result.followersCount,
+                notifyPosts: result.notifyPosts,
+                groupId: result.groupId
+              }
             : item
         )
       )
@@ -1344,6 +2061,7 @@ export default function CommunityPage({ onOpenProfile }: Props) {
             : current
         )
       }
+      void loadFollowGroups()
     } catch (followError) {
       notify(followError instanceof Error ? followError.message : '操作失败')
     } finally {
@@ -1595,7 +2313,7 @@ export default function CommunityPage({ onOpenProfile }: Props) {
     const keyword = query.trim()
     setActiveQuery(keyword)
     void loadUserSearch(keyword)
-    if (feedTab === 'reports') {
+    if (feedTab === 'reports' || feedTab === 'discover') {
       setFeedTab('latest')
       void loadFeed(true, keyword, 'latest')
       return
@@ -1619,10 +2337,16 @@ export default function CommunityPage({ onOpenProfile }: Props) {
     setComments([])
     setCommentText('')
     setReplyTo(null)
+    setCommentSort('oldest')
+    setExpandedThreads({})
+    setExpandedComments({})
     setConfirmDelete(false)
     setEditOpen(false)
     setStatusBusy(false)
     setShareBusy(false)
+    setShareOpen(false)
+    setScheduleInput('')
+    setScheduleBusy(false)
     setCommentDeleting(null)
     setAppealOpen(false)
     setAppealReason('')
@@ -1638,6 +2362,7 @@ export default function CommunityPage({ onOpenProfile }: Props) {
     try {
       const detail = await fetchCommunityPost(session, postId)
       setPost(detail)
+      setScheduleInput(detail.scheduledAt ? toDateTimeLocal(detail.scheduledAt) : '')
       const [imageEntries, commentList] = await Promise.all([
         Promise.all(
           detail.items.map(async (item) => {
@@ -1684,6 +2409,9 @@ export default function CommunityPage({ onOpenProfile }: Props) {
     setEditOpen(false)
     setStatusBusy(false)
     setShareBusy(false)
+    setShareOpen(false)
+    setScheduleInput('')
+    setScheduleBusy(false)
     setCommentDeleting(null)
     setAppealOpen(false)
     setAppealReason('')
@@ -1698,6 +2426,16 @@ export default function CommunityPage({ onOpenProfile }: Props) {
       if (returnProfile.tab !== 'posts') {
         void loadProfileConnections(returnProfile.view.user.id, returnProfile.tab)
       }
+      return
+    }
+    if (notifyReturnRef.current) {
+      notifyReturnRef.current = false
+      setNotifyOpen(true)
+      void loadNotificationsPage(true)
+      window.requestAnimationFrame(() => {
+        const container = communityScrollElement()
+        if (container) container.scrollTop = 0
+      })
       return
     }
     window.requestAnimationFrame(() => {
@@ -1798,6 +2536,9 @@ export default function CommunityPage({ onOpenProfile }: Props) {
   }
 
   function renderComment(comment: CommunityComment, isReply = false) {
+    const collapsible =
+      comment.content.length > 160 || comment.content.split('\n').length > 4
+    const expanded = Boolean(expandedComments[comment.id])
     return (
       <div
         className={`community-comment ${isReply ? 'is-reply' : ''}`}
@@ -1820,6 +2561,7 @@ export default function CommunityPage({ onOpenProfile }: Props) {
               {comment.author.displayName}
             </strong>
           )}
+          <AuthorBadges author={comment.author} />
           {comment.replyToName && (
             <span className="community-reply-label">回复 @{comment.replyToName}</span>
           )}
@@ -1869,26 +2611,54 @@ export default function CommunityPage({ onOpenProfile }: Props) {
             </button>
           )}
         </div>
-        <p>{renderCommentContent(comment.content)}</p>
+        <p className={collapsible && !expanded ? 'clamped' : ''}>
+          {renderCommentContent(comment.content)}
+        </p>
+        {collapsible && (
+          <button
+            className="community-comment-expand"
+            type="button"
+            onClick={() =>
+              setExpandedComments((current) => ({
+                ...current,
+                [comment.id]: !current[comment.id]
+              }))
+            }
+          >
+            {expanded ? '收起' : '展开全文'}
+          </button>
+        )}
       </div>
     )
   }
 
-  async function importPost(): Promise<void> {
+  async function importPack(
+    postId: string,
+    authorId: string,
+    options: { card?: boolean } = {}
+  ): Promise<void> {
     const session = cloudSession
-    if (!session || !post || importing) return
-    setImporting(true)
+    if (!session) return
+    if (options.card) {
+      if (cardImportId) return
+      setCardImportId(postId)
+    } else {
+      if (importing) return
+      setImporting(true)
+    }
     try {
-      const data = await downloadCommunityPackage(session, post.id)
+      const data = await downloadCommunityPackage(session, postId)
       const result = await restoreBackup(data)
       await refreshLibrary()
-      if (post.author.id !== session.user.id) {
+      if (authorId !== session.user.id) {
         setPost((current) =>
-          current ? { ...current, importCount: current.importCount + 1 } : current
+          current && current.id === postId
+            ? { ...current, importCount: current.importCount + 1 }
+            : current
         )
         setFeed((current) =>
           current.map((item) =>
-            item.id === post.id ? { ...item, importCount: item.importCount + 1 } : item
+            item.id === postId ? { ...item, importCount: item.importCount + 1 } : item
           )
         )
       }
@@ -1900,8 +2670,18 @@ export default function CommunityPage({ onOpenProfile }: Props) {
     } catch (importError) {
       notify(importError instanceof Error ? importError.message : '导入失败')
     } finally {
-      setImporting(false)
+      if (options.card) setCardImportId(null)
+      else setImporting(false)
     }
+  }
+
+  async function importPost(): Promise<void> {
+    if (!post) return
+    await importPack(post.id, post.author.id)
+  }
+
+  async function importPostFromCard(item: CommunityPost): Promise<void> {
+    await importPack(item.id, item.author.id, { card: true })
   }
 
   async function removePost(): Promise<void> {
@@ -1939,6 +2719,7 @@ export default function CommunityPage({ onOpenProfile }: Props) {
     setEditTitle(post.title)
     setEditDescription(post.description)
     setEditTags(post.tags.join(' '))
+    setEditSeries(post.series ?? '')
     setEditOpen(true)
   }
 
@@ -1954,16 +2735,17 @@ export default function CommunityPage({ onOpenProfile }: Props) {
     const tags = Array.from(
       new Set(editTags.split(/[,，\s]+/).map((tag) => tag.trim()).filter(Boolean))
     ).slice(0, 10)
+    const series = editSeries.trim().slice(0, 24)
 
     setSavingEdit(true)
     try {
-      await updateCommunityPost(session, post.id, { title, description, tags })
+      await updateCommunityPost(session, post.id, { title, description, tags, series })
       const detail = await fetchCommunityPost(session, post.id)
       setPost(detail)
       setFeed((current) =>
         current.map((item) =>
           item.id === post.id
-            ? { ...item, title, description, tags, updatedAt: Date.now() }
+            ? { ...item, title, description, tags, series, updatedAt: Date.now() }
             : item
         )
       )
@@ -1974,6 +2756,82 @@ export default function CommunityPage({ onOpenProfile }: Props) {
       notify(editError instanceof Error ? editError.message : '编辑失败')
     } finally {
       setSavingEdit(false)
+    }
+  }
+
+  async function publishDraft(): Promise<void> {
+    const session = cloudSession
+    if (!session || !post || publishingDraft) return
+    setPublishingDraft(true)
+    try {
+      const wasScheduled = post.status === 'scheduled'
+      const result = await publishCommunityDraft(session, post.id)
+      const status = result.status
+      patchPostEverywhere(post.id, { status, scheduledAt: null })
+      if (feedTab === 'mine' && (mineStatus === 'draft' || mineStatus === 'scheduled')) {
+        setFeed((current) => current.filter((item) => item.id !== post.id))
+      }
+      setScheduleInput('')
+      if (status === 'published') {
+        setFeedNotice(true)
+        notify(wasScheduled ? '定时帖子已立即发布到社区' : '草稿已发布到社区')
+      } else {
+        notify('已提交，等待管理员审核')
+      }
+      void loadPopularTags()
+    } catch (draftError) {
+      notify(draftError instanceof Error ? draftError.message : '发布失败')
+    } finally {
+      setPublishingDraft(false)
+    }
+  }
+
+  async function schedulePost(scheduledAt: number | null): Promise<void> {
+    const session = cloudSession
+    if (!session || !post || scheduleBusy) return
+    if (scheduledAt !== null && scheduledAt <= Date.now()) {
+      notify('定时发布时间必须晚于当前时间')
+      return
+    }
+    setScheduleBusy(true)
+    try {
+      const result = await scheduleCommunityPost(session, post.id, scheduledAt)
+      patchPostEverywhere(post.id, {
+        status: result.status,
+        scheduledAt: result.scheduledAt
+      })
+      if (feedTab === 'mine' && mineStatus !== 'all') {
+        const nextStatus = result.status
+        if (mineStatus !== nextStatus) {
+          setFeed((current) => current.filter((item) => item.id !== post.id))
+        }
+      }
+      if (result.status === 'scheduled' && result.scheduledAt) {
+        setScheduleInput(toDateTimeLocal(result.scheduledAt))
+        notify(`已定时发布：${formatWhen(result.scheduledAt)}`)
+      } else {
+        setScheduleInput('')
+        notify('已取消定时发布，帖子回到草稿箱')
+      }
+    } catch (scheduleError) {
+      notify(scheduleError instanceof Error ? scheduleError.message : '定时发布设置失败')
+    } finally {
+      setScheduleBusy(false)
+    }
+  }
+
+  async function togglePin(target: { id: string; pinned?: boolean }): Promise<void> {
+    const session = cloudSession
+    if (!session || !isAdmin || cardBusyId === target.id) return
+    setCardBusyId(target.id)
+    try {
+      const pinned = await pinAdminCommunityPost(session, target.id, !target.pinned)
+      patchPostEverywhere(target.id, { pinned })
+      notify(pinned ? '帖子已置顶' : '已取消置顶')
+    } catch (pinError) {
+      notify(pinError instanceof Error ? pinError.message : '置顶操作失败')
+    } finally {
+      setCardBusyId(null)
     }
   }
 
@@ -2021,18 +2879,44 @@ export default function CommunityPage({ onOpenProfile }: Props) {
     }
   }
 
-  async function sharePost(): Promise<void> {
+  function openShareDialog(): void {
+    if (post) setShareOpen(true)
+  }
+
+  async function copyShareContent(mode: 'link' | 'text'): Promise<void> {
     const session = cloudSession
     if (!session || !post || shareBusy) return
     const url = `${session.server}/share/${post.id}`
+    const content =
+      mode === 'link' ? url : buildCommunityShareText(post, url)
     setShareBusy(true)
     try {
-      await navigator.clipboard.writeText(url)
-      notify('分享链接已复制')
+      await navigator.clipboard.writeText(content)
+      notify(mode === 'link' ? '分享链接已复制' : '分享文案已复制')
     } catch {
-      notify(`分享链接：${url}`)
+      notify(content)
     } finally {
       setShareBusy(false)
+    }
+  }
+
+  async function toggleUserOfficial(user: CommunityAdminUser): Promise<void> {
+    const session = cloudSession
+    if (!session || adminUserBusy) return
+    const next = !user.official
+    setAdminUserBusy(user.id)
+    try {
+      const official = await setAdminUserOfficial(session, user.id, next)
+      setAdminUsers((list) =>
+        list.map((item) => (item.id === user.id ? { ...item, official } : item))
+      )
+      notify(
+        official ? `@${user.username} 已设为官方账号` : `@${user.username} 已取消官方账号`
+      )
+    } catch (officialError) {
+      notify(officialError instanceof Error ? officialError.message : '操作失败')
+    } finally {
+      setAdminUserBusy(null)
     }
   }
 
@@ -2083,6 +2967,8 @@ export default function CommunityPage({ onOpenProfile }: Props) {
     setPublishTitle(first?.name ?? '')
     setPublishDescription('')
     setPublishTags('')
+    setPublishSeries('')
+    setPublishScheduleAt('')
     setPublishOpen(true)
   }
 
@@ -2125,7 +3011,7 @@ export default function CommunityPage({ onOpenProfile }: Props) {
     setPublishAssetHashes((current) => current.filter((item) => item !== hash))
   }
 
-  async function submitPublish(): Promise<void> {
+  async function submitPublish(draft = false): Promise<void> {
     const session = cloudSession
     if (!session || publishing) return
     const title = publishTitle.trim()
@@ -2151,15 +3037,24 @@ export default function CommunityPage({ onOpenProfile }: Props) {
           .filter(Boolean)
       )
     ).slice(0, 10)
+    const series = publishSeries.trim().slice(0, 24)
+    const scheduledTs = draft ? 0 : fromDateTimeLocal(publishScheduleAt)
+    if (scheduledTs && scheduledTs <= Date.now()) {
+      notify('定时发布时间必须晚于当前时间')
+      return
+    }
     setPublishing(true)
     try {
       const created = await createCommunityPost(session, {
         title: title.slice(0, 80),
         description: publishDescription.trim().slice(0, 2000),
         tags,
+        ...(series ? { series } : {}),
+        ...(scheduledTs ? { scheduledAt: scheduledTs } : {}),
         ...(publishMode === 'collection'
           ? { collectionId: publishCollectionId }
-          : { assetHashes: publishAssetHashes })
+          : { assetHashes: publishAssetHashes }),
+        ...(draft ? { draft: true } : {})
       })
       try {
         const detail = await fetchCommunityPost(session, created.id)
@@ -2175,6 +3070,22 @@ export default function CommunityPage({ onOpenProfile }: Props) {
         // 封面上传失败不影响发布，Feed 会回退到原图
       }
       setPublishOpen(false)
+      if (draft) {
+        setMineStatus('all')
+        notify('已存为草稿，可在「我的发布」继续发布')
+        setFeedTab('mine')
+        await loadFeed(true, activeQuery, 'mine', adminStatus, activeTag, { mineStatus: 'all' })
+        return
+      }
+      if (created.status === 'scheduled') {
+        setMineStatus('all')
+        notify(
+          `已设定时发布${scheduledTs ? `：${formatWhen(scheduledTs)}` : ''}，到点自动发布`
+        )
+        setFeedTab('mine')
+        await loadFeed(true, activeQuery, 'mine', adminStatus, activeTag, { mineStatus: 'all' })
+        return
+      }
       notify(
         created.status === 'pending'
           ? '已提交，等待管理员审核'
@@ -2204,6 +3115,294 @@ export default function CommunityPage({ onOpenProfile }: Props) {
           <button className="profile-btn primary" type="button" onClick={onOpenProfile}>
             去「我的」登录
           </button>
+        </div>
+      </div>
+    )
+  }
+
+  if (notifyOpen) {
+    const activeGroupUnread =
+      notifyFilter === 'all' ? notifyUnreadByGroup.all : notifyUnreadByGroup[notifyFilter]
+    return (
+      <div className="community-page">
+        <div className="community-detail-head">
+          <button className="community-back" type="button" onClick={closeNotifications}>
+            <ArrowLeft size={15} />
+            返回社区
+          </button>
+          <span className="community-profile-page-title">通知中心</span>
+        </div>
+        <div className="community-notify-page">
+          <div className="community-notify-page-head">
+            <div>
+              <h1>
+                <Bell size={19} />
+                通知中心
+                {unreadCount > 0 && (
+                  <span className="community-notify-page-unread">{unreadCount} 条未读</span>
+                )}
+              </h1>
+              <p>
+                评论回复、赞与收藏、关注和系统消息都在这里，可按分类或只看未读筛选。
+                {hasNotifyPrefs && (
+                  <span className="community-notify-prefs-badge">
+                    {notifyMuteCount > 0 ? `已静音 ${notifyMuteCount} 类` : ''}
+                    {notifyMuteCount > 0 && notifyPrefs.dnd.enabled ? ' · ' : ''}
+                    {notifyPrefs.dnd.enabled
+                      ? `免打扰 ${notifyPrefs.dnd.start}–${notifyPrefs.dnd.end}`
+                      : ''}
+                  </span>
+                )}
+              </p>
+            </div>
+            <div className="community-notify-page-actions">
+              <button
+                className={`community-action ${notifyPrefsOpen ? 'active' : ''}`}
+                type="button"
+                onClick={toggleNotifyPrefsPanel}
+              >
+                <SlidersHorizontal size={14} />
+                免打扰设置
+              </button>
+              <button
+                className="community-action"
+                type="button"
+                disabled={notifyLoading}
+                onClick={() => void loadNotificationsPage(true)}
+              >
+                <RefreshCw size={14} />
+                {notifyLoading ? '刷新中…' : '刷新'}
+              </button>
+              {notifyFilter !== 'all' && activeGroupUnread > 0 && (
+                <button
+                  className="community-action"
+                  type="button"
+                  onClick={() => void markNotifyGroupRead()}
+                >
+                  本类已读
+                </button>
+              )}
+              {unreadCount > 0 && (
+                <button
+                  className="community-action primary"
+                  type="button"
+                  onClick={() => void markAllRead()}
+                >
+                  全部已读
+                </button>
+              )}
+            </div>
+          </div>
+
+          {notifyPrefsOpen && (
+            <section className="community-notify-prefs">
+              <div className="community-notify-prefs-head">
+                <div>
+                  <strong>通知免打扰</strong>
+                  <span>静音分类不再生成新通知；免打扰时段内通知仍会保存，但不做实时推送。</span>
+                </div>
+                <button
+                  className="icon-button"
+                  type="button"
+                  title="收起设置"
+                  onClick={() => setNotifyPrefsOpen(false)}
+                >
+                  <X size={14} />
+                </button>
+              </div>
+              <div className="community-notify-prefs-grid">
+                <div className="community-notify-prefs-block">
+                  <span className="community-notify-prefs-label">分类静音</span>
+                  <div className="community-notify-mute-list">
+                    {(
+                      [
+                        ['comments', '评论与回复'],
+                        ['likes', '赞与收藏'],
+                        ['follows', '关注与新帖'],
+                        ['system', '系统消息']
+                      ] as [CommunityNotificationGroup, string][]
+                    ).map(([group, label]) => (
+                      <label className="community-settings-check" key={group}>
+                        <input
+                          type="checkbox"
+                          checked={notifyPrefsDraft.muted[group]}
+                          disabled={notifyPrefsBusy}
+                          onChange={(event) =>
+                            setNotifyPrefsDraft((current) => ({
+                              ...current,
+                              muted: { ...current.muted, [group]: event.target.checked }
+                            }))
+                          }
+                        />
+                        {label}
+                      </label>
+                    ))}
+                  </div>
+                </div>
+                <div className="community-notify-prefs-block">
+                  <span className="community-notify-prefs-label">免打扰时段</span>
+                  <label className="community-settings-check">
+                    <input
+                      type="checkbox"
+                      checked={notifyPrefsDraft.dnd.enabled}
+                      disabled={notifyPrefsBusy}
+                      onChange={(event) =>
+                        setNotifyPrefsDraft((current) => ({
+                          ...current,
+                          dnd: { ...current.dnd, enabled: event.target.checked }
+                        }))
+                      }
+                    />
+                    启用免打扰
+                  </label>
+                  <div className="community-dnd-times">
+                    <label>
+                      <span>开始</span>
+                      <input
+                        type="time"
+                        value={notifyPrefsDraft.dnd.start}
+                        disabled={notifyPrefsBusy || !notifyPrefsDraft.dnd.enabled}
+                        onChange={(event) =>
+                          setNotifyPrefsDraft((current) => ({
+                            ...current,
+                            dnd: { ...current.dnd, start: event.target.value }
+                          }))
+                        }
+                      />
+                    </label>
+                    <span>至</span>
+                    <label>
+                      <span>结束</span>
+                      <input
+                        type="time"
+                        value={notifyPrefsDraft.dnd.end}
+                        disabled={notifyPrefsBusy || !notifyPrefsDraft.dnd.enabled}
+                        onChange={(event) =>
+                          setNotifyPrefsDraft((current) => ({
+                            ...current,
+                            dnd: { ...current.dnd, end: event.target.value }
+                          }))
+                        }
+                      />
+                    </label>
+                  </div>
+                  <p className="community-notify-prefs-note">
+                    支持跨午夜（如 22:00 至 08:00）；关闭后实时推送立即恢复。
+                  </p>
+                </div>
+              </div>
+              <div className="community-edit-actions">
+                <button
+                  className="community-action"
+                  type="button"
+                  disabled={notifyPrefsBusy}
+                  onClick={() => setNotifyPrefsOpen(false)}
+                >
+                  取消
+                </button>
+                <button
+                  className="community-action primary"
+                  type="button"
+                  disabled={notifyPrefsBusy}
+                  onClick={() => void saveNotifyPrefs()}
+                >
+                  {notifyPrefsBusy ? '保存中…' : '保存偏好'}
+                </button>
+              </div>
+            </section>
+          )}
+
+          <div
+            className="community-notify-page-filters"
+            role="tablist"
+            aria-label="通知分类"
+          >
+            {NOTIFY_FILTERS.map((item) => {
+              const count = notifyUnreadByGroup[item.value]
+              return (
+                <button
+                  key={item.value}
+                  className={notifyFilter === item.value ? 'active' : ''}
+                  type="button"
+                  role="tab"
+                  aria-selected={notifyFilter === item.value}
+                  onClick={() => chooseNotifyFilter(item.value)}
+                >
+                  {item.label}
+                  {count > 0 && <em>{count > 99 ? '99+' : count}</em>}
+                </button>
+              )
+            })}
+            <label className="community-notify-unread-toggle">
+              <input
+                type="checkbox"
+                checked={notifyUnreadOnly}
+                onChange={toggleNotifyUnreadOnly}
+              />
+              只看未读
+            </label>
+          </div>
+
+          {notifyLoading && notifications.length === 0 ? (
+            <div className="community-notify-page-empty">正在加载通知…</div>
+          ) : notifications.length === 0 ? (
+            <div className="community-notify-page-empty">
+              {notifyUnreadOnly
+                ? '没有未读通知，清静了。'
+                : notifyFilter !== 'all'
+                  ? `「${
+                      NOTIFY_FILTERS.find((item) => item.value === notifyFilter)?.label ?? ''
+                    }」分类下还没有通知。`
+                  : '还没有通知。别人关注你、评论、回复、点赞、收藏或导入你的帖子时会出现在这里。'}
+            </div>
+          ) : (
+            <div className="community-notify-page-list">
+              {notifications.map((note) => {
+                const group = notificationGroupOf(note.type)
+                const icon =
+                  group === 'comments' ? (
+                    <MessageCircle size={15} />
+                  ) : group === 'likes' ? (
+                    <Heart size={15} />
+                  ) : group === 'follows' ? (
+                    <Users size={15} />
+                  ) : (
+                    <Shield size={15} />
+                  )
+                return (
+                  <button
+                    className={`community-notify-card ${note.read ? '' : 'unread'}`}
+                    type="button"
+                    key={note.id}
+                    onClick={() => void clickNotification(note)}
+                  >
+                    <span className={`community-notify-icon ${group}`} aria-hidden="true">
+                      {icon}
+                    </span>
+                    <span className="community-notify-card-copy">
+                      <strong>{note.text}</strong>
+                      <em>
+                        {formatWhen(note.createdAt)}
+                        {note.actor?.name ? ` · ${note.actor.name}` : ''}
+                        {note.postTitle ? ` · 《${note.postTitle}》` : ''}
+                      </em>
+                    </span>
+                    {!note.read && <span className="community-notify-unread-dot" aria-label="未读" />}
+                  </button>
+                )
+              })}
+              {notifyNextBefore && (
+                <button
+                  className="community-more"
+                  type="button"
+                  disabled={notifyLoading}
+                  onClick={() => void loadMoreNotifications()}
+                >
+                  {notifyLoading ? '加载中…' : '加载更早的通知'}
+                </button>
+              )}
+            </div>
+          )}
         </div>
       </div>
     )
@@ -2246,7 +3445,7 @@ export default function CommunityPage({ onOpenProfile }: Props) {
                 <div className="community-profile-intro">
                   <h1>
                     {profile.displayName}
-                    {profile.role === 'admin' && <span className="community-role-badge">管理员</span>}
+                    <AuthorBadges author={{ role: profile.role, official: profile.official }} />
                     {isSelfProfile && <span className="community-role-badge self">我自己</span>}
                   </h1>
                   <p className="community-profile-handle">
@@ -2262,14 +3461,62 @@ export default function CommunityPage({ onOpenProfile }: Props) {
                       编辑我的资料
                     </button>
                   ) : (
-                    <button
-                      className={`profile-btn ${profile.following ? 'ghost' : 'primary'}`}
-                      type="button"
-                      disabled={profileFollowingBusy}
-                      onClick={() => void toggleProfileFollow()}
-                    >
-                      {profileFollowingBusy ? '处理中…' : profile.following ? '已关注' : '+ 关注'}
-                    </button>
+                    <>
+                      <button
+                        className={`profile-btn ${profile.following ? 'ghost' : 'primary'}`}
+                        type="button"
+                        disabled={profileFollowingBusy}
+                        onClick={() => void toggleProfileFollow()}
+                      >
+                        {profileFollowingBusy ? '处理中…' : profile.following ? '已关注' : '+ 关注'}
+                      </button>
+                      {profile.following && (
+                        <>
+                          <button
+                            className={`profile-btn ghost ${
+                              profile.notifyPosts === false ? '' : 'active'
+                            }`}
+                            type="button"
+                            disabled={profilePrefBusy}
+                            title={
+                              profile.notifyPosts === false
+                                ? '开启 TA 的新帖提醒'
+                                : '关闭 TA 的新帖提醒'
+                            }
+                            onClick={() =>
+                              void updateProfileFollowPrefs({
+                                notifyPosts: profile.notifyPosts === false
+                              })
+                            }
+                          >
+                            {profile.notifyPosts === false ? (
+                              <BellOff size={14} />
+                            ) : (
+                              <BellRing size={14} />
+                            )}
+                            {profile.notifyPosts === false ? '新帖提醒关' : '新帖提醒开'}
+                          </button>
+                          <select
+                            className="community-select community-profile-group-select"
+                            value={profile.groupId ?? ''}
+                            disabled={profilePrefBusy}
+                            title="把 TA 放进关注分组"
+                            onChange={(event) =>
+                              void updateProfileFollowPrefs({
+                                groupId: event.target.value || null
+                              })
+                            }
+                          >
+                            <option value="">未分组</option>
+                            {followGroups.map((group) => (
+                              <option value={group.id} key={group.id}>
+                                {group.name}
+                              </option>
+                            ))}
+                          </select>
+                        </>
+                      )}
+                    </>
                   )}
                 </div>
               </div>
@@ -2331,7 +3578,13 @@ export default function CommunityPage({ onOpenProfile }: Props) {
                   <div
                     className="community-feed community-profile-posts"
                     data-view={communityView}
-                    style={{ '--community-card-min': `${cardMinWidth}px` } as CSSProperties}
+                    data-cover-ratio={coverRatio}
+                    style={
+                      {
+                        '--community-card-min': `${cardMinWidth}px`,
+                        '--community-cover-ratio': communityCoverRatioCss(coverRatio)
+                      } as CSSProperties
+                    }
                   >
                     {authorView.posts.map((item) => {
                       const coverUrl = brokenCovers[item.id] ? '' : coverUrls[item.id]
@@ -2481,15 +3734,55 @@ export default function CommunityPage({ onOpenProfile }: Props) {
                           <strong>
                             {user.displayName}
                             {user.isSelf && <em className="community-user-self">我</em>}
-                            {user.role === 'admin' && (
-                              <span className="community-role-badge">管理员</span>
-                            )}
+                            <AuthorBadges author={{ role: user.role, official: user.official }} />
                           </strong>
                           <span>
                             @{user.username} · {user.postsCount} 帖 · {user.followersCount} 粉丝
+                            {user.following && groupNameOf(followGroups, user.groupId)
+                              ? ` · 分组：${groupNameOf(followGroups, user.groupId)}`
+                              : ''}
                             {user.bio ? ` · ${user.bio}` : ''}
                           </span>
                         </div>
+                        {user.following &&
+                          authorView?.user.isSelf &&
+                          profileTab === 'following' && (
+                            <select
+                              className="community-select community-group-select"
+                              value={user.groupId ?? ''}
+                              disabled={profileConnectionBusy === user.id}
+                              title={`设置 ${user.displayName} 的关注分组`}
+                              onClick={(event) => event.stopPropagation()}
+                              onChange={(event) =>
+                                void assignConnectionGroup(user, event.target.value)
+                              }
+                            >
+                              <option value="">未分组</option>
+                              {followGroups.map((group) => (
+                                <option value={group.id} key={group.id}>
+                                  {group.name}
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                        {!user.isSelf && user.following && (
+                          <button
+                            className="community-action"
+                            type="button"
+                            title={user.notifyPosts === false ? '开启新帖提醒' : '关闭新帖提醒'}
+                            disabled={profileConnectionBusy === user.id}
+                            onClick={(event) => {
+                              event.stopPropagation()
+                              void toggleConnectionNotify(user)
+                            }}
+                          >
+                            {user.notifyPosts === false ? (
+                              <BellOff size={14} />
+                            ) : (
+                              <BellRing size={14} />
+                            )}
+                          </button>
+                        )}
                         {!user.isSelf && (
                           <button
                             className={`community-action ${user.following ? '' : 'primary'}`}
@@ -2529,52 +3822,83 @@ export default function CommunityPage({ onOpenProfile }: Props) {
           </button>
           {post && (
             <div className="community-detail-actions">
-              <button
-                className="community-action"
-                type="button"
-                disabled={shareBusy}
-                onClick={() => void sharePost()}
-              >
-                <Link size={15} />
-                {shareBusy ? '复制中…' : '分享链接'}
-              </button>
-              <button
-                className={`community-action ${post.liked ? 'active' : ''}`}
-                type="button"
-                disabled={referencing}
-                onClick={() => void toggleLike()}
-              >
-                <Heart size={15} fill={post.liked ? 'currentColor' : 'none'} />
-                {post.likeCount}
-              </button>
-              <button
-                className={`community-action ${post.favorited ? 'active' : ''}`}
-                type="button"
-                disabled={referencing}
-                onClick={() => void toggleFavorite()}
-              >
-                <Star size={15} fill={post.favorited ? 'currentColor' : 'none'} />
-                {post.favoriteCount}
-              </button>
-              {post.author.id !== cloudSession.user.id && (
+              {post.status !== 'draft' && post.status !== 'scheduled' && (
+                <>
+                  <button
+                    className="community-action"
+                    type="button"
+                    disabled={shareBusy}
+                    onClick={openShareDialog}
+                  >
+                    <Link size={15} />
+                    分享
+                  </button>
+                  <button
+                    className={`community-action ${post.liked ? 'active' : ''}`}
+                    type="button"
+                    disabled={referencing}
+                    onClick={() => void toggleLike()}
+                  >
+                    <Heart size={15} fill={post.liked ? 'currentColor' : 'none'} />
+                    {post.likeCount}
+                  </button>
+                  <button
+                    className={`community-action ${post.favorited ? 'active' : ''}`}
+                    type="button"
+                    disabled={referencing}
+                    onClick={() => void toggleFavorite()}
+                  >
+                    <Star size={15} fill={post.favorited ? 'currentColor' : 'none'} />
+                    {post.favoriteCount}
+                  </button>
+                  {post.author.id !== cloudSession.user.id && (
+                    <button
+                      className="community-action"
+                      type="button"
+                      onClick={() => openReport('post', post.id, post.title)}
+                    >
+                      <Flag size={15} />
+                      举报
+                    </button>
+                  )}
+                  <button
+                    className="community-action primary"
+                    type="button"
+                    disabled={importing}
+                    onClick={() => void importPost()}
+                  >
+                    <Download size={15} />
+                    {importing ? '导入中…' : '导入到我的图库'}
+                  </button>
+                </>
+              )}
+              {(post.status === 'draft' || post.status === 'scheduled') &&
+                post.author.id === cloudSession.user.id && (
+                  <button
+                    className="community-action primary"
+                    type="button"
+                    disabled={publishingDraft}
+                    onClick={() => void publishDraft()}
+                  >
+                    <Send size={15} />
+                    {publishingDraft
+                      ? '发布中…'
+                      : post.status === 'scheduled'
+                        ? '立即发布'
+                        : '发布草稿'}
+                  </button>
+                )}
+              {isAdmin && post.status !== 'draft' && post.status !== 'scheduled' && (
                 <button
                   className="community-action"
                   type="button"
-                  onClick={() => openReport('post', post.id, post.title)}
+                  disabled={cardBusyId === post.id}
+                  onClick={() => void togglePin(post)}
                 >
-                  <Flag size={15} />
-                  举报
+                  {post.pinned ? <PinOff size={15} /> : <Pin size={15} />}
+                  {post.pinned ? '取消置顶' : '置顶'}
                 </button>
               )}
-              <button
-                className="community-action primary"
-                type="button"
-                disabled={importing}
-                onClick={() => void importPost()}
-              >
-                <Download size={15} />
-                {importing ? '导入中…' : '导入到我的图库'}
-              </button>
               {(post.author.id === cloudSession.user.id || isAdmin) && (
                 <button className="community-action" type="button" onClick={openEditPost}>
                   <Pencil size={15} />
@@ -2603,7 +3927,10 @@ export default function CommunityPage({ onOpenProfile }: Props) {
                   </button>
                 </>
               )}
-              {isAdmin && post.status !== 'pending' && (
+              {isAdmin &&
+                post.status !== 'pending' &&
+                post.status !== 'draft' &&
+                post.status !== 'scheduled' && (
                 <button
                   className="community-action"
                   type="button"
@@ -2669,6 +3996,16 @@ export default function CommunityPage({ onOpenProfile }: Props) {
                     disabled={savingEdit}
                   />
                 </label>
+                <label>
+                  系列（可选）
+                  <input
+                    value={editSeries}
+                    maxLength={24}
+                    placeholder="例如：猫猫日常"
+                    onChange={(event) => setEditSeries(event.target.value)}
+                    disabled={savingEdit}
+                  />
+                </label>
                 <div className="community-edit-actions">
                   <button
                     className="community-action"
@@ -2689,15 +4026,81 @@ export default function CommunityPage({ onOpenProfile }: Props) {
                 </div>
               </section>
             )}
+            {(post.status === 'draft' || post.status === 'scheduled') &&
+              post.author.id === cloudSession.user.id && (
+                <section className="community-schedule-card">
+                  <div className="community-section-head">
+                    <CalendarClock size={15} />
+                    <strong>定时发布</strong>
+                  </div>
+                  <div className="community-schedule-row">
+                    <label className="profile-field">
+                      <span>发布时间（本地时间）</span>
+                      <input
+                        className="profile-input"
+                        type="datetime-local"
+                        value={scheduleInput}
+                        disabled={scheduleBusy}
+                        onChange={(event) => setScheduleInput(event.target.value)}
+                      />
+                    </label>
+                    <div className="community-schedule-actions">
+                      <button
+                        className="community-action primary"
+                        type="button"
+                        disabled={scheduleBusy || !scheduleInput}
+                        onClick={() =>
+                          void schedulePost(fromDateTimeLocal(scheduleInput) || null)
+                        }
+                      >
+                        <CalendarClock size={14} />
+                        {scheduleBusy
+                          ? '保存中…'
+                          : post.status === 'scheduled'
+                            ? '修改定时'
+                            : '定时发布'}
+                      </button>
+                      {post.status === 'scheduled' && (
+                        <button
+                          className="community-action"
+                          type="button"
+                          disabled={scheduleBusy}
+                          onClick={() => void schedulePost(null)}
+                        >
+                          取消定时
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <p className="community-settings-note">
+                    到点后服务端会自动发布（若开启「新帖先审后发」则进入待审核）；也可以直接点上方「立即发布」。
+                  </p>
+                </section>
+              )}
             <section className="community-detail-card">
               <div className="community-detail-title">
                 <h1>
                   {post.title}
+                  {post.pinned && (
+                    <span className="community-status-badge pinned">
+                      <Pin size={11} />
+                      置顶
+                    </span>
+                  )}
                   {post.status === 'hidden' && (
                     <span className="community-status-badge">已隐藏</span>
                   )}
                   {post.status === 'pending' && (
                     <span className="community-status-badge pending">待审核</span>
+                  )}
+                  {post.status === 'draft' && (
+                    <span className="community-status-badge draft">草稿</span>
+                  )}
+                  {post.status === 'scheduled' && (
+                    <span className="community-status-badge scheduled">
+                      定时发布
+                      {post.scheduledAt ? ` · ${formatWhen(post.scheduledAt)}` : ''}
+                    </span>
                   )}
                 </h1>
                 <span>
@@ -2709,12 +4112,25 @@ export default function CommunityPage({ onOpenProfile }: Props) {
                   >
                     <AuthorAvatar author={post.author} />
                     {post.author.displayName}
-                  </button>{' '}
-                  · {formatWhen(post.createdAt)} · {post.itemCount} 张 · 浏览 {post.viewCount} ·
-                  导入 {post.importCount}
+                  </button>
+                  <AuthorBadges author={post.author} /> · {formatWhen(post.createdAt)} ·{' '}
+                  {post.itemCount} 张 · 浏览 {post.viewCount} · 导入 {post.importCount}
                 </span>
               </div>
               {post.description && <p className="community-detail-desc">{post.description}</p>}
+              {post.series && (
+                <div className="community-detail-meta">
+                  <button
+                    className="community-series-tag"
+                    type="button"
+                    title={`查看系列「${post.series}」`}
+                    onClick={() => browseSeries(post.series!)}
+                  >
+                    <Layers size={12} />
+                    系列 · {post.series}
+                  </button>
+                </div>
+              )}
               {post.tags.length > 0 && (
                 <div className="community-tags">
                   {post.tags.map((tag) => (
@@ -2860,19 +4276,52 @@ export default function CommunityPage({ onOpenProfile }: Props) {
               <div className="community-section-head">
                 <MessageCircle size={15} />
                 <strong>评论 · {post.commentCount}</strong>
+                {comments.length > 0 && (
+                  <div className="community-comment-sort" role="group" aria-label="评论排序">
+                    {COMMENT_SORT_OPTIONS.map((option) => (
+                      <button
+                        key={option.value}
+                        type="button"
+                        className={commentSort === option.value ? 'active' : ''}
+                        onClick={() => setCommentSort(option.value)}
+                      >
+                        {option.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
               {comments.length === 0 ? (
                 <p className="community-empty-line">还没有评论，来说两句吧。</p>
               ) : (
                 <div className="community-comment-list">
-                  {commentThreads.roots.map((root) => (
-                    <div className="community-comment-thread" key={root.id}>
-                      {renderComment(root)}
-                      {(commentThreads.replies.get(root.id) ?? []).map((reply) =>
-                        renderComment(reply, true)
-                      )}
-                    </div>
-                  ))}
+                  {commentThreads.roots.map((root) => {
+                    const replies = commentThreads.replies.get(root.id) ?? []
+                    const expanded = Boolean(expandedThreads[root.id])
+                    const visibleReplies =
+                      expanded || replies.length <= 3 ? replies : replies.slice(0, 2)
+                    const hiddenCount = replies.length - visibleReplies.length
+                    return (
+                      <div className="community-comment-thread" key={root.id}>
+                        {renderComment(root)}
+                        {visibleReplies.map((reply) => renderComment(reply, true))}
+                        {replies.length > 3 && (
+                          <button
+                            className="community-thread-toggle"
+                            type="button"
+                            onClick={() =>
+                              setExpandedThreads((current) => ({
+                                ...current,
+                                [root.id]: !current[root.id]
+                              }))
+                            }
+                          >
+                            {expanded ? '收起回复' : `展开其余 ${hiddenCount} 条回复`}
+                          </button>
+                        )}
+                      </div>
+                    )
+                  })}
                 </div>
               )}
               <div className="community-comment-form">
@@ -2929,6 +4378,65 @@ export default function CommunityPage({ onOpenProfile }: Props) {
           onClose={closeReport}
           onSubmit={() => void submitReport()}
         />
+        {shareOpen && post && (
+          <div
+            className="community-modal-overlay"
+            onMouseDown={(event) => {
+              if (event.target === event.currentTarget) setShareOpen(false)
+            }}
+          >
+            <div className="community-modal community-share-modal">
+              <div className="community-modal-head">
+                <div>
+                  <h2>分享帖子</h2>
+                  <p>把二维码、链接或文案发给朋友，打开即可查看。</p>
+                </div>
+                <button
+                  className="icon-button"
+                  type="button"
+                  title="关闭分享"
+                  onClick={() => setShareOpen(false)}
+                >
+                  <X size={16} />
+                </button>
+              </div>
+              <div className="community-share-body">
+                <div
+                  className="community-share-qr"
+                  dangerouslySetInnerHTML={{ __html: shareQrSvg }}
+                />
+                <div className="community-share-info">
+                  <strong>{post.title}</strong>
+                  <span>
+                    {post.author.displayName} · {post.itemCount} 张
+                    {post.series ? ` · 系列：${post.series}` : ''}
+                  </span>
+                  <code className="community-share-url">{shareUrl}</code>
+                  <div className="community-share-actions">
+                    <button
+                      className="profile-btn primary"
+                      type="button"
+                      disabled={shareBusy}
+                      onClick={() => void copyShareContent('link')}
+                    >
+                      <Copy size={14} />
+                      复制链接
+                    </button>
+                    <button
+                      className="profile-btn"
+                      type="button"
+                      disabled={shareBusy}
+                      onClick={() => void copyShareContent('text')}
+                    >
+                      <FileText size={14} />
+                      复制文案
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
         <ImageLightbox image={previewImage} onClose={() => setPreviewImage(null)} />
       </div>
     )
@@ -2961,7 +4469,7 @@ export default function CommunityPage({ onOpenProfile }: Props) {
                 setActiveQuery('')
                 setUserSearchResults([])
                 setUserSearchLoading(false)
-                if (feedTab === 'reports') {
+                if (feedTab === 'reports' || feedTab === 'discover') {
                   setFeedTab('latest')
                   void loadFeed(true, '', 'latest')
                 } else {
@@ -2974,9 +4482,9 @@ export default function CommunityPage({ onOpenProfile }: Props) {
           )}
         </div>
         <button
-          className={`community-bell ${notifyOpen ? 'active' : ''}`}
+          className="community-bell"
           type="button"
-          title="社区通知"
+          title="通知中心"
           aria-label={`社区通知${unreadCount > 0 ? `，${unreadCount} 条未读` : ''}`}
           onClick={() => void openNotifications()}
         >
@@ -2995,64 +4503,6 @@ export default function CommunityPage({ onOpenProfile }: Props) {
         </button>
       </div>
 
-      {notifyOpen && (
-        <div className="community-notify-panel">
-          <div className="community-notify-head">
-            <strong>
-              <Bell size={14} />
-              通知{unreadCount > 0 ? ` · ${unreadCount} 条未读` : ''}
-            </strong>
-            <div className="community-notify-head-actions">
-              {unreadCount > 0 && (
-                <button type="button" onClick={() => void markAllRead()}>
-                  全部已读
-                </button>
-              )}
-              <button type="button" title="关闭通知" onClick={() => setNotifyOpen(false)}>
-                <X size={13} />
-              </button>
-            </div>
-          </div>
-          {notifyLoading && notifications.length === 0 ? (
-            <p className="community-notify-empty">正在加载通知…</p>
-          ) : notifications.length === 0 ? (
-            <p className="community-notify-empty">
-              还没有通知。别人关注你、评论、回复、点赞、收藏或导入你的帖子时会出现在这里。
-            </p>
-          ) : (
-            <div className="community-notify-list">
-              {notifications.map((note) => (
-                <button
-                  type="button"
-                  key={note.id}
-                  className={`community-notify-item ${note.read ? '' : 'unread'}`}
-                  onClick={() => void clickNotification(note)}
-                >
-                  <span className="community-notify-dot" aria-hidden="true" />
-                  <span className="community-notify-text">
-                    <strong>{note.text}</strong>
-                    <em>
-                      {formatWhen(note.createdAt)}
-                      {note.postTitle ? ` · 《${note.postTitle}》` : ''}
-                    </em>
-                  </span>
-                </button>
-              ))}
-              {notifyNextBefore && (
-                <button
-                  className="community-more"
-                  type="button"
-                  disabled={notifyLoading}
-                  onClick={() => void loadMoreNotifications()}
-                >
-                  {notifyLoading ? '加载中…' : '加载更早'}
-                </button>
-              )}
-            </div>
-          )}
-        </div>
-      )}
-
       <div className="community-tabs">
         <button
           className={feedTab === 'latest' ? 'active' : ''}
@@ -3067,6 +4517,22 @@ export default function CommunityPage({ onOpenProfile }: Props) {
           onClick={() => chooseFeedTab('popular')}
         >
           热门
+        </button>
+        <button
+          className={feedTab === 'official' ? 'active' : ''}
+          type="button"
+          onClick={() => chooseFeedTab('official')}
+        >
+          <BadgeCheck size={13} />
+          官方预设
+        </button>
+        <button
+          className={feedTab === 'discover' ? 'active' : ''}
+          type="button"
+          onClick={() => chooseFeedTab('discover')}
+        >
+          <Sparkles size={13} />
+          发现
         </button>
         <button
           className={feedTab === 'following' ? 'active' : ''}
@@ -3134,7 +4600,7 @@ export default function CommunityPage({ onOpenProfile }: Props) {
                   <strong>
                     {user.displayName}
                     {user.isSelf && <em className="community-user-self">我</em>}
-                    {user.role === 'admin' && <span className="community-role-badge">管理员</span>}
+                    <AuthorBadges author={{ role: user.role, official: user.official }} />
                   </strong>
                   <em>
                     @{user.username} · {user.postsCount} 帖 · {user.followersCount} 粉丝 ·{' '}
@@ -3147,7 +4613,10 @@ export default function CommunityPage({ onOpenProfile }: Props) {
         </div>
       )}
 
-      {popularTags.length > 0 && feedTab !== 'admin' && feedTab !== 'reports' && (
+      {popularTags.length > 0 &&
+        feedTab !== 'admin' &&
+        feedTab !== 'reports' &&
+        feedTab !== 'discover' && (
         <div className="community-tag-strip">
           <Tag size={14} />
           <span>热门标签</span>
@@ -3177,13 +4646,140 @@ export default function CommunityPage({ onOpenProfile }: Props) {
         </div>
       )}
 
-      {activeTag && feedTab !== 'admin' && feedTab !== 'reports' && (
+      {activeTag && feedTab !== 'admin' && feedTab !== 'reports' && feedTab !== 'discover' && (
         <div className="community-active-tag">
           正在看「{activeTag}」相关帖子
           <button type="button" onClick={clearTag}>
             <X size={12} />
             清除标签
           </button>
+        </div>
+      )}
+
+      {activeSeries && feedTab !== 'admin' && feedTab !== 'reports' && feedTab !== 'discover' && (
+        <div className="community-active-tag">
+          <Layers size={13} />
+          正在看系列「{activeSeries}」相关帖子
+          <button type="button" onClick={clearSeries}>
+            <X size={12} />
+            清除系列
+          </button>
+        </div>
+      )}
+
+      {feedTab === 'official' && (
+        <div className="community-official-intro">
+          <BadgeCheck size={15} />
+          <span>
+            官方预设专区：官方 / 管理员账号发布的预设与置顶内容，点卡片右上角的下载按钮可一键导入整套到本地图库。
+          </span>
+        </div>
+      )}
+
+      {feedTab === 'following' && (
+        <div className="community-group-bar">
+          <span className="community-group-bar-label">
+            <Users size={13} />
+            关注分组
+          </span>
+          <button
+            className={`community-tag-chip ${activeGroup === '' ? 'active' : ''}`}
+            type="button"
+            onClick={() => chooseFollowGroup('')}
+          >
+            全部
+          </button>
+          {followGroups.map((group) => (
+            <button
+              className={`community-tag-chip ${activeGroup === group.id ? 'active' : ''}`}
+              key={group.id}
+              type="button"
+              onClick={() => chooseFollowGroup(group.id)}
+            >
+              {group.name}
+              <em>{group.count}</em>
+            </button>
+          ))}
+          <button
+            className="community-tag-more"
+            type="button"
+            onClick={() => {
+              setGroupPanelOpen((open) => !open)
+              void loadFollowGroups()
+            }}
+          >
+            <SlidersHorizontal size={12} />
+            管理分组
+          </button>
+          {groupPanelOpen && (
+            <div className="community-group-panel">
+              <div className="community-group-create">
+                <input
+                  className="profile-input"
+                  value={newGroupName}
+                  maxLength={16}
+                  placeholder="新分组名称，如「好友」「画师」"
+                  disabled={groupBusy}
+                  onChange={(event) => setNewGroupName(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') {
+                      event.preventDefault()
+                      void submitCreateGroup()
+                    }
+                  }}
+                />
+                <button
+                  className="community-action primary"
+                  type="button"
+                  disabled={groupBusy || !newGroupName.trim()}
+                  onClick={() => void submitCreateGroup()}
+                >
+                  <Plus size={14} />
+                  新建
+                </button>
+              </div>
+              {followGroups.length === 0 ? (
+                <p className="community-group-empty">
+                  还没有分组。新建分组后，可在作者主页或「关注」列表把 TA 放进去，再点分组只看该组的新帖。
+                </p>
+              ) : (
+                <div className="community-group-list">
+                  {followGroups.map((group) => (
+                    <span className="community-group-row" key={group.id}>
+                      <strong>{group.name}</strong>
+                      <em>{group.count} 人</em>
+                      <button
+                        type="button"
+                        title={`删除分组「${group.name}」`}
+                        disabled={groupBusy}
+                        onClick={() => void removeFollowGroup(group)}
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {feedTab === 'mine' && (
+        <div className="community-mine-status">
+          {MINE_STATUS_OPTIONS.map((option) => (
+            <button
+              key={option.value}
+              type="button"
+              className={`community-tag-chip ${mineStatus === option.value ? 'active' : ''}`}
+              onClick={() => chooseMineStatus(option.value)}
+            >
+              {option.label}
+            </button>
+          ))}
+          <span className="community-mine-hint">
+            草稿只有自己能看到，点开后可以继续编辑或发布
+          </span>
         </div>
       )}
 
@@ -3299,15 +4895,82 @@ export default function CommunityPage({ onOpenProfile }: Props) {
               {activeTag ? `标签：${activeTag}` : '标签筛选'}
               <ChevronDown size={12} />
             </button>
-            {(activeTag || activeQuery) && (
+            <button
+              className={`community-filter-btn ${hasAuthorTimeFilter ? 'active' : ''}`}
+              type="button"
+              onClick={() => setFilterPanelOpen((open) => !open)}
+              aria-expanded={filterPanelOpen}
+            >
+              <CalendarRange size={13} />
+              {hasAuthorTimeFilter ? '作者 / 时间已筛选' : '作者 / 时间'}
+              <ChevronDown size={12} />
+            </button>
+            {(activeTag || activeQuery || hasAuthorTimeFilter) && (
               <button className="community-filter-clear" type="button" onClick={clearAllFilters}>
                 <X size={12} />
                 清除筛选
               </button>
             )}
             <span className="community-feed-count">已加载 {feed.length} 条</span>
+            {hasAuthorTimeFilter && (
+              <span className="community-active-filters">
+                {authorFilter.trim() && (
+                  <button
+                    type="button"
+                    title="清除作者筛选"
+                    onClick={() => {
+                      setAuthorFilter('')
+                      void loadFeed(true, activeQuery, feedTab, adminStatus, activeTag, {
+                        author: ''
+                      })
+                    }}
+                  >
+                    作者：{authorFilter.trim()}
+                  </button>
+                )}
+                {(fromDate || toDate) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFromDate('')
+                      setToDate('')
+                      void loadFeed(true, activeQuery, feedTab, adminStatus, activeTag, {
+                        from: 0,
+                        to: 0
+                      })
+                    }}
+                    title="清除时间范围"
+                  >
+                    <Clock size={11} />
+                    {formatDateRange(
+                      parseDateBoundary(fromDate),
+                      parseDateBoundary(toDate, true)
+                    )}
+                  </button>
+                )}
+              </span>
+            )}
           </div>
           <div className="community-feed-toolbar-right">
+            {communityView !== 'list' && (
+              <label className="community-ratio-control" title="自定义卡片封面比例">
+                <span>封面</span>
+                <select
+                  className="community-select"
+                  value={coverRatio}
+                  onChange={(event) =>
+                    chooseCommunityCoverRatio(event.target.value as CommunityCoverRatio)
+                  }
+                  aria-label="封面比例"
+                >
+                  {COMMUNITY_COVER_RATIO_OPTIONS.map((option) => (
+                    <option value={option.value} key={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
             {communityView === 'grid' && (
               <label className="community-size-control" title="拖动调整卡片大小">
                 <SlidersHorizontal size={13} />
@@ -3339,8 +5002,109 @@ export default function CommunityPage({ onOpenProfile }: Props) {
               >
                 <List size={14} />
               </button>
+              <button
+                type="button"
+                className={communityView === 'tile' ? 'active' : ''}
+                title="平铺视图（横向长条）"
+                onClick={() => chooseCommunityView('tile')}
+              >
+                <Rows3 size={14} />
+              </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {showFeedControls && filterPanelOpen && (
+        <div className="community-adv-filter">
+          <div className="community-adv-filter-row">
+            <label className="profile-field">
+              <span>作者</span>
+              <input
+                className="profile-input"
+                value={authorFilter}
+                placeholder="用户名或昵称"
+                onChange={(event) => setAuthorFilter(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') {
+                    event.preventDefault()
+                    applyFeedFilters()
+                  }
+                }}
+              />
+            </label>
+            <div className="profile-field">
+              <span>发布时间</span>
+              <div className="community-quick-ranges">
+                {[
+                  { days: 0, label: '不限' },
+                  { days: 1, label: '近 24 小时' },
+                  { days: 7, label: '近 7 天' },
+                  { days: 30, label: '近 30 天' }
+                ].map((item) => (
+                  <button
+                    key={item.days}
+                    type="button"
+                    className="community-filter-btn"
+                    onClick={() => applyQuickRange(item.days)}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+          <div className="community-adv-filter-row">
+            <label className="profile-field">
+              <span>系列</span>
+              <input
+                className="profile-input"
+                value={activeSeries}
+                maxLength={24}
+                placeholder="系列名称（可选）"
+                onChange={(event) => setActiveSeries(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') {
+                    event.preventDefault()
+                    applyFeedFilters()
+                  }
+                }}
+              />
+            </label>
+            <label className="profile-field">
+              <span>从日期</span>
+              <input
+                className="profile-input"
+                type="date"
+                value={fromDate}
+                onChange={(event) => setFromDate(event.target.value)}
+              />
+            </label>
+            <label className="profile-field">
+              <span>到日期</span>
+              <input
+                className="profile-input"
+                type="date"
+                value={toDate}
+                onChange={(event) => setToDate(event.target.value)}
+              />
+            </label>
+            <div className="community-adv-filter-actions">
+              <button className="community-action" type="button" onClick={clearAuthorTimeFilters}>
+                重置
+              </button>
+              <button
+                className="community-action primary"
+                type="button"
+                onClick={applyFeedFilters}
+              >
+                应用筛选
+              </button>
+            </div>
+          </div>
+          <p className="community-settings-note">
+            作者按用户名或昵称匹配；日期包含起止当天。筛选会同时作用于关键词、标签和关注分组。
+          </p>
         </div>
       )}
 
@@ -3406,7 +5170,9 @@ export default function CommunityPage({ onOpenProfile }: Props) {
             {adminAllSelected ? <CheckSquare size={14} /> : <Square size={14} />}
             全选当前列表（{feed.length}）
           </button>
-          <span className="community-bulk-count">已选 {selectedAdminIds.length} 条</span>
+          <span className="community-bulk-count">
+            已选 {selectedAdminIds.length} 条 · 单次接口上限 1000，超出自动分批
+          </span>
           <div className="community-bulk-actions">
             <button
               className="community-action"
@@ -3459,7 +5225,108 @@ export default function CommunityPage({ onOpenProfile }: Props) {
 
       {error && <div className="community-error">{error}</div>}
 
-      {feedTab === 'reports' ? (
+      {feedTab === 'discover' ? (
+        discoverLoading && !discover ? (
+          <div className="hint">正在加载社区发现…</div>
+        ) : !discover ? (
+          <div className="community-empty">
+            <div className="empty-mark">
+              <Sparkles size={24} />
+            </div>
+            <h2>社区发现暂时不可用</h2>
+            <button className="community-action" type="button" onClick={() => void loadDiscover()}>
+              重新加载
+            </button>
+          </div>
+        ) : (
+          <div className="community-discover">
+            <section className="community-discover-card">
+              <div className="community-section-head">
+                <Tag size={15} />
+                <strong>按标签聚合</strong>
+              </div>
+              {discover.tags.length === 0 ? (
+                <p className="community-empty-line">还没有带标签的公开帖子。</p>
+              ) : (
+                <div className="community-discover-chips">
+                  {discover.tags.map((item) => (
+                    <button
+                      className={`community-tag-chip ${activeTag === item.tag ? 'active' : ''}`}
+                      key={item.tag}
+                      type="button"
+                      onClick={() => browseTag(item.tag)}
+                    >
+                      {item.tag}
+                      <em>{item.count}</em>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </section>
+            <section className="community-discover-card">
+              <div className="community-section-head">
+                <Layers size={15} />
+                <strong>按系列聚合</strong>
+              </div>
+              {discover.series.length === 0 ? (
+                <p className="community-empty-line">
+                  还没有设置系列；发布或编辑帖子时可以填「系列」，之后会聚合到这里。
+                </p>
+              ) : (
+                <div className="community-discover-chips">
+                  {discover.series.map((item) => (
+                    <button
+                      className={`community-tag-chip ${activeSeries === item.series ? 'active' : ''}`}
+                      key={item.series}
+                      type="button"
+                      onClick={() => browseSeries(item.series)}
+                    >
+                      {item.series}
+                      <em>{item.count}</em>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </section>
+            <section className="community-discover-card">
+              <div className="community-section-head">
+                <Users size={15} />
+                <strong>活跃作者</strong>
+              </div>
+              {discover.authors.length === 0 ? (
+                <p className="community-empty-line">还没有发布公开帖的作者。</p>
+              ) : (
+                <div className="community-discover-author-list">
+                  {discover.authors.map((author) => (
+                    <button
+                      className="community-discover-author"
+                      type="button"
+                      key={author.id}
+                      onClick={() => void openAuthor(author.id)}
+                    >
+                      <AuthorAvatar
+                        author={{ displayName: author.displayName, avatar: author.avatar }}
+                      />
+                      <span className="community-discover-author-copy">
+                        <strong>
+                          {author.displayName}
+                          <AuthorBadges
+                            author={{ role: author.role, official: author.official }}
+                          />
+                        </strong>
+                        <em>
+                          @{author.username} · {author.postsCount} 帖 · {author.likes} 赞 ·{' '}
+                          {author.followersCount} 粉丝
+                        </em>
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </section>
+          </div>
+        )
+      ) : feedTab === 'reports' ? (
         loadingReports ? (
           <div className="hint">正在加载举报…</div>
         ) : reports.length === 0 ? (
@@ -3594,6 +5461,12 @@ export default function CommunityPage({ onOpenProfile }: Props) {
                       <span className={`community-user-role ${user.role === 'admin' ? 'admin' : ''}`}>
                         {user.role === 'admin' ? '管理员' : '普通用户'}
                       </span>
+                      {user.official && (
+                        <span className="community-official-badge">
+                          <BadgeCheck size={11} />
+                          官方
+                        </span>
+                      )}
                       {user.disabled && <span className="community-user-disabled">已停用</span>}
                     </strong>
                     <span>
@@ -3610,6 +5483,14 @@ export default function CommunityPage({ onOpenProfile }: Props) {
                   </div>
                   {!user.isSelf && (
                     <div className="community-user-actions">
+                      <button
+                        className={`community-action ${user.official ? '' : 'primary'}`}
+                        type="button"
+                        disabled={adminUserBusy === user.id}
+                        onClick={() => void toggleUserOfficial(user)}
+                      >
+                        {user.official ? '取消官方' : '设为官方'}
+                      </button>
                       <button
                         className="community-action"
                         type="button"
@@ -3958,36 +5839,46 @@ export default function CommunityPage({ onOpenProfile }: Props) {
             <Compass size={24} />
           </div>
           <h2>
-            {activeTag
-              ? '这个标签下还没有帖子'
-              : activeQuery
-                ? '没有找到相关帖子'
-                : feedTab === 'following'
-                  ? '关注的人还没有发布帖子'
-                  : feedTab === 'favorites'
-                    ? '你还没有收藏过帖子'
-                    : feedTab === 'mine'
-                    ? '你还没有发布过帖子'
-                    : feedTab === 'admin'
-                      ? '还没有可管理的帖子'
-                      : feedTab === 'popular'
-                        ? '还没有热门帖子'
-                        : '社区还没有内容'}
+            {hasAuthorTimeFilter
+              ? '当前筛选下没有帖子'
+              : feedTab === 'mine' && mineStatus === 'draft'
+                ? '还没有草稿'
+                : activeTag
+                  ? '这个标签下还没有帖子'
+                  : activeQuery
+                    ? '没有找到相关帖子'
+                    : feedTab === 'following'
+                      ? activeGroup
+                        ? '这个分组里还没有新帖子'
+                        : '关注的人还没有发布帖子'
+                      : feedTab === 'favorites'
+                        ? '你还没有收藏过帖子'
+                        : feedTab === 'mine'
+                          ? '你还没有发布过帖子'
+                          : feedTab === 'admin'
+                            ? '还没有可管理的帖子'
+                            : feedTab === 'popular'
+                              ? '还没有热门帖子'
+                              : '社区还没有内容'}
           </h2>
           <p>
-            {activeTag
-              ? '换个标签，或者点上面的「清除标签」看看其他内容。'
-              : activeQuery
-                ? '换个关键词，或者清除搜索再试。'
-                : feedTab === 'following'
-                  ? '去社区看看，搜索或点开喜欢的作者主页点「关注」，之后这里会显示他们的新帖子。'
-                  : feedTab === 'favorites'
-                    ? '在帖子详情点收藏，之后就能在这里快速找到。'
-                    : feedTab === 'mine'
-                    ? '点右上角「发布内容」，可以发布一个合集、一张或多张表情。'
-                    : feedTab === 'admin'
-                      ? '这里会列出全部帖子（包括已隐藏的），可以编辑、隐藏或删除。'
-                      : '在「图库」里整理一个合集或选中一张表情，然后点右上角「发布内容」分享出来。'}
+            {hasAuthorTimeFilter
+              ? '换个作者或时间范围，或者点上面的「清除筛选」看看全部内容。'
+              : feedTab === 'mine' && mineStatus === 'draft'
+                ? '在发布窗口底部点「存草稿」，就能先把内容保存在这里。'
+                : activeTag
+                  ? '换个标签，或者点上面的「清除标签」看看其他内容。'
+                  : activeQuery
+                    ? '换个关键词，或者清除搜索再试。'
+                    : feedTab === 'following'
+                      ? '去社区看看，搜索或点开喜欢的作者主页点「关注」，之后这里会显示他们的新帖子。'
+                      : feedTab === 'favorites'
+                        ? '在帖子详情点收藏，之后就能在这里快速找到。'
+                        : feedTab === 'mine'
+                          ? '点右上角「发布内容」，可以发布一个合集、一张或多张表情，也可以先存为草稿。'
+                          : feedTab === 'admin'
+                            ? '这里会列出全部帖子（包括已隐藏的），可以编辑、隐藏或删除。'
+                            : '在「图库」里整理一个合集或选中一张表情，然后点右上角「发布内容」分享出来。'}
           </p>
         </div>
       ) : (
@@ -3995,12 +5886,23 @@ export default function CommunityPage({ onOpenProfile }: Props) {
           <div
             className="community-feed"
             data-view={communityView}
-            style={{ '--community-card-min': `${cardMinWidth}px` } as CSSProperties}
+            data-cover-ratio={coverRatio}
+            style={
+              {
+                '--community-card-min': `${cardMinWidth}px`,
+                '--community-cover-ratio': communityCoverRatioCss(coverRatio)
+              } as CSSProperties
+            }
           >
             {feed.map((item) => {
               const selectable = feedTab === 'admin' && adminView === 'overview'
               const selected = selectable && selectedAdminIds.includes(item.id)
               const canManage = isAdmin || item.author.id === cloudSession.user.id
+              const canImportQuick =
+                feedTab === 'official' ||
+                Boolean(item.pinned) ||
+                Boolean(item.author.official) ||
+                item.author.role === 'admin'
               const coverUrl = brokenCovers[item.id] ? '' : coverUrls[item.id]
               return (
                 <div
@@ -4047,12 +5949,22 @@ export default function CommunityPage({ onOpenProfile }: Props) {
                       </div>
                     )}
                     <span className="community-count">{item.itemCount} 张</span>
-                    {canManage && (
+                    {(canManage || canImportQuick) && (
                       <div
                         className="community-card-quick"
                         onClick={(event) => event.stopPropagation()}
                         onKeyDown={(event) => event.stopPropagation()}
                       >
+                        {canImportQuick && (
+                          <button
+                            type="button"
+                            title="一键导入整套到我的图库"
+                            disabled={cardImportId === item.id}
+                            onClick={() => void importPostFromCard(item)}
+                          >
+                            <Download size={14} />
+                          </button>
+                        )}
                         {isAdmin && item.status === 'pending' && (
                           <button
                             type="button"
@@ -4063,50 +5975,81 @@ export default function CommunityPage({ onOpenProfile }: Props) {
                             <Check size={14} />
                           </button>
                         )}
-                        {isAdmin && (
+                        {isAdmin &&
+                          item.status !== 'draft' &&
+                          item.status !== 'scheduled' && (
+                            <button
+                              type="button"
+                              title={item.pinned ? '取消置顶' : '置顶帖子'}
+                              disabled={cardBusyId === item.id}
+                              onClick={() => void togglePin(item)}
+                            >
+                              {item.pinned ? <PinOff size={14} /> : <Pin size={14} />}
+                            </button>
+                          )}
+                        {isAdmin &&
+                          item.status !== 'draft' &&
+                          item.status !== 'scheduled' && (
+                            <button
+                              type="button"
+                              title={item.status === 'hidden' ? '恢复公开' : '隐藏帖子'}
+                              disabled={cardBusyId === item.id}
+                              onClick={() =>
+                                void setPostStatusFromCard(
+                                  item,
+                                  item.status === 'hidden' ? 'published' : 'hidden'
+                                )
+                              }
+                            >
+                              {item.status === 'hidden' ? (
+                                <Eye size={14} />
+                              ) : (
+                                <EyeOff size={14} />
+                              )}
+                            </button>
+                          )}
+                        {canManage && (
                           <button
                             type="button"
-                            title={item.status === 'hidden' ? '恢复公开' : '隐藏帖子'}
-                            disabled={cardBusyId === item.id}
-                            onClick={() =>
-                              void setPostStatusFromCard(
-                                item,
-                                item.status === 'hidden' ? 'published' : 'hidden'
-                              )
+                            className={cardDeleteConfirm === item.id ? 'confirm' : ''}
+                            title={
+                              cardDeleteConfirm === item.id ? '再点一次确认删除' : '删除帖子'
                             }
+                            disabled={cardBusyId === item.id}
+                            onClick={() => void removePostFromCard(item)}
                           >
-                            {item.status === 'hidden' ? (
-                              <Eye size={14} />
-                            ) : (
-                              <EyeOff size={14} />
-                            )}
+                            <Trash2 size={14} />
+                            {cardDeleteConfirm === item.id && <span>确认</span>}
                           </button>
                         )}
-                        <button
-                          type="button"
-                          className={cardDeleteConfirm === item.id ? 'confirm' : ''}
-                          title={
-                            cardDeleteConfirm === item.id ? '再点一次确认删除' : '删除帖子'
-                          }
-                          disabled={cardBusyId === item.id}
-                          onClick={() => void removePostFromCard(item)}
-                        >
-                          <Trash2 size={14} />
-                          {cardDeleteConfirm === item.id && <span>确认</span>}
-                        </button>
                       </div>
                     )}
                   </div>
                   <div className="community-card-body">
                     <div className="community-card-title">
                       <strong>{item.title}</strong>
+                      {item.pinned && (
+                        <span className="community-status-badge pinned">
+                          <Pin size={11} />
+                          置顶
+                        </span>
+                      )}
                       {item.status === 'hidden' && (
                         <span className="community-status-badge">已隐藏</span>
                       )}
                       {item.status === 'pending' && (
                         <span className="community-status-badge pending">待审核</span>
                       )}
+                      {item.status === 'draft' && (
+                        <span className="community-status-badge draft">草稿</span>
+                      )}
+                      {item.status === 'scheduled' && (
+                        <span className="community-status-badge scheduled">定时发布</span>
+                      )}
                     </div>
+                    {item.description && (
+                      <p className="community-card-desc">{item.description}</p>
+                    )}
                     <span
                       className="community-card-author community-author-link"
                       role="button"
@@ -4125,8 +6068,26 @@ export default function CommunityPage({ onOpenProfile }: Props) {
                       }}
                     >
                       <AuthorAvatar author={item.author} />
-                      {item.author.displayName} · {formatWhen(item.createdAt)}
+                      {item.author.displayName}
+                      <AuthorBadges
+                        author={{ role: item.author.role, official: item.author.official }}
+                      />
+                      · {formatWhen(item.createdAt)}
                     </span>
+                    {item.series && (
+                      <button
+                        className="community-series-tag"
+                        type="button"
+                        title={`查看系列「${item.series}」`}
+                        onClick={(event) => {
+                          event.stopPropagation()
+                          browseSeries(item.series!)
+                        }}
+                      >
+                        <Layers size={11} />
+                        系列 · {item.series}
+                      </button>
+                    )}
                     {item.tags.length > 0 && (
                       <div className="community-tags">
                         {item.tags.slice(0, 4).map((tag) => (
@@ -4205,7 +6166,7 @@ export default function CommunityPage({ onOpenProfile }: Props) {
             <div className="community-modal-head">
               <div>
                 <h2>发布内容到社区</h2>
-                <p>发布的是当前快照，之后的修改不会自动更新到帖子。</p>
+                <p>发布的是当前快照，之后的修改不会自动更新到帖子；也可以先存草稿，在「我的发布」里继续发布。</p>
               </div>
               <button
                 className="icon-button"
@@ -4315,6 +6276,30 @@ export default function CommunityPage({ onOpenProfile }: Props) {
                     placeholder="用逗号或空格分隔，例如 猫猫 日常"
                   />
                 </label>
+                <div className="community-publish-grid">
+                  <label className="profile-field">
+                    <span>系列（可选）</span>
+                    <input
+                      className="profile-input"
+                      value={publishSeries}
+                      onChange={(event) => setPublishSeries(event.target.value)}
+                      maxLength={24}
+                      placeholder="例如：猫猫日常"
+                    />
+                  </label>
+                  <label className="profile-field">
+                    <span>定时发布（可选）</span>
+                    <input
+                      className="profile-input"
+                      type="datetime-local"
+                      value={publishScheduleAt}
+                      onChange={(event) => setPublishScheduleAt(event.target.value)}
+                    />
+                  </label>
+                </div>
+                <p className="community-asset-note">
+                  定时发布到点后自动公开（开启先审后发则进入待审核）；不填则立即发布，也可以先存草稿稍后在详情里定时。
+                </p>
 
                 <div className="community-modal-actions">
                   <button
@@ -4323,6 +6308,15 @@ export default function CommunityPage({ onOpenProfile }: Props) {
                     onClick={() => setPublishOpen(false)}
                   >
                     取消
+                  </button>
+                  <button
+                    className="profile-btn"
+                    type="button"
+                    disabled={publishing}
+                    onClick={() => void submitPublish(true)}
+                  >
+                    <Save size={14} />
+                    存草稿
                   </button>
                   <button
                     className="profile-btn primary"

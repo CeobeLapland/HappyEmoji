@@ -20,7 +20,7 @@ import {
   type UserRow
 } from './db.js'
 import { requireUser } from './auth.js'
-import { emitToUser } from './events.js'
+import { broadcast, emitToUser } from './events.js'
 
 export type AssetMeta = {
   id: string
@@ -107,7 +107,20 @@ export const syncDeleteSchema = z.object({
 export const postUpdateSchema = z.object({
   title: z.string().trim().min(1).max(80),
   description: z.string().max(2000).default(''),
-  tags: z.array(z.string().trim().min(1).max(24)).max(10).default([])
+  tags: z.array(z.string().trim().min(1).max(24)).max(10).default([]),
+  series: z.string().trim().max(24).default('')
+})
+
+export const postScheduleSchema = z.object({
+  scheduledAt: z.number().int().positive().nullable()
+})
+
+export const adminPinSchema = z.object({
+  pinned: z.boolean()
+})
+
+export const adminOfficialSchema = z.object({
+  official: z.boolean()
 })
 
 export const postStatusSchema = z.object({
@@ -115,7 +128,7 @@ export const postStatusSchema = z.object({
 })
 
 export const adminPostBatchSchema = z.object({
-  ids: z.array(z.string().min(1).max(80)).min(1).max(200),
+  ids: z.array(z.string().min(1).max(80)).min(1).max(1000),
   action: z.enum(['published', 'hidden', 'delete'])
 })
 
@@ -186,7 +199,35 @@ export const accountDeleteSchema = z.object({
 })
 
 export const notificationReadSchema = z.object({
-  ids: z.array(z.string().min(1).max(80)).max(200).optional()
+  ids: z.array(z.string().min(1).max(80)).max(200).optional(),
+  group: z.enum(['comments', 'likes', 'follows', 'system']).optional()
+})
+
+const clockSchema = z
+  .string()
+  .regex(/^([01]\d|2[0-3]):[0-5]\d$/, '免打扰时间格式应为 HH:MM')
+
+export const notificationPrefsSchema = z.object({
+  muted: z.object({
+    comments: z.boolean(),
+    likes: z.boolean(),
+    follows: z.boolean(),
+    system: z.boolean()
+  }),
+  dnd: z.object({
+    enabled: z.boolean(),
+    start: clockSchema,
+    end: clockSchema
+  })
+})
+
+export const followGroupCreateSchema = z.object({
+  name: z.string().trim().min(1, '分组名称不能为空').max(16, '分组名称最多 16 个字')
+})
+
+export const followPrefsSchema = z.object({
+  notifyPosts: z.boolean().optional(),
+  groupId: z.string().max(80).nullable().optional()
 })
 
 export const syncLogSchema = z.object({
@@ -239,7 +280,10 @@ export const postCreateSchema = z.object({
         .transform((value) => value.toLowerCase())
     )
     .max(50)
-    .optional()
+    .optional(),
+  draft: z.boolean().optional(),
+  series: z.string().trim().max(24).optional(),
+  scheduledAt: z.number().int().positive().optional()
 })
 
 export const commentCreateSchema = z.object({
@@ -347,6 +391,21 @@ export function mimeForFormat(format: string): string {
 
 export function getPost(postId: string): PostRow | undefined {
   return db.prepare('SELECT * FROM posts WHERE id = ?').get(postId) as PostRow | undefined
+}
+
+// 作者筛选：支持用户 id、用户名或昵称，优先精确匹配 id / 用户名
+export function resolveAuthorId(value: string): string | null {
+  const keyword = value.trim()
+  if (!keyword) return null
+  const row = db
+    .prepare(
+      `SELECT id FROM users
+       WHERE id = ? OR username = ? COLLATE NOCASE OR display_name = ? COLLATE NOCASE
+       ORDER BY CASE WHEN id = ? THEN 0 WHEN username = ? COLLATE NOCASE THEN 1 ELSE 2 END
+       LIMIT 1`
+    )
+    .get(keyword, keyword, keyword, keyword, keyword) as { id: string } | undefined
+  return row?.id ?? null
 }
 
 export function getPostItems(postId: string): PostItemRow[] {
@@ -572,9 +631,15 @@ export function postSummaries(posts: PostRow[], viewerId: string): Record<string
   const authorPlaceholders = authorIds.map(() => '?').join(',')
   const authorRows = db
     .prepare(
-      `SELECT id, display_name, avatar FROM users WHERE id IN (${authorPlaceholders})`
+      `SELECT id, display_name, avatar, role, official FROM users WHERE id IN (${authorPlaceholders})`
     )
-    .all(...authorIds) as { id: string; display_name: string; avatar: string }[]
+    .all(...authorIds) as {
+    id: string
+    display_name: string
+    avatar: string
+    role: string
+    official: number
+  }[]
   const authorById = new Map(authorRows.map((row) => [row.id, row]))
 
   const likedIds = new Set(
@@ -603,11 +668,16 @@ export function postSummaries(posts: PostRow[], viewerId: string): Record<string
       title: post.title,
       description: post.description,
       tags: parseStringArray(post.tags),
+      series: post.series ?? '',
+      pinned: Number(post.pinned ?? 0) === 1,
+      scheduledAt: post.scheduled_at ? Number(post.scheduled_at) : null,
       status: post.status,
       author: {
         id: post.user_id,
         displayName: author?.display_name ?? '匿名用户',
-        avatar: author?.avatar ?? ''
+        avatar: author?.avatar ?? '',
+        role: author?.role ?? 'user',
+        official: Number(author?.official ?? 0) === 1
       },
       createdAt: Number(post.created_at),
       updatedAt: Number(post.updated_at),
@@ -682,6 +752,98 @@ export function applyTombstone(
   return false
 }
 
+export type NotificationGroup = 'comments' | 'likes' | 'follows' | 'system'
+
+export const NOTIFICATION_GROUPS: Record<NotificationGroup, readonly string[]> = {
+  comments: ['comment', 'reply', 'mention'],
+  likes: ['like', 'favorite', 'comment_like', 'import'],
+  follows: ['follow', 'follow_post'],
+  system: ['report_result', 'appeal_result', 'system']
+}
+
+export function notificationGroupOfType(type: string): NotificationGroup {
+  for (const group of Object.keys(NOTIFICATION_GROUPS) as NotificationGroup[]) {
+    if ((NOTIFICATION_GROUPS[group] as readonly string[]).includes(type)) return group
+  }
+  return 'likes'
+}
+
+export type NotificationPrefs = {
+  muted: Record<NotificationGroup, boolean>
+  dnd: { enabled: boolean; start: string; end: string }
+}
+
+export function defaultNotificationPrefs(): NotificationPrefs {
+  return {
+    muted: { comments: false, likes: false, follows: false, system: false },
+    dnd: { enabled: false, start: '22:00', end: '08:00' }
+  }
+}
+
+export function getNotificationPrefs(userId: string): NotificationPrefs {
+  const fallback = defaultNotificationPrefs()
+  const row = db
+    .prepare('SELECT prefs FROM user_notification_prefs WHERE user_id = ?')
+    .get(userId) as { prefs: string } | undefined
+  if (!row) return fallback
+  try {
+    const raw = JSON.parse(row.prefs) as Partial<NotificationPrefs>
+    return {
+      muted: {
+        comments: Boolean(raw.muted?.comments),
+        likes: Boolean(raw.muted?.likes),
+        follows: Boolean(raw.muted?.follows),
+        system: Boolean(raw.muted?.system)
+      },
+      dnd: {
+        enabled: Boolean(raw.dnd?.enabled),
+        start:
+          typeof raw.dnd?.start === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(raw.dnd.start)
+            ? raw.dnd.start
+            : fallback.dnd.start,
+        end:
+          typeof raw.dnd?.end === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(raw.dnd.end)
+            ? raw.dnd.end
+            : fallback.dnd.end
+      }
+    }
+  } catch {
+    return fallback
+  }
+}
+
+export function saveNotificationPrefs(userId: string, prefs: NotificationPrefs): NotificationPrefs {
+  const normalized: NotificationPrefs = {
+    muted: {
+      comments: Boolean(prefs.muted.comments),
+      likes: Boolean(prefs.muted.likes),
+      follows: Boolean(prefs.muted.follows),
+      system: Boolean(prefs.muted.system)
+    },
+    dnd: { enabled: Boolean(prefs.dnd.enabled), start: prefs.dnd.start, end: prefs.dnd.end }
+  }
+  db.prepare(
+    `INSERT INTO user_notification_prefs (user_id, prefs, updated_at) VALUES (?, ?, ?)
+     ON CONFLICT(user_id) DO UPDATE SET prefs = excluded.prefs, updated_at = excluded.updated_at`
+  ).run(userId, JSON.stringify(normalized), Date.now())
+  return normalized
+}
+
+function clockMinutes(value: string): number {
+  const [hour, minute] = value.split(':').map((part) => Number(part))
+  return (hour || 0) * 60 + (minute || 0)
+}
+
+// 免打扰时段支持跨午夜（如 22:00–08:00）；起止相同视为不生效
+export function isInDndWindow(dnd: NotificationPrefs['dnd'], now = new Date()): boolean {
+  if (!dnd.enabled) return false
+  const start = clockMinutes(dnd.start)
+  const end = clockMinutes(dnd.end)
+  if (start === end) return false
+  const current = now.getHours() * 60 + now.getMinutes()
+  return start < end ? current >= start && current < end : current >= start || current < end
+}
+
 export function notifyUser(input: {
   userId: string
   type:
@@ -695,6 +857,7 @@ export function notifyUser(input: {
     | 'mention'
     | 'appeal_result'
     | 'follow'
+    | 'follow_post'
     | 'system'
   actorId?: string
   actorName?: string
@@ -708,6 +871,11 @@ export function notifyUser(input: {
   if (!userId) return
   if (input.actorId && input.actorId === userId && !input.allowSelf) return
 
+  // 分类静音：直接不生成通知；免打扰时段内仍写入库，但不发实时推送
+  const prefs = getNotificationPrefs(userId)
+  if (prefs.muted[notificationGroupOfType(input.type)]) return
+  const silent = isInDndWindow(prefs.dnd)
+
   const now = Date.now()
   const actorId = input.actorId ?? ''
   const postId = input.postId ?? ''
@@ -715,6 +883,7 @@ export function notifyUser(input: {
   const text = input.text ?? ''
 
   const emit = (): void => {
+    if (silent) return
     const unread = Number(
       (
         db
@@ -773,6 +942,77 @@ export function notifyUser(input: {
      )`
   ).run(userId, userId)
   emit()
+}
+
+// 关注新帖提醒：给开启提醒的粉丝发 follow_post 通知（粉丝可在关注设置或通知偏好里关闭）
+export function notifyFollowersOfNewPost(post: PostRow): void {
+  const author = getUser(post.user_id)
+  const authorName = author?.display_name ?? '你关注的人'
+  const followers = db
+    .prepare(
+      `SELECT f.follower_id FROM user_follows f
+       JOIN users u ON u.id = f.follower_id
+       WHERE f.following_id = ? AND f.notify_posts = 1 AND u.disabled = 0
+       ORDER BY f.created_at DESC LIMIT 500`
+    )
+    .all(post.user_id) as { follower_id: string }[]
+  if (followers.length === 0) return
+  const preview = post.description.trim().slice(0, 40)
+  for (const row of followers) {
+    notifyUser({
+      userId: row.follower_id,
+      type: 'follow_post',
+      actorId: post.user_id,
+      actorName: authorName,
+      postId: post.id,
+      text: `${authorName} 发布了新帖《${post.title}》${preview ? `：${preview}` : ''}`
+    })
+  }
+}
+
+// 定时发布调度：把到期的 scheduled 帖子转为 published（开启先审后发时进入 pending），并通知作者与粉丝
+export function publishDueScheduledPosts(now = Date.now()): number {
+  const rows = db
+    .prepare(
+      "SELECT * FROM posts WHERE status = 'scheduled' AND scheduled_at IS NOT NULL AND scheduled_at <= ? ORDER BY scheduled_at ASC LIMIT 100"
+    )
+    .all(now) as PostRow[]
+  if (rows.length === 0) return 0
+  let publishedCount = 0
+  for (const post of rows) {
+    const status = isPostReviewEnabled() ? 'pending' : 'published'
+    db.prepare(
+      'UPDATE posts SET status = ?, scheduled_at = NULL, updated_at = ? WHERE id = ?'
+    ).run(status, now, post.id)
+    const fresh = getPost(post.id)
+    if (!fresh) continue
+    if (status === 'published') {
+      publishedCount += 1
+      const author = getUser(fresh.user_id)
+      broadcast('post', {
+        id: fresh.id,
+        title: fresh.title,
+        author: {
+          id: fresh.user_id,
+          displayName: author?.display_name ?? '匿名用户',
+          avatar: author?.avatar ?? ''
+        },
+        createdAt: Number(fresh.created_at)
+      })
+      notifyFollowersOfNewPost(fresh)
+    }
+    notifyUser({
+      userId: fresh.user_id,
+      type: 'system',
+      postId: fresh.id,
+      text:
+        status === 'published'
+          ? `你定时发布的《${fresh.title}》已发布到社区`
+          : `你定时发布的《${fresh.title}》已提交，等待管理员审核`,
+      allowSelf: true
+    })
+  }
+  return publishedCount
 }
 
 export function logAdmin(
@@ -874,6 +1114,12 @@ export function deleteUserData(userId: string): void {
     db.prepare('DELETE FROM comment_likes WHERE user_id = ?').run(userId)
     db.prepare('DELETE FROM appeals WHERE user_id = ?').run(userId)
     db.prepare('DELETE FROM notifications WHERE user_id = ? OR actor_id = ?').run(userId, userId)
+    db.prepare('DELETE FROM user_follows WHERE follower_id = ? OR following_id = ?').run(
+      userId,
+      userId
+    )
+    db.prepare('DELETE FROM follow_groups WHERE user_id = ?').run(userId)
+    db.prepare('DELETE FROM user_notification_prefs WHERE user_id = ?').run(userId)
     db.prepare('DELETE FROM devices WHERE user_id = ?').run(userId)
     db.prepare('DELETE FROM user_state WHERE user_id = ?').run(userId)
     db.prepare('DELETE FROM assets WHERE user_id = ?').run(userId)

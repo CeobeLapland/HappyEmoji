@@ -12,6 +12,7 @@ process.env.STORAGE_QUOTA_BYTES = '1048576'
 process.env.MAX_BLOB_BYTES = '2097152'
 process.env.AI_PROVIDER = 'mock'
 process.env.AI_RATE_LIMIT = '6'
+process.env.SCHEDULER_INTERVAL_MS = '200'
 
 const PNG_HEADER = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 
@@ -65,6 +66,55 @@ async function api(pathname, options = {}) {
 
 function sha256(data) {
   return createHash('sha256').update(data).digest('hex')
+}
+
+async function uploadAssetFor(token, tag, ownerId) {
+  const image = fakePng(tag)
+  const hash = sha256(image)
+  const uploaded = await api(`/api/sync/blobs/${hash}`, {
+    method: 'PUT',
+    token,
+    raw: image
+  })
+  assert.equal(uploaded.status, 200)
+  const now = Date.now()
+  const meta = await api('/api/sync/metadata', {
+    method: 'POST',
+    token,
+    json: {
+      assets: [
+        {
+          id: `asset-${tag}-${ownerId}`.slice(0, 80),
+          hash,
+          name: `${tag}.png`,
+          type: 'static',
+          format: 'png',
+          width: 1,
+          height: 1,
+          bytes: image.length,
+          createdAt: now,
+          updatedAt: now,
+          favorite: false,
+          tags: [],
+          note: '',
+          collectionIds: []
+        }
+      ],
+      collections: [],
+      tombstones: []
+    }
+  })
+  assert.equal(meta.status, 200)
+  return hash
+}
+
+async function waitFor(check, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (await check()) return true
+    await new Promise((resolve) => setTimeout(resolve, 150))
+  }
+  return false
 }
 
 const state = {}
@@ -1220,6 +1270,19 @@ test('用户搜索、关注粉丝与用户主页分页', async () => {
   )
   assert.ok(followNote)
   assert.ok(followNote.text.includes('关注了你'))
+  assert.ok(aliceNotes.body.unreadByGroup.follows >= 1)
+  assert.ok(aliceNotes.body.unreadByGroup.all >= 1)
+  const onlyFollow = await api('/api/notifications?group=follows&unread=1&limit=10', {
+    token: state.alice.token
+  })
+  assert.ok(onlyFollow.body.items.length >= 1)
+  assert.ok(onlyFollow.body.items.every((item) => item.type === 'follow' && item.read === false))
+  const onlyComments = await api('/api/notifications?group=comments&limit=10', {
+    token: state.alice.token
+  })
+  assert.ok(onlyComments.body.items.every((item) => item.type !== 'follow'))
+  const invalidGroup = await api('/api/notifications?group=bad', { token: state.alice.token })
+  assert.equal(invalidGroup.status, 400)
 
   const followingFeed = await api('/api/feed?scope=following&limit=10', {
     token: state.bob.token
@@ -1278,6 +1341,14 @@ test('用户搜索、关注粉丝与用户主页分页', async () => {
       (item) => item.type === 'follow' && item.actor.id === state.bob.id
     )
   )
+  const markGroup = await api('/api/notifications/read', {
+    method: 'POST',
+    token: state.alice.token,
+    json: { group: 'comments' }
+  })
+  assert.equal(markGroup.status, 200)
+  assert.equal(typeof markGroup.body.unreadByGroup.comments, 'number')
+  assert.equal(markGroup.body.unreadByGroup.comments, 0)
   const followingFeedAfter = await api('/api/feed?scope=following&limit=10', {
     token: state.bob.token
   })
@@ -1291,4 +1362,723 @@ test('用户搜索、关注粉丝与用户主页分页', async () => {
     token: state.alice.token,
     json: { ids: [postId], action: 'delete' }
   })
+})
+
+test('通知免打扰、分类静音与关注新帖提醒', async () => {
+  const defaults = {
+    muted: { comments: false, likes: false, follows: false, system: false },
+    dnd: { enabled: false, start: '22:00', end: '08:00' }
+  }
+  const createdIds = []
+
+  // 无效时间格式被拒绝
+  const invalidPrefs = await api('/api/notifications/prefs', {
+    method: 'POST',
+    token: state.alice.token,
+    json: { muted: defaults.muted, dnd: { enabled: true, start: '25:00', end: '08:00' } }
+  })
+  assert.equal(invalidPrefs.status, 400)
+  assert.equal(invalidPrefs.body.code, 'INVALID_INPUT')
+
+  // 收件人（alice）静音 likes 后，bob 的点赞不再生成通知
+  const mutedSave = await api('/api/notifications/prefs', {
+    method: 'POST',
+    token: state.alice.token,
+    json: { muted: { ...defaults.muted, likes: true }, dnd: defaults.dnd }
+  })
+  assert.equal(mutedSave.status, 200)
+  assert.equal(mutedSave.body.prefs.muted.likes, true)
+  const fetchedPrefs = await api('/api/notifications/prefs', { token: state.alice.token })
+  assert.equal(fetchedPrefs.body.prefs.muted.likes, true)
+
+  const likePost = await api('/api/posts', {
+    method: 'POST',
+    token: state.alice.token,
+    json: { title: '静音测试帖', tags: ['静音'], assetHashes: [state.alice.hash] }
+  })
+  assert.equal(likePost.status, 200)
+  createdIds.push(likePost.body.post.id)
+  await api(`/api/posts/${likePost.body.post.id}/like`, {
+    method: 'POST',
+    token: state.bob.token
+  })
+  const aliceLikes = await api('/api/notifications?group=likes&limit=50', {
+    token: state.alice.token
+  })
+  assert.equal(
+    aliceLikes.body.items.some(
+      (item) => item.type === 'like' && item.postId === likePost.body.post.id
+    ),
+    false
+  )
+  await api('/api/notifications/prefs', {
+    method: 'POST',
+    token: state.alice.token,
+    json: defaults
+  })
+
+  // bob 关注 alice（默认开启新帖提醒）
+  const follow = await api(`/api/users/${state.alice.id}/follow`, {
+    method: 'POST',
+    token: state.bob.token
+  })
+  assert.equal(follow.status, 200)
+  assert.equal(follow.body.following, true)
+  assert.equal(follow.body.notifyPosts, true)
+
+  const newPost = await api('/api/posts', {
+    method: 'POST',
+    token: state.alice.token,
+    json: {
+      title: '关注新帖提醒测试',
+      description: '提醒预览',
+      tags: ['提醒'],
+      assetHashes: [state.alice.hash]
+    }
+  })
+  assert.equal(newPost.status, 200)
+  createdIds.push(newPost.body.post.id)
+  const bobNotes = await api('/api/notifications?group=follows&limit=30', {
+    token: state.bob.token
+  })
+  const followPostNote = bobNotes.body.items.find(
+    (item) => item.type === 'follow_post' && item.postId === newPost.body.post.id
+  )
+  assert.ok(followPostNote)
+  assert.ok(followPostNote.text.includes('关注新帖提醒测试'))
+  assert.ok(bobNotes.body.unreadByGroup.follows >= 1)
+
+  // 关闭某个作者的新帖提醒后，不再收到该作者的新帖通知
+  const patchPrefs = await api(`/api/users/${state.alice.id}/follow`, {
+    method: 'PATCH',
+    token: state.bob.token,
+    json: { notifyPosts: false }
+  })
+  assert.equal(patchPrefs.status, 200)
+  assert.equal(patchPrefs.body.notifyPosts, false)
+  const mutedPost = await api('/api/posts', {
+    method: 'POST',
+    token: state.alice.token,
+    json: { title: '关闭新帖提醒测试', assetHashes: [state.alice.hash] }
+  })
+  assert.equal(mutedPost.status, 200)
+  createdIds.push(mutedPost.body.post.id)
+  const bobNotesAfterPatch = await api('/api/notifications?group=follows&limit=30', {
+    token: state.bob.token
+  })
+  assert.equal(
+    bobNotesAfterPatch.body.items.some(
+      (item) => item.type === 'follow_post' && item.postId === mutedPost.body.post.id
+    ),
+    false
+  )
+
+  // 重新打开提醒并设置免打扰时段：通知仍写入库（仅不发实时推送）
+  const now = new Date()
+  const pad = (value) => String(value).padStart(2, '0')
+  const fmtClock = (date) => `${pad(date.getHours())}:${pad(date.getMinutes())}`
+  const dndStart = fmtClock(new Date(now.getTime() - 60 * 60 * 1000))
+  const dndEnd = fmtClock(new Date(now.getTime() + 60 * 60 * 1000))
+  await api(`/api/users/${state.alice.id}/follow`, {
+    method: 'PATCH',
+    token: state.bob.token,
+    json: { notifyPosts: true }
+  })
+  const dndSave = await api('/api/notifications/prefs', {
+    method: 'POST',
+    token: state.bob.token,
+    json: { muted: defaults.muted, dnd: { enabled: true, start: dndStart, end: dndEnd } }
+  })
+  assert.equal(dndSave.status, 200)
+  assert.equal(dndSave.body.prefs.dnd.enabled, true)
+  const dndPost = await api('/api/posts', {
+    method: 'POST',
+    token: state.alice.token,
+    json: { title: '免打扰时段测试', assetHashes: [state.alice.hash] }
+  })
+  assert.equal(dndPost.status, 200)
+  createdIds.push(dndPost.body.post.id)
+  const bobNotesDnd = await api('/api/notifications?group=follows&limit=30', {
+    token: state.bob.token
+  })
+  assert.ok(
+    bobNotesDnd.body.items.some(
+      (item) => item.type === 'follow_post' && item.postId === dndPost.body.post.id
+    )
+  )
+
+  // 关注分类静音：不再生成 follow_post
+  await api('/api/notifications/prefs', {
+    method: 'POST',
+    token: state.bob.token,
+    json: { muted: { ...defaults.muted, follows: true }, dnd: defaults.dnd }
+  })
+  const mutedFollowsPost = await api('/api/posts', {
+    method: 'POST',
+    token: state.alice.token,
+    json: { title: '关注静音测试', assetHashes: [state.alice.hash] }
+  })
+  assert.equal(mutedFollowsPost.status, 200)
+  createdIds.push(mutedFollowsPost.body.post.id)
+  const bobNotesMutedFollows = await api('/api/notifications?group=follows&limit=30', {
+    token: state.bob.token
+  })
+  assert.equal(
+    bobNotesMutedFollows.body.items.some(
+      (item) => item.type === 'follow_post' && item.postId === mutedFollowsPost.body.post.id
+    ),
+    false
+  )
+
+  // 清理：恢复偏好、取消关注、删除测试帖
+  await api('/api/notifications/prefs', {
+    method: 'POST',
+    token: state.bob.token,
+    json: defaults
+  })
+  await api(`/api/users/${state.alice.id}/follow`, { method: 'POST', token: state.bob.token })
+  for (const id of createdIds) {
+    await api(`/api/posts/${id}`, { method: 'DELETE', token: state.alice.token })
+  }
+})
+
+test('帖子草稿、关注分组与作者时间筛选', async () => {
+  const groupCreate = await api('/api/follow-groups', {
+    method: 'POST',
+    token: state.bob.token,
+    json: { name: '好友' }
+  })
+  assert.equal(groupCreate.status, 200)
+  const groupId = groupCreate.body.group.id
+  const duplicate = await api('/api/follow-groups', {
+    method: 'POST',
+    token: state.bob.token,
+    json: { name: '好友' }
+  })
+  assert.equal(duplicate.status, 409)
+  assert.equal(duplicate.body.code, 'GROUP_EXISTS')
+
+  const follow = await api(`/api/users/${state.alice.id}/follow`, {
+    method: 'POST',
+    token: state.bob.token,
+    json: { groupId, notifyPosts: true }
+  })
+  assert.equal(follow.status, 200)
+  assert.equal(follow.body.following, true)
+  assert.equal(follow.body.groupId, groupId)
+  const profile = await api(`/api/users/${state.alice.id}`, { token: state.bob.token })
+  assert.equal(profile.body.user.groupId, groupId)
+  assert.equal(profile.body.user.notifyPosts, true)
+  const groups = await api('/api/follow-groups', { token: state.bob.token })
+  assert.ok(groups.body.items.some((item) => item.id === groupId && item.count === 1))
+
+  // 未关注时不能修改关注设置
+  const notFollowing = await api(`/api/users/${state.invited.id}/follow`, {
+    method: 'PATCH',
+    token: state.bob.token,
+    json: { notifyPosts: false }
+  })
+  assert.equal(notFollowing.status, 400)
+  assert.equal(notFollowing.body.code, 'NOT_FOLLOWING')
+
+  // 草稿：仅作者可见，不进入 Feed 与管理列表
+  const draft = await api('/api/posts', {
+    method: 'POST',
+    token: state.alice.token,
+    json: {
+      title: '草稿测试帖',
+      tags: ['草稿'],
+      assetHashes: [state.alice.hash],
+      draft: true
+    }
+  })
+  assert.equal(draft.status, 200)
+  assert.equal(draft.body.post.status, 'draft')
+  const draftId = draft.body.post.id
+  const hiddenFromBob = await api(`/api/posts/${draftId}`, { token: state.bob.token })
+  assert.equal(hiddenFromBob.status, 404)
+  const adminList = await api('/api/admin/posts?limit=30', { token: state.alice.token })
+  assert.equal(adminList.body.items.some((item) => item.id === draftId), false)
+  const myPosts = await api('/api/my/posts', { token: state.alice.token })
+  assert.ok(myPosts.body.items.some((item) => item.id === draftId && item.status === 'draft'))
+  const draftFeed = await api('/api/feed?limit=30', { token: state.alice.token })
+  assert.equal(draftFeed.body.items.some((item) => item.id === draftId), false)
+
+  const published = await api(`/api/posts/${draftId}/publish`, {
+    method: 'POST',
+    token: state.alice.token
+  })
+  assert.equal(published.status, 200)
+  assert.equal(published.body.status, 'published')
+  const publishedAgain = await api(`/api/posts/${draftId}/publish`, {
+    method: 'POST',
+    token: state.alice.token
+  })
+  assert.equal(publishedAgain.status, 400)
+  assert.equal(publishedAgain.body.code, 'NOT_DRAFT')
+
+  // 关注分组筛选
+  const groupedFeed = await api(`/api/feed?scope=following&group=${groupId}&limit=30`, {
+    token: state.bob.token
+  })
+  assert.equal(groupedFeed.status, 200)
+  assert.ok(groupedFeed.body.items.some((item) => item.id === draftId))
+  const emptyGroupFeed = await api('/api/feed?scope=following&group=missing-group&limit=30', {
+    token: state.bob.token
+  })
+  assert.equal(emptyGroupFeed.body.items.length, 0)
+
+  // 作者 / 时间筛选（同时验证管理端）
+  const byAuthor = await api('/api/feed?author=alice&limit=30', { token: state.bob.token })
+  assert.equal(byAuthor.status, 200)
+  assert.ok(byAuthor.body.items.length >= 1)
+  assert.ok(byAuthor.body.items.every((item) => item.author.id === state.alice.id))
+  const byUnknownAuthor = await api('/api/feed?author=nobody-xyz', { token: state.bob.token })
+  assert.equal(byUnknownAuthor.body.items.length, 0)
+  const futureFeed = await api(`/api/feed?from=${Date.now() + 60000}`, {
+    token: state.bob.token
+  })
+  assert.equal(futureFeed.body.items.length, 0)
+  const pastFeed = await api(`/api/feed?to=${Date.now() - 60000}`, { token: state.bob.token })
+  assert.equal(pastFeed.body.items.length, 0)
+  const recentFeed = await api(
+    `/api/feed?author=alice&from=${Date.now() - 10 * 60 * 1000}&to=${Date.now() + 60000}&limit=30`,
+    { token: state.bob.token }
+  )
+  assert.ok(recentFeed.body.items.some((item) => item.id === draftId))
+  const adminFiltered = await api(
+    `/api/admin/posts?author=alice&from=${Date.now() - 10 * 60 * 1000}&limit=30`,
+    { token: state.alice.token }
+  )
+  assert.ok(adminFiltered.body.items.some((item) => item.id === draftId))
+  assert.ok(adminFiltered.body.items.every((item) => item.author.id === state.alice.id))
+
+  // 批量接口上限提高到 1000：201 个不存在的 id 不再触发 400
+  const manyIds = Array.from({ length: 201 }, (_, index) => `missing-${index}`)
+  const manyResult = await api('/api/admin/posts/batch', {
+    method: 'POST',
+    token: state.alice.token,
+    json: { ids: manyIds, action: 'hidden' }
+  })
+  assert.equal(manyResult.status, 200)
+  assert.equal(manyResult.body.updated, 0)
+  assert.equal(manyResult.body.notFound, 201)
+
+  // 删除分组后关注回到未分组
+  const removedGroup = await api(`/api/follow-groups/${groupId}`, {
+    method: 'DELETE',
+    token: state.bob.token
+  })
+  assert.equal(removedGroup.status, 200)
+  const profileAfter = await api(`/api/users/${state.alice.id}`, { token: state.bob.token })
+  assert.equal(profileAfter.body.user.groupId, null)
+
+  // 清理
+  await api(`/api/users/${state.alice.id}/follow`, { method: 'POST', token: state.bob.token })
+  await api(`/api/posts/${draftId}`, { method: 'DELETE', token: state.alice.token })
+})
+
+test('官方账号、置顶、系列聚合与 FTS5 全文搜索', async () => {
+  const bobHash = await uploadAssetFor(state.bob.token, 'official', state.bob.id)
+  const createdIds = []
+
+  // 官方账号切换与展示
+  const officialOn = await api(`/api/admin/users/${state.bob.id}/official`, {
+    method: 'POST',
+    token: state.alice.token,
+    json: { official: true }
+  })
+  assert.equal(officialOn.status, 200)
+  assert.equal(officialOn.body.official, true)
+  const adminUsers = await api('/api/admin/users?q=bob', { token: state.alice.token })
+  assert.equal(adminUsers.body.items.find((item) => item.id === state.bob.id).official, true)
+  const bobProfile = await api(`/api/users/${state.bob.id}`, { token: state.alice.token })
+  assert.equal(bobProfile.body.user.official, true)
+  const searchUsers = await api('/api/users/search?q=bob', { token: state.alice.token })
+  assert.equal(searchUsers.body.items.find((item) => item.id === state.bob.id).official, true)
+
+  const officialPost = await api('/api/posts', {
+    method: 'POST',
+    token: state.bob.token,
+    json: {
+      title: '官方预设测试帖',
+      description: '官方账号发布的预设',
+      tags: ['官方预设'],
+      series: '测试系列',
+      assetHashes: [bobHash]
+    }
+  })
+  assert.equal(officialPost.status, 200)
+  assert.equal(officialPost.body.post.status, 'published')
+  assert.equal(officialPost.body.post.author.official, true)
+  assert.equal(officialPost.body.post.series, '测试系列')
+  const officialPostId = officialPost.body.post.id
+  createdIds.push(officialPostId)
+
+  const pinPost = await api('/api/posts', {
+    method: 'POST',
+    token: state.alice.token,
+    json: {
+      title: '置顶预设测试帖',
+      tags: ['置顶测试'],
+      series: '测试系列',
+      assetHashes: [state.alice.hash]
+    }
+  })
+  assert.equal(pinPost.status, 200)
+  const pinPostId = pinPost.body.post.id
+  createdIds.push(pinPostId)
+  const pinned = await api(`/api/admin/posts/${pinPostId}/pin`, {
+    method: 'POST',
+    token: state.alice.token,
+    json: { pinned: true }
+  })
+  assert.equal(pinned.status, 200)
+  assert.equal(pinned.body.pinned, true)
+  const deniedPin = await api(`/api/admin/posts/${pinPostId}/pin`, {
+    method: 'POST',
+    token: state.bob.token,
+    json: { pinned: true }
+  })
+  assert.equal(deniedPin.status, 403)
+
+  // 官方预设专区：置顶在前，包含官方账号帖子
+  const officialFeed = await api('/api/feed?scope=official&limit=30', {
+    token: state.bob.token
+  })
+  assert.equal(officialFeed.status, 200)
+  const officialIds = officialFeed.body.items.map((item) => item.id)
+  assert.ok(officialIds.includes(pinPostId))
+  assert.ok(officialIds.includes(officialPostId))
+  assert.ok(officialIds.indexOf(pinPostId) < officialIds.indexOf(officialPostId))
+  assert.equal(officialFeed.body.items.find((item) => item.id === pinPostId).pinned, true)
+
+  // 系列筛选与发现聚合
+  const seriesFeed = await api(`/api/feed?series=${encodeURIComponent('测试系列')}&limit=30`, {
+    token: state.bob.token
+  })
+  assert.equal(seriesFeed.status, 200)
+  assert.ok(seriesFeed.body.items.length >= 2)
+  assert.ok(seriesFeed.body.items.every((item) => item.series === '测试系列'))
+  const discover = await api('/api/discover?limit=10', { token: state.bob.token })
+  assert.equal(discover.status, 200)
+  assert.ok(discover.body.tags.some((item) => item.tag === '官方预设'))
+  const seriesAgg = discover.body.series.find((item) => item.series === '测试系列')
+  assert.ok(seriesAgg)
+  assert.ok(seriesAgg.count >= 2)
+  const bobAgg = discover.body.authors.find((item) => item.id === state.bob.id)
+  assert.ok(bobAgg)
+  assert.equal(bobAgg.official, true)
+  assert.ok(bobAgg.postsCount >= 1)
+
+  // FTS5 全文搜索：>=3 字符命中标题/描述/标签/系列，修改标题后索引同步更新，短词回退 LIKE
+  const ftsPost = await api('/api/posts', {
+    method: 'POST',
+    token: state.bob.token,
+    json: {
+      title: '初版标题猫猫',
+      description: '用于全文索引测试的唯一描述',
+      tags: ['索引标签'],
+      series: '索引系列',
+      assetHashes: [bobHash]
+    }
+  })
+  assert.equal(ftsPost.status, 200)
+  const ftsId = ftsPost.body.post.id
+  createdIds.push(ftsId)
+  const foundByTitle = await api(`/api/feed?q=${encodeURIComponent('初版标题猫')}&limit=20`, {
+    token: state.alice.token
+  })
+  assert.ok(foundByTitle.body.items.some((item) => item.id === ftsId))
+  const foundByDescription = await api(`/api/feed?q=${encodeURIComponent('唯一描述')}&limit=20`, {
+    token: state.alice.token
+  })
+  assert.ok(foundByDescription.body.items.some((item) => item.id === ftsId))
+  const foundBySeries = await api(`/api/feed?q=${encodeURIComponent('索引系列')}&limit=20`, {
+    token: state.alice.token
+  })
+  assert.ok(foundBySeries.body.items.some((item) => item.id === ftsId))
+
+  const patched = await api(`/api/posts/${ftsId}`, {
+    method: 'PATCH',
+    token: state.bob.token,
+    json: {
+      title: '更新标题狗狗',
+      description: '用于全文索引测试的唯一描述',
+      tags: ['索引标签'],
+      series: '索引系列'
+    }
+  })
+  assert.equal(patched.status, 200)
+  const afterPatch = await api(`/api/feed?q=${encodeURIComponent('更新标题狗')}&limit=20`, {
+    token: state.alice.token
+  })
+  assert.ok(afterPatch.body.items.some((item) => item.id === ftsId))
+  const oldTitleGone = await api(`/api/feed?q=${encodeURIComponent('初版标题猫')}&limit=20`, {
+    token: state.alice.token
+  })
+  assert.equal(oldTitleGone.body.items.some((item) => item.id === ftsId), false)
+  const shortQuery = await api(`/api/feed?q=${encodeURIComponent('狗')}&limit=20`, {
+    token: state.alice.token
+  })
+  assert.ok(shortQuery.body.items.some((item) => item.id === ftsId))
+
+  // 管理统计含定时 / 官方统计字段
+  const stats = await api('/api/admin/stats', { token: state.alice.token })
+  assert.equal(typeof stats.body.scheduledPosts, 'number')
+  assert.equal(typeof stats.body.officialUsers, 'number')
+  assert.ok(stats.body.officialUsers >= 1)
+
+  // 清理
+  await api(`/api/admin/posts/${pinPostId}/pin`, {
+    method: 'POST',
+    token: state.alice.token,
+    json: { pinned: false }
+  })
+  await api(`/api/admin/users/${state.bob.id}/official`, {
+    method: 'POST',
+    token: state.alice.token,
+    json: { official: false }
+  })
+  for (const id of createdIds) {
+    await api(`/api/posts/${id}`, { method: 'DELETE', token: state.alice.token })
+  }
+})
+
+test('定时发布：创建、取消、立即发布与到点自动公开', async () => {
+  const createdIds = []
+  const draft = await api('/api/posts', {
+    method: 'POST',
+    token: state.alice.token,
+    json: {
+      title: '定时发布草稿测试',
+      tags: ['定时'],
+      assetHashes: [state.alice.hash],
+      draft: true
+    }
+  })
+  assert.equal(draft.status, 200)
+  const scheduledId = draft.body.post.id
+  createdIds.push(scheduledId)
+  assert.equal(draft.body.post.status, 'draft')
+
+  const pastSchedule = await api(`/api/posts/${scheduledId}/schedule`, {
+    method: 'POST',
+    token: state.alice.token,
+    json: { scheduledAt: Date.now() - 60000 }
+  })
+  assert.equal(pastSchedule.status, 400)
+  assert.equal(pastSchedule.body.code, 'INVALID_INPUT')
+
+  const futureTime = Date.now() + 900
+  const scheduled = await api(`/api/posts/${scheduledId}/schedule`, {
+    method: 'POST',
+    token: state.alice.token,
+    json: { scheduledAt: futureTime }
+  })
+  assert.equal(scheduled.status, 200)
+  assert.equal(scheduled.body.status, 'scheduled')
+  assert.equal(scheduled.body.scheduledAt, futureTime)
+
+  const scheduledDetail = await api(`/api/posts/${scheduledId}`, { token: state.alice.token })
+  assert.equal(scheduledDetail.body.post.status, 'scheduled')
+  assert.equal(scheduledDetail.body.post.scheduledAt, futureTime)
+  const scheduledOther = await api(`/api/posts/${scheduledId}`, { token: state.bob.token })
+  assert.equal(scheduledOther.status, 404)
+  const adminDefaultList = await api('/api/admin/posts?limit=30', { token: state.alice.token })
+  assert.equal(adminDefaultList.body.items.some((item) => item.id === scheduledId), false)
+  const feedBefore = await api('/api/feed?limit=30', { token: state.alice.token })
+  assert.equal(feedBefore.body.items.some((item) => item.id === scheduledId), false)
+  const myBefore = await api('/api/my/posts', { token: state.alice.token })
+  assert.ok(
+    myBefore.body.items.some(
+      (item) =>
+        item.id === scheduledId && item.status === 'scheduled' && item.scheduledAt === futureTime
+    )
+  )
+
+  // 到点后由调度器自动发布并通知作者
+  const duePublished = await waitFor(async () => {
+    const detail = await api(`/api/posts/${scheduledId}`, { token: state.alice.token })
+    return detail.body?.post?.status === 'published'
+  })
+  assert.equal(duePublished, true, '定时帖子到点后未自动发布')
+  const afterDue = await api(`/api/posts/${scheduledId}`, { token: state.alice.token })
+  assert.equal(afterDue.body.post.scheduledAt, null)
+  const afterFeed = await api('/api/feed?limit=30', { token: state.alice.token })
+  assert.ok(afterFeed.body.items.some((item) => item.id === scheduledId))
+  const authorNotes = await api('/api/notifications?group=system&limit=30', {
+    token: state.alice.token
+  })
+  assert.ok(
+    authorNotes.body.items.some(
+      (item) => item.type === 'system' && item.text.includes('定时发布草稿测试')
+    )
+  )
+
+  // 直接创建定时帖子 + 取消定时回到草稿 + 立即发布
+  const direct = await api('/api/posts', {
+    method: 'POST',
+    token: state.alice.token,
+    json: {
+      title: '直接定时发布测试',
+      tags: ['定时'],
+      assetHashes: [state.alice.hash],
+      scheduledAt: Date.now() + 10 * 60 * 1000
+    }
+  })
+  assert.equal(direct.status, 200)
+  assert.equal(direct.body.post.status, 'scheduled')
+  const directId = direct.body.post.id
+  createdIds.push(directId)
+  const pastCreate = await api('/api/posts', {
+    method: 'POST',
+    token: state.alice.token,
+    json: {
+      title: '过去时间定时应失败',
+      assetHashes: [state.alice.hash],
+      scheduledAt: Date.now() - 1000
+    }
+  })
+  assert.equal(pastCreate.status, 400)
+
+  const cancelled = await api(`/api/posts/${directId}/schedule`, {
+    method: 'POST',
+    token: state.alice.token,
+    json: { scheduledAt: null }
+  })
+  assert.equal(cancelled.status, 200)
+  assert.equal(cancelled.body.status, 'draft')
+  const cancelledDetail = await api(`/api/posts/${directId}`, { token: state.alice.token })
+  assert.equal(cancelledDetail.body.post.status, 'draft')
+  assert.equal(cancelledDetail.body.post.scheduledAt, null)
+
+  const rescheduled = await api(`/api/posts/${directId}/schedule`, {
+    method: 'POST',
+    token: state.alice.token,
+    json: { scheduledAt: Date.now() + 10 * 60 * 1000 }
+  })
+  assert.equal(rescheduled.body.status, 'scheduled')
+  const forbidden = await api(`/api/posts/${directId}/publish`, {
+    method: 'POST',
+    token: state.bob.token
+  })
+  assert.ok(forbidden.status === 403 || forbidden.status === 404)
+  const immediate = await api(`/api/posts/${directId}/publish`, {
+    method: 'POST',
+    token: state.alice.token
+  })
+  assert.equal(immediate.status, 200)
+  assert.equal(immediate.body.status, 'published')
+  assert.equal(immediate.body.post.scheduledAt, null)
+
+  // 清理
+  for (const id of createdIds) {
+    await api(`/api/posts/${id}`, { method: 'DELETE', token: state.alice.token })
+  }
+})
+
+test('分享页 SEO、二维码与预设包元数据', async () => {
+  const created = await api('/api/posts', {
+    method: 'POST',
+    token: state.alice.token,
+    json: {
+      title: '分享 SEO 测试帖',
+      description: '用于测试公开分享页的 SEO 与二维码',
+      tags: ['分享测试'],
+      series: '分享系列',
+      assetHashes: [state.alice.hash]
+    }
+  })
+  assert.equal(created.status, 200)
+  const postId = created.body.post.id
+
+  const detail = await api(`/api/posts/${postId}`, { token: state.alice.token })
+  const itemId = detail.body.post.items[0].id
+
+  const share = await fetch(`${base}/share/${postId}`)
+  assert.equal(share.status, 200)
+  assert.ok(String(share.headers.get('content-type')).includes('text/html'))
+  const html = await share.text()
+  assert.ok(html.includes('type="application/ld+json"'))
+  assert.ok(html.includes('"@type":"SocialMediaPosting"'))
+  assert.ok(html.includes('分享 SEO 测试帖'))
+  assert.ok(html.includes('name="robots" content="index,follow"'))
+  assert.ok(html.includes('property="og:image"'))
+  assert.ok(html.includes('name="twitter:card"'))
+  assert.ok(html.includes(`/share/${postId}/qr.svg`))
+  assert.ok(html.includes('复制分享文案'))
+  assert.ok(html.includes('复制链接'))
+
+  const qr = await fetch(`${base}/share/${postId}/qr.svg`)
+  assert.equal(qr.status, 200)
+  assert.ok(String(qr.headers.get('content-type')).includes('image/svg+xml'))
+  const qrText = await qr.text()
+  assert.ok(qrText.includes('<svg'))
+
+  const robots = await fetch(`${base}/robots.txt`)
+  assert.equal(robots.status, 200)
+  const robotsText = await robots.text()
+  assert.ok(robotsText.includes('Sitemap:'))
+  assert.ok(robotsText.includes('Allow: /share/'))
+
+  const sitemap = await fetch(`${base}/sitemap.xml`)
+  assert.equal(sitemap.status, 200)
+  const sitemapText = await sitemap.text()
+  assert.ok(sitemapText.includes(`/share/${postId}`))
+  assert.ok(sitemapText.includes('<lastmod>'))
+
+  const versionedImage = await fetch(`${base}/share/${postId}/image/${itemId}?v=123`)
+  assert.equal(versionedImage.status, 200)
+  assert.ok(String(versionedImage.headers.get('cache-control')).includes('immutable'))
+  const plainImage = await fetch(`${base}/share/${postId}/image/${itemId}`)
+  assert.ok(String(plainImage.headers.get('cache-control')).includes('max-age=3600'))
+
+  const beforeVersion = html.match(/\/share\/[^"']*\/image\/[^"']*\?v=(\d+)/)?.[1]
+  assert.ok(beforeVersion)
+  const edited = await api(`/api/posts/${postId}`, {
+    method: 'PATCH',
+    token: state.alice.token,
+    json: {
+      title: '分享 SEO 测试帖（已编辑）',
+      description: '编辑后 updated_at 变化，分享页与图片版本随之刷新',
+      tags: ['分享测试'],
+      series: '分享系列'
+    }
+  })
+  assert.equal(edited.status, 200)
+  const shareAfterEdit = await (await fetch(`${base}/share/${postId}`)).text()
+  const afterVersion = shareAfterEdit.match(/\/share\/[^"']*\/image\/[^"']*\?v=(\d+)/)?.[1]
+  assert.ok(afterVersion)
+  assert.notEqual(afterVersion, beforeVersion)
+
+  // 预设包 manifest 带来源帖子元数据与分享链接
+  const pkgResponse = await fetch(`${base}/api/posts/${postId}/package`, {
+    headers: { Authorization: `Bearer ${state.bob.token}` }
+  })
+  assert.equal(pkgResponse.status, 200)
+  const pkgBytes = new Uint8Array(await pkgResponse.arrayBuffer())
+  const { unzipSync, strFromU8 } = await import('fflate')
+  const files = unzipSync(pkgBytes)
+  const manifest = JSON.parse(strFromU8(files['manifest.json']))
+  assert.equal(manifest.app, 'HappyEmoji')
+  assert.equal(manifest.post.id, postId)
+  assert.equal(manifest.post.title, '分享 SEO 测试帖（已编辑）')
+  assert.equal(manifest.post.series, '分享系列')
+  assert.equal(manifest.post.author.id, state.alice.id)
+  assert.ok(manifest.post.shareUrl.includes(`/share/${postId}`))
+  assert.ok(manifest.assets.length >= 1)
+
+  // 隐藏后分享页与二维码均失效
+  await api(`/api/admin/posts/${postId}/status`, {
+    method: 'POST',
+    token: state.alice.token,
+    json: { status: 'hidden' }
+  })
+  const hiddenShare = await fetch(`${base}/share/${postId}`)
+  assert.equal(hiddenShare.status, 404)
+  const hiddenQr = await fetch(`${base}/share/${postId}/qr.svg`)
+  assert.equal(hiddenQr.status, 404)
+
+  await api(`/api/posts/${postId}`, { method: 'DELETE', token: state.alice.token })
 })

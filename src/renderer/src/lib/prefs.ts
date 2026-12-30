@@ -77,7 +77,7 @@ export function saveLibraryViewMode(value: LibraryViewMode): void {
   window.localStorage.setItem(LIBRARY_VIEW_MODE_KEY, value)
 }
 
-export type CommunityViewMode = 'grid' | 'list'
+export type CommunityViewMode = 'grid' | 'list' | 'tile'
 
 const COMMUNITY_VIEW_MODE_KEY = 'happyemoji:community-view-mode'
 const COMMUNITY_CARD_SIZE_KEY = 'happyemoji:community-card-size'
@@ -86,11 +86,45 @@ export const COMMUNITY_CARD_SIZE_MAX = 420
 export const COMMUNITY_CARD_SIZE_DEFAULT = 280
 
 export function readCommunityViewMode(): CommunityViewMode {
-  return window.localStorage.getItem(COMMUNITY_VIEW_MODE_KEY) === 'list' ? 'list' : 'grid'
+  const value = window.localStorage.getItem(COMMUNITY_VIEW_MODE_KEY)
+  if (value === 'list' || value === 'tile') return value
+  return 'grid'
 }
 
 export function saveCommunityViewMode(value: CommunityViewMode): void {
   window.localStorage.setItem(COMMUNITY_VIEW_MODE_KEY, value)
+}
+
+export type CommunityCoverRatio = '4:3' | '1:1' | '3:4' | '16:9'
+
+const COMMUNITY_COVER_RATIO_KEY = 'happyemoji:community-cover-ratio'
+export const COMMUNITY_COVER_RATIO_DEFAULT: CommunityCoverRatio = '4:3'
+export const COMMUNITY_COVER_RATIO_OPTIONS: {
+  value: CommunityCoverRatio
+  label: string
+  css: string
+}[] = [
+  { value: '4:3', label: '4:3 横版', css: '4 / 3' },
+  { value: '1:1', label: '1:1 方形', css: '1 / 1' },
+  { value: '3:4', label: '3:4 竖版', css: '3 / 4' },
+  { value: '16:9', label: '16:9 宽屏', css: '16 / 9' }
+]
+
+export function readCommunityCoverRatio(): CommunityCoverRatio {
+  const value = window.localStorage.getItem(COMMUNITY_COVER_RATIO_KEY)
+  return COMMUNITY_COVER_RATIO_OPTIONS.some((option) => option.value === value)
+    ? (value as CommunityCoverRatio)
+    : COMMUNITY_COVER_RATIO_DEFAULT
+}
+
+export function saveCommunityCoverRatio(value: CommunityCoverRatio): void {
+  window.localStorage.setItem(COMMUNITY_COVER_RATIO_KEY, value)
+}
+
+export function communityCoverRatioCss(value: CommunityCoverRatio): string {
+  return (
+    COMMUNITY_COVER_RATIO_OPTIONS.find((option) => option.value === value)?.css ?? '4 / 3'
+  )
 }
 
 export function readCommunityCardSize(): number {

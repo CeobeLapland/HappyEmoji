@@ -1,8 +1,11 @@
 #!/usr/bin/env node
 // 管理员维护脚本（直接读写服务端 SQLite）：
-//   node scripts/admin.mjs --list           查看所有用户与角色
-//   node scripts/admin.mjs <username>       把指定用户设为管理员
-//   node scripts/admin.mjs <username> --demote  取消管理员
+//   node scripts/admin.mjs --list                 查看所有用户与角色
+//   node scripts/admin.mjs <username>             把指定用户设为管理员
+//   node scripts/admin.mjs <username> --demote    取消管理员
+//   node scripts/admin.mjs <username> --disable   停用账号并踢下线（清理测试账号用）
+//   node scripts/admin.mjs <username> --enable    恢复被停用的账号
+//   node scripts/admin.mjs <username> --official  设为官方账号 / --unofficial 取消
 // 可在服务端根目录执行；DATA_DIR 环境变量 / server/.env 与服务端保持一致。
 import { existsSync } from 'node:fs'
 import path from 'node:path'
@@ -38,7 +41,9 @@ if (!userColumns.some((column) => column.name === 'role')) {
 
 function listUsers() {
   const rows = db
-    .prepare('SELECT username, display_name, role, disabled FROM users ORDER BY created_at ASC')
+    .prepare(
+      'SELECT username, display_name, role, disabled, official FROM users ORDER BY created_at ASC'
+    )
     .all()
   if (rows.length === 0) {
     console.log('（还没有用户）')
@@ -47,6 +52,7 @@ function listUsers() {
   for (const row of rows) {
     const tags = [
       row.role === 'admin' ? '管理员' : '普通用户',
+      Number(row.official) === 1 ? '官方账号' : '',
       Number(row.disabled) === 1 ? '已停用' : ''
     ]
       .filter(Boolean)
@@ -57,17 +63,43 @@ function listUsers() {
 
 if (flags.has('--list') || !username) {
   listUsers()
-  console.log('\n用法：node scripts/admin.mjs <username> [--demote]；--list 查看用户列表')
+  console.log(
+    '\n用法：node scripts/admin.mjs <username> [--demote | --disable | --enable | --official | --unofficial]；--list 查看用户列表'
+  )
   process.exit(0)
 }
 
 const target = db
-  .prepare('SELECT id, username, display_name, role FROM users WHERE username = ?')
+  .prepare('SELECT id, username, display_name, role, disabled, official FROM users WHERE username = ?')
   .get(username)
 if (!target) {
   console.error(`找不到用户 @${username}`)
   listUsers()
   process.exit(1)
+}
+
+if (flags.has('--disable')) {
+  db.prepare('UPDATE users SET disabled = 1, token_version = token_version + 1 WHERE id = ?').run(
+    target.id
+  )
+  console.log(`已停用 @${target.username}（${target.display_name}），其所有登录会话立即失效。`)
+  db.close()
+  process.exit(0)
+}
+if (flags.has('--enable')) {
+  db.prepare('UPDATE users SET disabled = 0 WHERE id = ?').run(target.id)
+  console.log(`已恢复 @${target.username}（${target.display_name}）。`)
+  db.close()
+  process.exit(0)
+}
+if (flags.has('--official') || flags.has('--unofficial')) {
+  const nextOfficial = flags.has('--official') ? 1 : 0
+  db.prepare('UPDATE users SET official = ? WHERE id = ?').run(nextOfficial, target.id)
+  console.log(
+    `已将 @${target.username}（${target.display_name}）${nextOfficial ? '设为官方账号' : '取消官方账号'}。`
+  )
+  db.close()
+  process.exit(0)
 }
 
 const nextRole = flags.has('--demote') || flags.has('--revoke') ? 'user' : 'admin'

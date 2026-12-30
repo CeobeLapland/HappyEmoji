@@ -4,6 +4,8 @@ export type CommunityAuthor = {
   id: string
   displayName: string
   avatar?: string
+  role?: string
+  official?: boolean
 }
 
 export type CommunityPost = {
@@ -11,6 +13,9 @@ export type CommunityPost = {
   title: string
   description: string
   tags: string[]
+  series?: string
+  pinned?: boolean
+  scheduledAt?: number | null
   status?: string
   author: CommunityAuthor
   createdAt: number
@@ -99,6 +104,8 @@ export type CommunityAdminStats = {
   posts: number
   pendingPosts: number
   hiddenPosts: number
+  scheduledPosts?: number
+  officialUsers?: number
   comments: number
   reports: number
   postItems: number
@@ -141,7 +148,12 @@ export async function fetchCommunityFeed(
   params: {
     q?: string
     tag?: string
-    scope?: 'following'
+    scope?: 'following' | 'official'
+    group?: string
+    author?: string
+    from?: number
+    to?: number
+    series?: string
     before?: number
     offset?: number
     limit?: number
@@ -151,7 +163,14 @@ export async function fetchCommunityFeed(
   const search = new URLSearchParams()
   if (params.q?.trim()) search.set('q', params.q.trim())
   if (params.tag?.trim()) search.set('tag', params.tag.trim())
-  if (params.scope === 'following') search.set('scope', 'following')
+  if (params.scope) search.set('scope', params.scope)
+  if (params.scope === 'following' && params.group?.trim()) {
+    search.set('group', params.group.trim())
+  }
+  if (params.author?.trim()) search.set('author', params.author.trim())
+  if (params.from && params.from > 0) search.set('from', String(params.from))
+  if (params.to && params.to > 0) search.set('to', String(params.to))
+  if (params.series?.trim()) search.set('series', params.series.trim())
   if (params.before && params.before > 0) search.set('before', String(params.before))
   if (params.offset && params.offset > 0) search.set('offset', String(params.offset))
   if (params.limit) search.set('limit', String(params.limit))
@@ -189,6 +208,9 @@ export async function createCommunityPost(
     tags: string[]
     collectionId?: string
     assetHashes?: string[]
+    draft?: boolean
+    series?: string
+    scheduledAt?: number
   }
 ): Promise<CommunityPost> {
   const payload = await requestJson<PostResponse>(session.server, '/api/posts', {
@@ -198,6 +220,42 @@ export async function createCommunityPost(
     body: JSON.stringify(input)
   })
   return payload.post
+}
+
+export async function publishCommunityDraft(
+  session: CloudSession,
+  postId: string
+): Promise<{ status: string; post: CommunityPost }> {
+  const payload = await requestJson<{
+    ok: true
+    status: string
+    post: CommunityPost
+  }>(session.server, `/api/posts/${postId}/publish`, {
+    method: 'POST',
+    token: session.token
+  })
+  return { status: payload.status, post: payload.post }
+}
+
+export async function scheduleCommunityPost(
+  session: CloudSession,
+  postId: string,
+  scheduledAt: number | null
+): Promise<{ status: string; scheduledAt: number | null }> {
+  const payload = await requestJson<{
+    ok: true
+    status: string
+    scheduledAt: number | null
+  }>(session.server, `/api/posts/${postId}/schedule`, {
+    method: 'POST',
+    token: session.token,
+    contentType: 'application/json',
+    body: JSON.stringify({ scheduledAt })
+  })
+  return {
+    status: payload.status,
+    scheduledAt: payload.scheduledAt ? Number(payload.scheduledAt) : null
+  }
 }
 
 export async function fetchMyCommunityPosts(
@@ -240,6 +298,10 @@ export async function fetchAdminCommunityPosts(
     q?: string
     tag?: string
     status?: 'published' | 'pending' | 'hidden'
+    author?: string
+    series?: string
+    from?: number
+    to?: number
     before?: number
     limit?: number
   } = {}
@@ -248,6 +310,10 @@ export async function fetchAdminCommunityPosts(
   if (params.q?.trim()) search.set('q', params.q.trim())
   if (params.tag?.trim()) search.set('tag', params.tag.trim())
   if (params.status) search.set('status', params.status)
+  if (params.author?.trim()) search.set('author', params.author.trim())
+  if (params.series?.trim()) search.set('series', params.series.trim())
+  if (params.from && params.from > 0) search.set('from', String(params.from))
+  if (params.to && params.to > 0) search.set('to', String(params.to))
   if (params.before && params.before > 0) search.set('before', String(params.before))
   if (params.limit) search.set('limit', String(params.limit))
   const query = search.toString()
@@ -267,11 +333,12 @@ export async function batchAdminCommunityPosts(
   session: CloudSession,
   ids: string[],
   action: 'published' | 'hidden' | 'delete'
-): Promise<{ updated: number; deleted: number }> {
+): Promise<{ updated: number; deleted: number; notFound: number }> {
   const payload = await requestJson<{
     ok: true
     updated: number
     deleted: number
+    notFound?: number
   }>(session.server, '/api/admin/posts/batch', {
     method: 'POST',
     token: session.token,
@@ -280,14 +347,15 @@ export async function batchAdminCommunityPosts(
   })
   return {
     updated: Number(payload.updated) || 0,
-    deleted: Number(payload.deleted) || 0
+    deleted: Number(payload.deleted) || 0,
+    notFound: Number(payload.notFound) || 0
   }
 }
 
 export async function updateCommunityPost(
   session: CloudSession,
   postId: string,
-  input: { title: string; description: string; tags: string[] }
+  input: { title: string; description: string; tags: string[]; series?: string }
 ): Promise<void> {
   await requestJson<{ ok: true }>(session.server, `/api/posts/${postId}`, {
     method: 'PATCH',
@@ -308,6 +376,24 @@ export async function setCommunityPostStatus(
     contentType: 'application/json',
     body: JSON.stringify({ status })
   })
+}
+
+export async function pinAdminCommunityPost(
+  session: CloudSession,
+  postId: string,
+  pinned: boolean
+): Promise<boolean> {
+  const payload = await requestJson<{ ok: true; pinned: boolean }>(
+    session.server,
+    `/api/admin/posts/${postId}/pin`,
+    {
+      method: 'POST',
+      token: session.token,
+      contentType: 'application/json',
+      body: JSON.stringify({ pinned })
+    }
+  )
+  return Boolean(payload.pinned)
 }
 
 export async function deleteCommunityComment(
@@ -586,6 +672,24 @@ export async function downloadCommunityPackage(
   return new Uint8Array(await blob.arrayBuffer())
 }
 
+export type CommunityNotificationGroup = 'comments' | 'likes' | 'follows' | 'system'
+
+export type CommunityNotificationUnread = {
+  all: number
+  comments: number
+  likes: number
+  follows: number
+  system: number
+}
+
+export const EMPTY_NOTIFICATION_UNREAD: CommunityNotificationUnread = {
+  all: 0,
+  comments: 0,
+  likes: 0,
+  follows: 0,
+  system: 0
+}
+
 export type CommunityNotification = {
   id: string
   type:
@@ -599,8 +703,9 @@ export type CommunityNotification = {
     | 'mention'
     | 'appeal_result'
     | 'follow'
+    | 'follow_post'
     | 'system'
-  actor: { id: string; name: string }
+  actor: { id: string; name: string; avatar?: string }
   postId: string
   postTitle: string
   commentId: string
@@ -609,23 +714,107 @@ export type CommunityNotification = {
   createdAt: number
 }
 
+export type CommunityNotificationMute = Record<CommunityNotificationGroup, boolean>
+
+export type CommunityNotificationPrefs = {
+  muted: CommunityNotificationMute
+  dnd: { enabled: boolean; start: string; end: string }
+}
+
+export const DEFAULT_NOTIFICATION_PREFS: CommunityNotificationPrefs = {
+  muted: { comments: false, likes: false, follows: false, system: false },
+  dnd: { enabled: false, start: '22:00', end: '08:00' }
+}
+
+function normalizeNotificationPrefs(
+  payload: Partial<CommunityNotificationPrefs> | undefined
+): CommunityNotificationPrefs {
+  return {
+    muted: {
+      comments: Boolean(payload?.muted?.comments),
+      likes: Boolean(payload?.muted?.likes),
+      follows: Boolean(payload?.muted?.follows),
+      system: Boolean(payload?.muted?.system)
+    },
+    dnd: {
+      enabled: Boolean(payload?.dnd?.enabled),
+      start:
+        typeof payload?.dnd?.start === 'string' && /^\d{2}:\d{2}$/.test(payload.dnd.start)
+          ? payload.dnd.start
+          : DEFAULT_NOTIFICATION_PREFS.dnd.start,
+      end:
+        typeof payload?.dnd?.end === 'string' && /^\d{2}:\d{2}$/.test(payload.dnd.end)
+          ? payload.dnd.end
+          : DEFAULT_NOTIFICATION_PREFS.dnd.end
+    }
+  }
+}
+
+export async function fetchCommunityNotificationPrefs(
+  session: CloudSession
+): Promise<CommunityNotificationPrefs> {
+  const payload = await requestJson<{
+    ok: true
+    prefs?: Partial<CommunityNotificationPrefs>
+  }>(session.server, '/api/notifications/prefs', { token: session.token })
+  return normalizeNotificationPrefs(payload.prefs)
+}
+
+export async function saveCommunityNotificationPrefs(
+  session: CloudSession,
+  prefs: CommunityNotificationPrefs
+): Promise<CommunityNotificationPrefs> {
+  const payload = await requestJson<{
+    ok: true
+    prefs?: Partial<CommunityNotificationPrefs>
+  }>(session.server, '/api/notifications/prefs', {
+    method: 'POST',
+    token: session.token,
+    contentType: 'application/json',
+    body: JSON.stringify(prefs)
+  })
+  return normalizeNotificationPrefs(payload.prefs)
+}
+
 export async function fetchCommunityNotifications(
   session: CloudSession,
-  params: { before?: number; limit?: number } = {}
-): Promise<{ items: CommunityNotification[]; unread: number; nextBefore: number | null }> {
+  params: {
+    before?: number
+    limit?: number
+    group?: CommunityNotificationGroup
+    unreadOnly?: boolean
+  } = {}
+): Promise<{
+  items: CommunityNotification[]
+  unread: number
+  unreadByGroup: CommunityNotificationUnread
+  nextBefore: number | null
+}> {
   const search = new URLSearchParams()
   if (params.before && params.before > 0) search.set('before', String(params.before))
   if (params.limit) search.set('limit', String(params.limit))
+  if (params.group) search.set('group', params.group)
+  if (params.unreadOnly) search.set('unread', '1')
   const query = search.toString()
   const payload = await requestJson<{
     ok: true
     items: CommunityNotification[]
     unread: number
+    unreadByGroup?: Partial<CommunityNotificationUnread>
     nextBefore: number | null
   }>(session.server, `/api/notifications${query ? `?${query}` : ''}`, { token: session.token })
+  const unread = Number(payload.unread) || 0
+  const group = payload.unreadByGroup
   return {
     items: Array.isArray(payload.items) ? payload.items : [],
-    unread: Number(payload.unread) || 0,
+    unread,
+    unreadByGroup: {
+      all: Number(group?.all) || unread,
+      comments: Number(group?.comments) || 0,
+      likes: Number(group?.likes) || 0,
+      follows: Number(group?.follows) || 0,
+      system: Number(group?.system) || 0
+    },
     nextBefore: Number(payload.nextBefore) || null
   }
 }
@@ -641,19 +830,33 @@ export async function fetchCommunityUnread(session: CloudSession): Promise<numbe
 
 export async function markCommunityNotificationsRead(
   session: CloudSession,
-  ids?: string[]
-): Promise<number> {
-  const payload = await requestJson<{ ok: true; unread: number }>(
-    session.server,
-    '/api/notifications/read',
-    {
-      method: 'POST',
-      token: session.token,
-      contentType: 'application/json',
-      body: JSON.stringify(ids && ids.length > 0 ? { ids } : {})
+  ids?: string[],
+  group?: CommunityNotificationGroup
+): Promise<{ unread: number; unreadByGroup: CommunityNotificationUnread }> {
+  const payload = await requestJson<{
+    ok: true
+    unread: number
+    unreadByGroup?: Partial<CommunityNotificationUnread>
+  }>(session.server, '/api/notifications/read', {
+    method: 'POST',
+    token: session.token,
+    contentType: 'application/json',
+    body: JSON.stringify(
+      ids && ids.length > 0 ? { ids } : group ? { group } : {}
+    )
+  })
+  const unread = Number(payload.unread) || 0
+  const counts = payload.unreadByGroup
+  return {
+    unread,
+    unreadByGroup: {
+      all: Number(counts?.all) || unread,
+      comments: Number(counts?.comments) || 0,
+      likes: Number(counts?.likes) || 0,
+      follows: Number(counts?.follows) || 0,
+      system: Number(counts?.system) || 0
     }
-  )
-  return Number(payload.unread) || 0
+  }
 }
 
 export type CommunityUserProfile = {
@@ -663,8 +866,11 @@ export type CommunityUserProfile = {
   avatar: string
   bio: string
   role: string
+  official?: boolean
   createdAt: number
   following: boolean
+  notifyPosts?: boolean
+  groupId?: string | null
   followersCount: number
   followingCount: number
   isSelf: boolean
@@ -678,12 +884,77 @@ export type CommunityUserSummary = {
   avatar: string
   bio: string
   role: string
+  official?: boolean
   createdAt: number
   postsCount: number
   followersCount: number
   followingCount: number
   following: boolean
+  notifyPosts?: boolean
+  groupId?: string | null
   isSelf: boolean
+}
+
+export type CommunityFollowGroup = {
+  id: string
+  name: string
+  createdAt: number
+  count: number
+}
+
+export async function fetchFollowGroups(session: CloudSession): Promise<CommunityFollowGroup[]> {
+  const payload = await requestJson<{ ok: true; items: CommunityFollowGroup[] }>(
+    session.server,
+    '/api/follow-groups',
+    { token: session.token }
+  )
+  return Array.isArray(payload.items) ? payload.items : []
+}
+
+export async function createFollowGroup(
+  session: CloudSession,
+  name: string
+): Promise<CommunityFollowGroup> {
+  const payload = await requestJson<{ ok: true; group: CommunityFollowGroup }>(
+    session.server,
+    '/api/follow-groups',
+    {
+      method: 'POST',
+      token: session.token,
+      contentType: 'application/json',
+      body: JSON.stringify({ name })
+    }
+  )
+  return payload.group
+}
+
+export async function deleteFollowGroup(session: CloudSession, groupId: string): Promise<void> {
+  await requestJson<{ ok: true }>(
+    session.server,
+    `/api/follow-groups/${encodeURIComponent(groupId)}`,
+    { method: 'DELETE', token: session.token }
+  )
+}
+
+export async function updateCommunityFollowPrefs(
+  session: CloudSession,
+  userId: string,
+  prefs: { notifyPosts?: boolean; groupId?: string | null }
+): Promise<{ notifyPosts: boolean; groupId: string | null }> {
+  const payload = await requestJson<{
+    ok: true
+    notifyPosts: boolean
+    groupId: string | null
+  }>(session.server, `/api/users/${encodeURIComponent(userId)}/follow`, {
+    method: 'PATCH',
+    token: session.token,
+    contentType: 'application/json',
+    body: JSON.stringify(prefs)
+  })
+  return {
+    notifyPosts: payload.notifyPosts !== false,
+    groupId: payload.groupId ?? null
+  }
 }
 
 export async function fetchCommunityUser(
@@ -727,18 +998,27 @@ export async function searchCommunityUsers(
 export async function followCommunityUser(
   session: CloudSession,
   userId: string
-): Promise<{ following: boolean; followersCount: number }> {
+): Promise<{
+  following: boolean
+  followersCount: number
+  notifyPosts: boolean
+  groupId: string | null
+}> {
   const payload = await requestJson<{
     ok: true
     following: boolean
     followersCount: number
+    notifyPosts?: boolean
+    groupId?: string | null
   }>(session.server, `/api/users/${encodeURIComponent(userId)}/follow`, {
     method: 'POST',
     token: session.token
   })
   return {
     following: Boolean(payload.following),
-    followersCount: Number(payload.followersCount) || 0
+    followersCount: Number(payload.followersCount) || 0,
+    notifyPosts: payload.notifyPosts !== false,
+    groupId: payload.groupId ?? null
   }
 }
 
@@ -766,6 +1046,7 @@ export type CommunityAdminUser = {
   avatar: string
   bio: string
   role: string
+  official?: boolean
   disabled: boolean
   createdAt: number
   assetCount: number
@@ -809,6 +1090,24 @@ export async function setAdminUserRole(
     contentType: 'application/json',
     body: JSON.stringify({ role })
   })
+}
+
+export async function setAdminUserOfficial(
+  session: CloudSession,
+  userId: string,
+  official: boolean
+): Promise<boolean> {
+  const payload = await requestJson<{ ok: true; official: boolean }>(
+    session.server,
+    `/api/admin/users/${userId}/official`,
+    {
+      method: 'POST',
+      token: session.token,
+      contentType: 'application/json',
+      body: JSON.stringify({ official })
+    }
+  )
+  return Boolean(payload.official)
 }
 
 export async function setAdminUserDisabled(
@@ -931,6 +1230,54 @@ export async function resolveAdminAppeal(
     contentType: 'application/json',
     body: JSON.stringify({ action })
   })
+}
+
+export type CommunityDiscoverAuthor = {
+  id: string
+  username: string
+  displayName: string
+  avatar: string
+  role: string
+  official: boolean
+  postsCount: number
+  likes: number
+  favorites: number
+  followersCount: number
+}
+
+export type CommunityDiscover = {
+  tags: CommunityTag[]
+  series: { series: string; count: number }[]
+  authors: CommunityDiscoverAuthor[]
+}
+
+export async function fetchCommunityDiscover(
+  session: CloudSession,
+  limit = 12
+): Promise<CommunityDiscover> {
+  const payload = await requestJson<{
+    ok: true
+    tags?: CommunityTag[]
+    series?: { series: string; count: number }[]
+    authors?: CommunityDiscoverAuthor[]
+  }>(session.server, `/api/discover?limit=${Math.min(30, Math.max(1, limit))}`, {
+    token: session.token
+  })
+  return {
+    tags: Array.isArray(payload.tags) ? payload.tags : [],
+    series: Array.isArray(payload.series) ? payload.series : [],
+    authors: Array.isArray(payload.authors) ? payload.authors : []
+  }
+}
+
+export function buildCommunityShareText(
+  post: { title: string; description?: string; series?: string; author: { displayName: string } },
+  url: string
+): string {
+  const desc = post.description?.trim()
+  return `${post.title}${post.series ? `（${post.series}）` : ''}${
+    desc ? `：${desc.slice(0, 80)}` : ''
+  } — ${post.author.displayName} 分享的表情：${url}`
 }
 
 export async function fetchAdminLogs(

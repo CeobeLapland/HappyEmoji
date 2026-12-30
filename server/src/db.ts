@@ -13,6 +13,7 @@ export type UserRow = {
   bio: string
   disabled: number
   quota_bytes: number
+  official: number
 }
 
 export type DeviceRow = {
@@ -113,6 +114,10 @@ export type PostRow = {
   comment_count: number
   view_count: number
   import_count: number
+  series: string
+  pinned: number
+  pinned_at: number | null
+  scheduled_at: number | null
 }
 
 export type PostItemRow = {
@@ -171,7 +176,8 @@ db.exec(`
     token_version INTEGER NOT NULL DEFAULT 0,
     avatar TEXT NOT NULL DEFAULT '',
     bio TEXT NOT NULL DEFAULT '',
-    disabled INTEGER NOT NULL DEFAULT 0
+    disabled INTEGER NOT NULL DEFAULT 0,
+    official INTEGER NOT NULL DEFAULT 0
   );
 
   CREATE TABLE IF NOT EXISTS devices (
@@ -257,7 +263,11 @@ db.exec(`
     favorite_count INTEGER NOT NULL DEFAULT 0,
     comment_count INTEGER NOT NULL DEFAULT 0,
     view_count INTEGER NOT NULL DEFAULT 0,
-    import_count INTEGER NOT NULL DEFAULT 0
+    import_count INTEGER NOT NULL DEFAULT 0,
+    series TEXT NOT NULL DEFAULT '',
+    pinned INTEGER NOT NULL DEFAULT 0,
+    pinned_at INTEGER,
+    scheduled_at INTEGER
   );
 
   CREATE INDEX IF NOT EXISTS posts_by_feed ON posts (status, created_at);
@@ -415,6 +425,18 @@ if (!postColumns.some((column) => column.name === 'view_count')) {
 if (!postColumns.some((column) => column.name === 'import_count')) {
   db.exec('ALTER TABLE posts ADD COLUMN import_count INTEGER NOT NULL DEFAULT 0')
 }
+if (!postColumns.some((column) => column.name === 'series')) {
+  db.exec("ALTER TABLE posts ADD COLUMN series TEXT NOT NULL DEFAULT ''")
+}
+if (!postColumns.some((column) => column.name === 'pinned')) {
+  db.exec('ALTER TABLE posts ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0')
+}
+if (!postColumns.some((column) => column.name === 'pinned_at')) {
+  db.exec('ALTER TABLE posts ADD COLUMN pinned_at INTEGER')
+}
+if (!postColumns.some((column) => column.name === 'scheduled_at')) {
+  db.exec('ALTER TABLE posts ADD COLUMN scheduled_at INTEGER')
+}
 
 const commentColumns = db.prepare('PRAGMA table_info(comments)').all() as { name: string }[]
 if (!commentColumns.some((column) => column.name === 'author_name')) {
@@ -440,6 +462,9 @@ if (!userColumns.some((column) => column.name === 'disabled')) {
 if (!userColumns.some((column) => column.name === 'quota_bytes')) {
   db.exec('ALTER TABLE users ADD COLUMN quota_bytes INTEGER NOT NULL DEFAULT 0')
 }
+if (!userColumns.some((column) => column.name === 'official')) {
+  db.exec('ALTER TABLE users ADD COLUMN official INTEGER NOT NULL DEFAULT 0')
+}
 
 // 热点查询补索引（旧库启动时自动创建）
 db.exec(`
@@ -453,15 +478,71 @@ db.exec(`
     follower_id TEXT NOT NULL,
     following_id TEXT NOT NULL,
     created_at INTEGER NOT NULL,
+    group_id TEXT,
+    notify_posts INTEGER NOT NULL DEFAULT 1,
     PRIMARY KEY (follower_id, following_id)
   );
   CREATE INDEX IF NOT EXISTS user_follows_by_following ON user_follows (following_id, created_at);
   CREATE INDEX IF NOT EXISTS user_follows_by_follower ON user_follows (follower_id, created_at);
+  CREATE TABLE IF NOT EXISTS follow_groups (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS follow_groups_by_user ON follow_groups (user_id, created_at);
+  CREATE TABLE IF NOT EXISTS user_notification_prefs (
+    user_id TEXT PRIMARY KEY,
+    prefs TEXT NOT NULL DEFAULT '{}',
+    updated_at INTEGER NOT NULL
+  );
 `)
+
+const followColumns = db.prepare('PRAGMA table_info(user_follows)').all() as { name: string }[]
+if (!followColumns.some((column) => column.name === 'group_id')) {
+  db.exec('ALTER TABLE user_follows ADD COLUMN group_id TEXT')
+}
+if (!followColumns.some((column) => column.name === 'notify_posts')) {
+  db.exec('ALTER TABLE user_follows ADD COLUMN notify_posts INTEGER NOT NULL DEFAULT 1')
+}
+db.exec(
+  'CREATE INDEX IF NOT EXISTS user_follows_by_group ON user_follows (follower_id, group_id)'
+)
 
 const deviceColumns = db.prepare('PRAGMA table_info(devices)').all() as { name: string }[]
 if (!deviceColumns.some((column) => column.name === 'revoked')) {
   db.exec('ALTER TABLE devices ADD COLUMN revoked INTEGER NOT NULL DEFAULT 0')
+}
+
+// 帖子全文索引（FTS5 trigram 子串匹配，触发器自动同步增删改；首次创建时重建旧帖）
+const ftsExisted = Boolean(
+  db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'posts_fts'").get()
+)
+db.exec(`
+  CREATE VIRTUAL TABLE IF NOT EXISTS posts_fts USING fts5(
+    title, description, tags, series,
+    content='posts', content_rowid='rowid', tokenize='trigram'
+  );
+  CREATE TRIGGER IF NOT EXISTS posts_fts_ai AFTER INSERT ON posts BEGIN
+    INSERT INTO posts_fts(rowid, title, description, tags, series)
+    VALUES (new.rowid, new.title, new.description, new.tags, new.series);
+  END;
+  CREATE TRIGGER IF NOT EXISTS posts_fts_ad AFTER DELETE ON posts BEGIN
+    INSERT INTO posts_fts(posts_fts, rowid, title, description, tags, series)
+    VALUES ('delete', old.rowid, old.title, old.description, old.tags, old.series);
+  END;
+  CREATE TRIGGER IF NOT EXISTS posts_fts_au AFTER UPDATE OF title, description, tags, series ON posts BEGIN
+    INSERT INTO posts_fts(posts_fts, rowid, title, description, tags, series)
+    VALUES ('delete', old.rowid, old.title, old.description, old.tags, old.series);
+    INSERT INTO posts_fts(rowid, title, description, tags, series)
+    VALUES (new.rowid, new.title, new.description, new.tags, new.series);
+  END;
+  CREATE INDEX IF NOT EXISTS posts_by_pinned ON posts (pinned, created_at);
+  CREATE INDEX IF NOT EXISTS posts_by_series ON posts (status, series);
+  CREATE INDEX IF NOT EXISTS posts_by_scheduled ON posts (status, scheduled_at);
+`)
+if (!ftsExisted) {
+  db.exec("INSERT INTO posts_fts(posts_fts) VALUES('rebuild')")
 }
 
 let txDepth = 0

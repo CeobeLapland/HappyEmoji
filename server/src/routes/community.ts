@@ -33,20 +33,25 @@ import {
   commentCreateSchema,
   commentThreadIds,
   deletePostCompletely,
+  followGroupCreateSchema,
+  followPrefsSchema,
   getPost,
   getPostItems,
   isPostReviewEnabled,
   logAdmin,
   mimeForFormat,
+  notifyFollowersOfNewPost,
   notifyUser,
   parseStringArray,
   parseZod,
   postCanView,
   postCreateSchema,
+  postScheduleSchema,
   postSummaries,
   postSummary,
   postUpdateSchema,
   reportCreateSchema,
+  resolveAuthorId,
   sendError
 } from '../helpers.js'
 import { allowRequest } from '../rateLimit.js'
@@ -142,23 +147,36 @@ export function registerCommunityRoutes(app: FastifyInstance): void {
       return sendError(reply, 400, 'NO_FILES', '没有可用的图片文件')
     }
 
-    const status = isPostReviewEnabled() ? 'pending' : 'published'
+    const scheduledAt = !body.draft && body.scheduledAt ? body.scheduledAt : 0
+    if (scheduledAt > 0 && scheduledAt <= now) {
+      rmSync(postDir, { recursive: true, force: true })
+      return sendError(reply, 400, 'INVALID_INPUT', '定时发布时间必须晚于当前时间')
+    }
+    const status = body.draft
+      ? 'draft'
+      : scheduledAt > 0
+        ? 'scheduled'
+        : isPostReviewEnabled()
+          ? 'pending'
+          : 'published'
     try {
       transaction(() => {
         db.prepare(
           `INSERT INTO posts (
-            id, user_id, title, description, tags, status, created_at, updated_at,
-            like_count, favorite_count, comment_count
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0)`
+            id, user_id, title, description, tags, series, status, created_at, updated_at,
+            like_count, favorite_count, comment_count, scheduled_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, ?)`
         ).run(
           postId,
           user.id,
           body.title,
           body.description,
           JSON.stringify(body.tags),
+          body.series ?? '',
           status,
           now,
-          now
+          now,
+          scheduledAt > 0 ? scheduledAt : null
         )
 
         const insertItem = db.prepare(
@@ -196,6 +214,7 @@ export function registerCommunityRoutes(app: FastifyInstance): void {
         author: { id: user.id, displayName: user.display_name, avatar: user.avatar ?? '' },
         createdAt: now
       })
+      notifyFollowersOfNewPost(post)
     }
     return { ok: true, post: postSummary(post, user.id) }
   })
@@ -211,6 +230,11 @@ export function registerCommunityRoutes(app: FastifyInstance): void {
       offset?: string
       limit?: string
       sort?: string
+      author?: string
+      from?: string
+      to?: string
+      group?: string
+      series?: string
     }
     const viewerId = payload.uid
     const q = String(query.q ?? '').trim().slice(0, 80)
@@ -220,17 +244,62 @@ export function registerCommunityRoutes(app: FastifyInstance): void {
     const offset = Math.min(Math.max(Number(query.offset) || 0, 0), 1000)
     const limit = Math.min(Math.max(Number(query.limit) || 12, 1), 30)
     const sort = String(query.sort ?? '').toLowerCase()
+    const author = String(query.author ?? '').trim().slice(0, 64)
+    const from = Number(query.from) || 0
+    const to = Number(query.to) || 0
+    const group = String(query.group ?? '').trim().slice(0, 80)
+    const series = String(query.series ?? '').trim().slice(0, 24)
 
     let sql = "SELECT * FROM posts WHERE status = 'published'"
     const params: (string | number)[] = []
     if (scope === 'following') {
-      sql += ' AND user_id IN (SELECT following_id FROM user_follows WHERE follower_id = ?)'
-      params.push(viewerId)
+      if (group) {
+        sql +=
+          ' AND user_id IN (SELECT following_id FROM user_follows WHERE follower_id = ? AND group_id = ?)'
+        params.push(viewerId, group)
+      } else {
+        sql += ' AND user_id IN (SELECT following_id FROM user_follows WHERE follower_id = ?)'
+        params.push(viewerId)
+      }
+    }
+    if (scope === 'official') {
+      sql +=
+        ' AND (pinned = 1 OR user_id IN (SELECT id FROM users WHERE official = 1 OR role = ?))'
+      params.push('admin')
+    }
+    if (author) {
+      const authorId = resolveAuthorId(author)
+      if (authorId) {
+        sql += ' AND user_id = ?'
+        params.push(authorId)
+      } else {
+        sql += ' AND 1 = 0'
+      }
+    }
+    if (from > 0) {
+      sql += ' AND created_at >= ?'
+      params.push(from)
+    }
+    if (to > 0) {
+      sql += ' AND created_at <= ?'
+      params.push(to)
+    }
+    if (series) {
+      sql += ' AND series = ?'
+      params.push(series)
     }
     if (q) {
-      sql +=
-        " AND (title LIKE ? OR description LIKE ? OR tags LIKE ? OR user_id IN (SELECT id FROM users WHERE username LIKE ? OR display_name LIKE ?))"
-      params.push(`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`)
+      if (Array.from(q).length >= 3) {
+        // 3 个字符以上走 FTS5 trigram 全文子串搜索，短词回退 LIKE（trigram 索引最少 3 字符）
+        const phrase = `"${q.replace(/"/g, '""')}"`
+        sql +=
+          ' AND (rowid IN (SELECT rowid FROM posts_fts WHERE posts_fts MATCH ?) OR user_id IN (SELECT id FROM users WHERE username LIKE ? OR display_name LIKE ?))'
+        params.push(phrase, `%${q}%`, `%${q}%`)
+      } else {
+        sql +=
+          " AND (title LIKE ? OR description LIKE ? OR tags LIKE ? OR series LIKE ? OR user_id IN (SELECT id FROM users WHERE username LIKE ? OR display_name LIKE ?))"
+        params.push(`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`)
+      }
     }
     if (tag) {
       sql += ' AND tags LIKE ?'
@@ -239,6 +308,21 @@ export function registerCommunityRoutes(app: FastifyInstance): void {
     if (before > 0) {
       sql += ' AND created_at < ?'
       params.push(before)
+    }
+
+    if (scope === 'official') {
+      // 官方预设专区：置顶 + 官方/管理员账号发布的公开帖，置顶优先
+      const pageRows = db
+        .prepare(`${sql} ORDER BY pinned DESC, created_at DESC LIMIT ? OFFSET ?`)
+        .all(...params, limit + 1, offset) as PostRow[]
+      const hasMore = pageRows.length > limit
+      const page = hasMore ? pageRows.slice(0, limit) : pageRows
+      return {
+        ok: true,
+        items: postSummaries(page, viewerId),
+        nextBefore: null,
+        nextOffset: hasMore ? offset + page.length : null
+      }
     }
 
     if (sort === 'popular') {
@@ -296,6 +380,78 @@ export function registerCommunityRoutes(app: FastifyInstance): void {
       )
       .all(limit) as { tag: string; count: number }[]
     return { ok: true, items: rows.map((row) => ({ tag: row.tag, count: Number(row.count) })) }
+  })
+
+  app.get('/api/discover', async (request, reply) => {
+    const payload = requireUser(request, reply)
+    if (!payload) return
+    const limit = Math.min(
+      Math.max(Number((request.query as { limit?: string }).limit) || 12, 1),
+      30
+    )
+    const tags = db
+      .prepare(
+        `SELECT je.value AS tag, COUNT(*) AS count
+         FROM posts p, json_each(p.tags) je
+         WHERE p.status = 'published' AND je.type = 'text'
+         GROUP BY je.value
+         ORDER BY count DESC, tag ASC
+         LIMIT 20`
+      )
+      .all() as { tag: string; count: number }[]
+    const series = db
+      .prepare(
+        `SELECT series, COUNT(*) AS count
+         FROM posts
+         WHERE status = 'published' AND series != ''
+         GROUP BY series
+         ORDER BY count DESC, series ASC
+         LIMIT 20`
+      )
+      .all() as { series: string; count: number }[]
+    const authors = db
+      .prepare(
+        `SELECT u.id, u.username, u.display_name, u.avatar, u.role, u.official,
+           COUNT(p.id) AS posts_count,
+           COALESCE(SUM(p.like_count), 0) AS likes,
+           COALESCE(SUM(p.favorite_count), 0) AS favorites,
+           (SELECT COUNT(*) FROM user_follows f WHERE f.following_id = u.id) AS followers_count
+         FROM users u
+         JOIN posts p ON p.user_id = u.id AND p.status = 'published'
+         WHERE u.disabled = 0
+         GROUP BY u.id
+         ORDER BY posts_count DESC, likes DESC, followers_count DESC, u.created_at ASC
+         LIMIT ?`
+      )
+      .all(limit) as {
+      id: string
+      username: string
+      display_name: string
+      avatar: string
+      role: string
+      official: number
+      posts_count: number
+      likes: number
+      favorites: number
+      followers_count: number
+    }[]
+    return {
+      ok: true,
+      tags: tags.map((row) => ({ tag: row.tag, count: Number(row.count) })),
+      series: series.map((row) => ({ series: row.series, count: Number(row.count) })),
+      authors: authors.map((row) => ({
+        id: row.id,
+        username: row.username,
+        displayName: row.display_name,
+        avatar: row.avatar ?? '',
+        role: row.role,
+        official: Number(row.official ?? 0) === 1,
+        postsCount: Number(row.posts_count),
+        likes: Number(row.likes),
+        favorites: Number(row.favorites),
+        followersCount: Number(row.followers_count)
+      }))
+    }
   })
 
   app.get('/api/posts/:id', async (request, reply) => {
@@ -559,7 +715,7 @@ export function registerCommunityRoutes(app: FastifyInstance): void {
 
     const rows = db
       .prepare(
-        `SELECT c.*, u.display_name, u.avatar,
+        `SELECT c.*, u.display_name, u.avatar, u.role, u.official,
            (SELECT COUNT(*) FROM comment_likes cl WHERE cl.comment_id = c.id) AS like_count,
            EXISTS (
              SELECT 1 FROM comment_likes cl WHERE cl.comment_id = c.id AND cl.user_id = ?
@@ -572,6 +728,8 @@ export function registerCommunityRoutes(app: FastifyInstance): void {
       .all(user.id, post.id) as (CommentRow & {
       display_name: string | null
       avatar: string | null
+      role: string | null
+      official: number | null
       like_count: number
       liked: number
     })[]
@@ -592,7 +750,9 @@ export function registerCommunityRoutes(app: FastifyInstance): void {
         author: {
           id: row.user_id,
           displayName: row.display_name || row.author_name || '匿名用户',
-          avatar: row.avatar ?? ''
+          avatar: row.avatar ?? '',
+          role: row.role ?? 'user',
+          official: Number(row.official ?? 0) === 1
         }
       }))
     }
@@ -704,7 +864,13 @@ export function registerCommunityRoutes(app: FastifyInstance): void {
         createdAt: now,
         parentId,
         replyToName,
-        author: { id: user.id, displayName: user.display_name, avatar: user.avatar ?? '' }
+        author: {
+          id: user.id,
+          displayName: user.display_name,
+          avatar: user.avatar ?? '',
+          role: user.role,
+          official: Number(user.official ?? 0) === 1
+        }
       }
     }
   })
@@ -963,9 +1129,28 @@ export function registerCommunityRoutes(app: FastifyInstance): void {
       return sendError(reply, 404, 'NO_FILES', '帖子没有可用图片')
     }
 
+    const author = getUser(post.user_id)
+    const origin = `${request.protocol}://${request.headers.host ?? ''}`
     const manifest = {
       version: 1,
+      app: 'HappyEmoji',
       exportedAt: Date.now(),
+      post: {
+        id: post.id,
+        title: post.title,
+        description: post.description,
+        tags: parseStringArray(post.tags),
+        series: post.series ?? '',
+        createdAt: Number(post.created_at),
+        updatedAt: Number(post.updated_at),
+        shareUrl: `${origin}/share/${post.id}`,
+        author: {
+          id: post.user_id,
+          displayName: author?.display_name ?? '匿名用户',
+          role: author?.role ?? 'user',
+          official: Number(author?.official ?? 0) === 1
+        }
+      },
       assets,
       collections: groupAsCollection
         ? [
@@ -1003,13 +1188,83 @@ export function registerCommunityRoutes(app: FastifyInstance): void {
     if (!body) return
 
     db.prepare(
-      'UPDATE posts SET title = ?, description = ?, tags = ?, updated_at = ? WHERE id = ?'
-    ).run(body.title, body.description, JSON.stringify(body.tags), Date.now(), post.id)
+      'UPDATE posts SET title = ?, description = ?, tags = ?, series = ?, updated_at = ? WHERE id = ?'
+    ).run(body.title, body.description, JSON.stringify(body.tags), body.series, Date.now(), post.id)
 
     if (user.role === 'admin' && post.user_id !== user.id) {
       logAdmin(user, 'post.edit', 'post', post.id, `编辑帖子《${body.title}》`)
     }
     return { ok: true }
+  })
+
+  app.post('/api/posts/:id/publish', async (request, reply) => {
+    const payload = requireUser(request, reply)
+    if (!payload) return
+    const user = getUser(payload.uid)
+    if (!user) return sendError(reply, 401, 'AUTH_USER_MISSING', '账号不存在')
+    const post = getPost(String((request.params as { id?: string }).id ?? ''))
+    if (!post || !postCanView(post, user)) {
+      return sendError(reply, 404, 'POST_NOT_FOUND', '帖子不存在')
+    }
+    if (post.user_id !== user.id) {
+      return sendError(reply, 403, 'FORBIDDEN', '只能发布自己的草稿或定时帖子')
+    }
+    if (post.status !== 'draft' && post.status !== 'scheduled') {
+      return sendError(reply, 400, 'NOT_DRAFT', '只有草稿或定时帖子可以发布')
+    }
+    const status = isPostReviewEnabled() ? 'pending' : 'published'
+    const now = Date.now()
+    db.prepare(
+      'UPDATE posts SET status = ?, scheduled_at = NULL, updated_at = ? WHERE id = ?'
+    ).run(status, now, post.id)
+    const updated = getPost(post.id)
+    if (updated && status === 'published') {
+      broadcast('post', {
+        id: updated.id,
+        title: updated.title,
+        author: { id: user.id, displayName: user.display_name, avatar: user.avatar ?? '' },
+        createdAt: Number(updated.created_at)
+      })
+      notifyFollowersOfNewPost(updated)
+    }
+    return {
+      ok: true,
+      status,
+      post: updated ? postSummary(updated, user.id) : null
+    }
+  })
+
+  app.post('/api/posts/:id/schedule', async (request, reply) => {
+    const payload = requireUser(request, reply)
+    if (!payload) return
+    const user = getUser(payload.uid)
+    if (!user) return sendError(reply, 401, 'AUTH_USER_MISSING', '账号不存在')
+    const post = getPost(String((request.params as { id?: string }).id ?? ''))
+    if (!post || !postCanView(post, user)) {
+      return sendError(reply, 404, 'POST_NOT_FOUND', '帖子不存在')
+    }
+    if (post.user_id !== user.id) {
+      return sendError(reply, 403, 'FORBIDDEN', '只能定时发布自己的帖子')
+    }
+    if (post.status !== 'draft' && post.status !== 'scheduled') {
+      return sendError(reply, 400, 'NOT_DRAFT', '只有草稿或定时帖子可以设置定时发布')
+    }
+    const body = parseZod(postScheduleSchema, request.body, reply)
+    if (!body) return
+    const now = Date.now()
+    if (body.scheduledAt === null) {
+      db.prepare(
+        "UPDATE posts SET status = 'draft', scheduled_at = NULL, updated_at = ? WHERE id = ?"
+      ).run(now, post.id)
+      return { ok: true, status: 'draft', scheduledAt: null }
+    }
+    if (body.scheduledAt <= now) {
+      return sendError(reply, 400, 'INVALID_INPUT', '定时发布时间必须晚于当前时间')
+    }
+    db.prepare(
+      "UPDATE posts SET status = 'scheduled', scheduled_at = ?, updated_at = ? WHERE id = ?"
+    ).run(body.scheduledAt, now, post.id)
+    return { ok: true, status: 'scheduled', scheduledAt: body.scheduledAt }
   })
 
   function userSummary(user: UserRow, viewerId: string): Record<string, unknown> {
@@ -1019,16 +1274,31 @@ export function registerCommunityRoutes(app: FastifyInstance): void {
            (SELECT COUNT(*) FROM posts WHERE user_id = ? AND status = 'published') AS posts_count,
            (SELECT COUNT(*) FROM user_follows WHERE following_id = ?) AS followers_count,
            (SELECT COUNT(*) FROM user_follows WHERE follower_id = ?) AS following_count,
+           (SELECT notify_posts FROM user_follows WHERE follower_id = ? AND following_id = ?) AS notify_posts,
+           (SELECT group_id FROM user_follows WHERE follower_id = ? AND following_id = ?) AS group_id,
            EXISTS (
              SELECT 1 FROM user_follows WHERE follower_id = ? AND following_id = ?
            ) AS is_following`
       )
-      .get(user.id, user.id, user.id, viewerId, user.id) as {
+      .get(
+        user.id,
+        user.id,
+        user.id,
+        viewerId,
+        user.id,
+        viewerId,
+        user.id,
+        viewerId,
+        user.id
+      ) as {
       posts_count: number
       followers_count: number
       following_count: number
+      notify_posts: number | null
+      group_id: string | null
       is_following: number
     }
+    const isFollowing = Number(counts.is_following) === 1
     return {
       id: user.id,
       username: user.username,
@@ -1036,11 +1306,14 @@ export function registerCommunityRoutes(app: FastifyInstance): void {
       avatar: user.avatar ?? '',
       bio: user.bio ?? '',
       role: user.role,
+      official: Number(user.official ?? 0) === 1,
       createdAt: Number(user.created_at),
       postsCount: Number(counts.posts_count),
       followersCount: Number(counts.followers_count),
       followingCount: Number(counts.following_count),
-      following: Number(counts.is_following) === 1,
+      following: isFollowing,
+      notifyPosts: isFollowing ? Number(counts.notify_posts ?? 1) === 1 : true,
+      groupId: isFollowing ? (counts.group_id ?? null) : null,
       isSelf: user.id === viewerId
     }
   }
@@ -1117,6 +1390,15 @@ export function registerCommunityRoutes(app: FastifyInstance): void {
     if (target.id === viewer.id) {
       return sendError(reply, 400, 'CANNOT_FOLLOW_SELF', '不能关注自己')
     }
+    const body = parseZod(followPrefsSchema, request.body ?? {}, reply)
+    if (!body) return
+    let groupId = body.groupId ?? null
+    if (groupId) {
+      const group = db
+        .prepare('SELECT id FROM follow_groups WHERE id = ? AND user_id = ?')
+        .get(groupId, viewer.id)
+      if (!group) return sendError(reply, 400, 'GROUP_NOT_FOUND', '分组不存在')
+    }
     const existing = db
       .prepare('SELECT 1 FROM user_follows WHERE follower_id = ? AND following_id = ?')
       .get(viewer.id, target.id)
@@ -1131,8 +1413,9 @@ export function registerCommunityRoutes(app: FastifyInstance): void {
         ).run(target.id, viewer.id)
       } else {
         db.prepare(
-          'INSERT INTO user_follows (follower_id, following_id, created_at) VALUES (?, ?, ?)'
-        ).run(viewer.id, target.id, Date.now())
+          `INSERT INTO user_follows (follower_id, following_id, created_at, group_id, notify_posts)
+           VALUES (?, ?, ?, ?, ?)`
+        ).run(viewer.id, target.id, Date.now(), groupId, body.notifyPosts === false ? 0 : 1)
       }
     })
     if (!existing) {
@@ -1144,7 +1427,14 @@ export function registerCommunityRoutes(app: FastifyInstance): void {
         text: `${viewer.display_name} 关注了你`,
         dedupe: true
       })
+    } else {
+      groupId = null
     }
+    const followRow = existing
+      ? undefined
+      : (db
+          .prepare('SELECT notify_posts, group_id FROM user_follows WHERE follower_id = ? AND following_id = ?')
+          .get(viewer.id, target.id) as { notify_posts: number; group_id: string | null } | undefined)
     const followersCount = Number(
       (
         db
@@ -1152,7 +1442,120 @@ export function registerCommunityRoutes(app: FastifyInstance): void {
           .get(target.id) as { count: number }
       ).count
     )
-    return { ok: true, following: !existing, followersCount }
+    return {
+      ok: true,
+      following: !existing,
+      followersCount,
+      notifyPosts: followRow ? Number(followRow.notify_posts) === 1 : true,
+      groupId: followRow ? (followRow.group_id ?? groupId) : null
+    }
+  })
+
+  app.patch('/api/users/:id/follow', async (request, reply) => {
+    const payload = requireUser(request, reply)
+    if (!payload) return
+    const viewer = getUser(payload.uid)
+    if (!viewer) return sendError(reply, 401, 'AUTH_USER_MISSING', '账号不存在')
+    const target = getUser(String((request.params as { id?: string }).id ?? ''))
+    if (!target) return sendError(reply, 404, 'USER_NOT_FOUND', '用户不存在')
+    const existing = db
+      .prepare('SELECT notify_posts, group_id FROM user_follows WHERE follower_id = ? AND following_id = ?')
+      .get(viewer.id, target.id) as { notify_posts: number; group_id: string | null } | undefined
+    if (!existing) {
+      return sendError(reply, 400, 'NOT_FOLLOWING', '还没有关注这个用户')
+    }
+    const body = parseZod(followPrefsSchema, request.body ?? {}, reply)
+    if (!body) return
+    if (body.notifyPosts === undefined && body.groupId === undefined) {
+      return sendError(reply, 400, 'INVALID_INPUT', '没有需要修改的关注设置')
+    }
+    let groupId = existing.group_id ?? null
+    if (body.groupId !== undefined) {
+      if (body.groupId) {
+        const group = db
+          .prepare('SELECT id FROM follow_groups WHERE id = ? AND user_id = ?')
+          .get(body.groupId, viewer.id)
+        if (!group) return sendError(reply, 400, 'GROUP_NOT_FOUND', '分组不存在')
+        groupId = body.groupId
+      } else {
+        groupId = null
+      }
+    }
+    const notifyPosts =
+      body.notifyPosts === undefined ? Number(existing.notify_posts) === 1 : body.notifyPosts
+    db.prepare(
+      'UPDATE user_follows SET notify_posts = ?, group_id = ? WHERE follower_id = ? AND following_id = ?'
+    ).run(notifyPosts ? 1 : 0, groupId, viewer.id, target.id)
+    return { ok: true, following: true, notifyPosts, groupId }
+  })
+
+  app.get('/api/follow-groups', async (request, reply) => {
+    const payload = requireUser(request, reply)
+    if (!payload) return
+    const rows = db
+      .prepare(
+        `SELECT g.id, g.name, g.created_at,
+           (SELECT COUNT(*) FROM user_follows f WHERE f.follower_id = g.user_id AND f.group_id = g.id) AS count
+         FROM follow_groups g
+         WHERE g.user_id = ?
+         ORDER BY g.created_at ASC`
+      )
+      .all(payload.uid) as { id: string; name: string; created_at: number; count: number }[]
+    return {
+      ok: true,
+      items: rows.map((row) => ({
+        id: row.id,
+        name: row.name,
+        createdAt: Number(row.created_at),
+        count: Number(row.count)
+      }))
+    }
+  })
+
+  app.post('/api/follow-groups', async (request, reply) => {
+    const payload = requireUser(request, reply)
+    if (!payload) return
+    const body = parseZod(followGroupCreateSchema, request.body, reply)
+    if (!body) return
+    const total = Number(
+      (
+        db
+          .prepare('SELECT COUNT(*) AS count FROM follow_groups WHERE user_id = ?')
+          .get(payload.uid) as { count: number }
+      ).count
+    )
+    if (total >= 30) {
+      return sendError(reply, 400, 'GROUP_LIMIT', '最多创建 30 个关注分组')
+    }
+    const duplicate = db
+      .prepare('SELECT id FROM follow_groups WHERE user_id = ? AND name = ? COLLATE NOCASE')
+      .get(payload.uid, body.name)
+    if (duplicate) {
+      return sendError(reply, 409, 'GROUP_EXISTS', '已有同名分组')
+    }
+    const id = randomUUID()
+    const now = Date.now()
+    db.prepare(
+      'INSERT INTO follow_groups (id, user_id, name, created_at) VALUES (?, ?, ?, ?)'
+    ).run(id, payload.uid, body.name, now)
+    return { ok: true, group: { id, name: body.name, createdAt: now, count: 0 } }
+  })
+
+  app.delete('/api/follow-groups/:id', async (request, reply) => {
+    const payload = requireUser(request, reply)
+    if (!payload) return
+    const groupId = String((request.params as { id?: string }).id ?? '')
+    const group = db
+      .prepare('SELECT id FROM follow_groups WHERE id = ? AND user_id = ?')
+      .get(groupId, payload.uid)
+    if (!group) return sendError(reply, 404, 'GROUP_NOT_FOUND', '分组不存在')
+    transaction(() => {
+      db.prepare(
+        'UPDATE user_follows SET group_id = NULL WHERE follower_id = ? AND group_id = ?'
+      ).run(payload.uid, groupId)
+      db.prepare('DELETE FROM follow_groups WHERE id = ?').run(groupId)
+    })
+    return { ok: true }
   })
 
   app.get('/api/users/:id', async (request, reply) => {
@@ -1199,8 +1602,11 @@ export function registerCommunityRoutes(app: FastifyInstance): void {
         avatar: target.avatar ?? '',
         bio: target.bio ?? '',
         role: target.role,
+        official: Number(target.official ?? 0) === 1,
         createdAt: Number(target.created_at),
         following: Boolean(summary.following),
+        notifyPosts: summary.notifyPosts !== false,
+        groupId: (summary.groupId as string | null) ?? null,
         followersCount: Number(summary.followersCount),
         followingCount: Number(summary.followingCount),
         isSelf: target.id === viewer.id,

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { createReadStream, existsSync } from 'node:fs'
 import type { FastifyInstance } from 'fastify'
+import qrcode from 'qrcode-generator'
 import { config } from '../config.js'
 import { db, type PostItemRow } from '../db.js'
 import {
@@ -18,7 +19,58 @@ import {
 } from '../helpers.js'
 import { allowRequest } from '../rateLimit.js'
 
+function makeQrSvg(text: string, cellSize = 6, margin = 2): string {
+  const qr = qrcode(0, 'M')
+  qr.addData(text)
+  qr.make()
+  return qr.createSvgTag({ cellSize, margin, scalable: true })
+}
+
 export function registerShareRoutes(app: FastifyInstance): void {
+  app.get('/robots.txt', async (request, reply) => {
+    const base = `${request.protocol}://${request.headers.host ?? ''}`
+    reply.header('Content-Type', 'text/plain; charset=utf-8')
+    reply.header('Cache-Control', 'public, max-age=3600')
+    return reply.send(
+      `User-agent: *\nAllow: /\nAllow: /share/\nDisallow: /api/\nSitemap: ${base}/sitemap.xml\n`
+    )
+  })
+
+  app.get('/sitemap.xml', async (request, reply) => {
+    const base = `${request.protocol}://${request.headers.host ?? ''}`
+    const rows = db
+      .prepare(
+        "SELECT id, updated_at FROM posts WHERE status = 'published' ORDER BY updated_at DESC LIMIT 5000"
+      )
+      .all() as { id: string; updated_at: number }[]
+    const urls = rows
+      .map(
+        (row) =>
+          `<url><loc>${escapeHtml(`${base}/share/${row.id}`)}</loc><lastmod>${new Date(
+            Number(row.updated_at)
+          ).toISOString()}</lastmod></url>`
+      )
+      .join('')
+    reply.header('Content-Type', 'application/xml; charset=utf-8')
+    reply.header('Cache-Control', 'public, max-age=600')
+    return reply.send(
+      `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${urls}</urlset>`
+    )
+  })
+
+  app.get('/share/:id/qr.svg', async (request, reply) => {
+    const postId = String((request.params as { id?: string }).id ?? '')
+    const post = getPost(postId)
+    if (!post || post.status !== 'published') {
+      return sendError(reply, 404, 'SHARE_NOT_FOUND', '分享不存在或已隐藏')
+    }
+    const base = `${request.protocol}://${request.headers.host ?? ''}`
+    const svg = makeQrSvg(`${base}/share/${post.id}`)
+    reply.header('Content-Type', 'image/svg+xml; charset=utf-8')
+    reply.header('Cache-Control', 'public, max-age=3600')
+    return reply.send(svg)
+  })
+
   app.get('/share/:id/comments', async (request, reply) => {
     const post = getPost(String((request.params as { id?: string }).id ?? ''))
     if (!post || post.status !== 'published') {
@@ -114,6 +166,23 @@ export function registerShareRoutes(app: FastifyInstance): void {
           )
           .join('')
       : '<p class="comment-empty">还没有评论，来抢沙发。</p>'
+    const shareText = `${post.title}${
+      post.description ? `：${post.description.slice(0, 60)}` : ''
+    } — ${author.displayName} 分享的表情：${pageUrl}`
+    const jsonLd = JSON.stringify({
+      '@context': 'https://schema.org',
+      '@type': 'SocialMediaPosting',
+      headline: post.title,
+      description: post.description || undefined,
+      url: pageUrl,
+      image: items.map(
+        (item) => `${imageBase}/share/${post.id}/image/${item.id}?v=${version}`
+      ),
+      datePublished: new Date(Number(post.created_at)).toISOString(),
+      dateModified: new Date(version).toISOString(),
+      keywords: tags.join(','),
+      author: { '@type': 'Person', name: author.displayName }
+    }).replace(/</g, '\\u003c')
 
     reply.header('Cache-Control', 'no-store')
     reply.header('Content-Type', 'text/html; charset=utf-8')
@@ -125,16 +194,21 @@ export function registerShareRoutes(app: FastifyInstance): void {
 <title>${escapeHtml(post.title)} · HappyEmoji</title>
 <link rel="canonical" href="${escapeHtml(pageUrl)}" />
 <meta name="description" content="${escapeHtml(post.description || '来自 HappyEmoji 社区的表情分享')}" />
+<meta name="robots" content="index,follow" />
+<meta name="theme-color" content="#f7f4ee" />
 <meta property="og:type" content="website" />
 <meta property="og:site_name" content="HappyEmoji" />
 <meta property="og:url" content="${escapeHtml(pageUrl)}" />
 <meta property="og:title" content="${escapeHtml(post.title)}" />
 <meta property="og:description" content="${escapeHtml(post.description || '来自 HappyEmoji 社区的表情分享')}" />
 ${imageUrl ? `<meta property="og:image" content="${escapeHtml(imageUrl)}" />` : ''}
+${imageUrl ? `<meta property="og:image:alt" content="${escapeHtml(post.title)}" />` : ''}
 <meta name="twitter:card" content="${imageUrl ? 'summary_large_image' : 'summary'}" />
 <meta name="twitter:title" content="${escapeHtml(post.title)}" />
 <meta name="twitter:description" content="${escapeHtml(post.description || '来自 HappyEmoji 社区的表情分享')}" />
 ${imageUrl ? `<meta name="twitter:image" content="${escapeHtml(imageUrl)}" />` : ''}
+${imageUrl ? `<meta name="twitter:image:alt" content="${escapeHtml(post.title)}" />` : ''}
+<script type="application/ld+json">${jsonLd}</script>
 <style>
   :root { color-scheme: light; }
   body { margin: 0; padding: 32px 16px 56px; background: #f7f4ee; color: #2f2a24; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
@@ -163,6 +237,15 @@ ${imageUrl ? `<meta name="twitter:image" content="${escapeHtml(imageUrl)}" />` :
   .comment-form button { justify-self: start; padding: 8px 18px; border: 0; border-radius: 9px; background: #c45c4a; color: #fff; font: inherit; font-size: 13px; cursor: pointer; }
   .comment-form button:disabled { opacity: .6; cursor: default; }
   #comment-status { min-height: 16px; margin: 0; color: #a06c10; font-size: 12px; }
+  .share-box { display: flex; align-items: center; flex-wrap: wrap; gap: 14px; margin: 0 0 22px; padding: 12px 14px; border: 1px solid #e3dccf; border-radius: 12px; background: #fffdf8; }
+  .share-box img.qr { width: 116px; height: 116px; flex: none; border-radius: 8px; background: #fff; }
+  .share-box-copy { flex: 1; min-width: 200px; }
+  .share-box-copy strong { display: block; margin-bottom: 4px; font-size: 14px; }
+  .share-box-copy p { margin: 0 0 8px; color: #8d8578; font-size: 12px; line-height: 1.5; }
+  .share-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  .share-actions button { padding: 6px 12px; border: 1px solid #e3dccf; border-radius: 9px; background: #fffdf8; color: #5b544a; font: inherit; font-size: 12px; cursor: pointer; }
+  .share-actions button:hover { border-color: #c45c4a; color: #c45c4a; }
+  #share-status { margin: 6px 0 0; color: #a06c10; font-size: 12px; min-height: 16px; }
   footer { margin-top: 28px; color: #a39c8f; font-size: 12px; }
 </style>
 </head>
@@ -173,6 +256,18 @@ ${imageUrl ? `<meta name="twitter:image" content="${escapeHtml(imageUrl)}" />` :
   <div class="meta">${escapeHtml(author.displayName)} · ${escapeHtml(date)} · ${items.length} 张</div>
   ${post.description ? `<p class="desc">${escapeHtml(post.description)}</p>` : ''}
   <div class="tags">${tagHtml}</div>
+  <div class="share-box">
+    <img class="qr" src="/share/${post.id}/qr.svg" alt="分享二维码" width="116" height="116" loading="lazy" />
+    <div class="share-box-copy">
+      <strong>扫码打开分享</strong>
+      <p>把链接或文案发给朋友，对方可以直接查看表情并评论。</p>
+      <div class="share-actions">
+        <button type="button" id="share-copy-text">复制分享文案</button>
+        <button type="button" id="share-copy-link">复制链接</button>
+      </div>
+      <p id="share-status"></p>
+    </div>
+  </div>
   <div class="grid">${figures}</div>
   <section class="comments">
     <h2>评论 <span>${comments.length}</span></h2>
@@ -193,6 +288,38 @@ ${imageUrl ? `<meta name="twitter:image" content="${escapeHtml(imageUrl)}" />` :
   var contentInput = document.getElementById('comment-content')
   var status = document.getElementById('comment-status')
   var submit = document.getElementById('comment-submit')
+  var shareStatus = document.getElementById('share-status')
+  var shareText = ${JSON.stringify(shareText).replace(/</g, '\\u003c')}
+  function copyText(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      return navigator.clipboard.writeText(text).then(function () { return true }).catch(function () { return false })
+    }
+    try {
+      var helper = document.createElement('textarea')
+      helper.value = text
+      helper.setAttribute('readonly', '')
+      helper.style.position = 'fixed'
+      helper.style.opacity = '0'
+      document.body.appendChild(helper)
+      helper.select()
+      var ok = document.execCommand('copy')
+      document.body.removeChild(helper)
+      return Promise.resolve(ok)
+    } catch (error) {
+      return Promise.resolve(false)
+    }
+  }
+  function bindCopy(id, text, doneMessage) {
+    var button = document.getElementById(id)
+    if (!button) return
+    button.addEventListener('click', function () {
+      copyText(text).then(function (ok) {
+        shareStatus.textContent = ok ? doneMessage : '复制失败，请手动复制：' + text
+      })
+    })
+  }
+  bindCopy('share-copy-text', shareText, '分享文案已复制')
+  bindCopy('share-copy-link', location.href.split('#')[0], '链接已复制')
   try { nameInput.value = localStorage.getItem('happyemoji-comment-name') || '' } catch (error) {}
   form.addEventListener('submit', function (event) {
     event.preventDefault()

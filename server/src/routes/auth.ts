@@ -77,7 +77,8 @@ export function registerAuthRoutes(app: FastifyInstance): void {
       avatar: '',
       bio: '',
       disabled: 0,
-      quota_bytes: policy.newUserQuotaBytes
+      quota_bytes: policy.newUserQuotaBytes,
+      official: 0
     }
 
     transaction(() => {

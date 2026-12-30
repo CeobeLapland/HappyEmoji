@@ -12,7 +12,9 @@ import {
 import { hashPassword } from '../auth.js'
 import { broadcast } from '../events.js'
 import {
+  adminOfficialSchema,
   adminPasswordSchema,
+  adminPinSchema,
   adminPostBatchSchema,
   adminQuotaSchema,
   adminRoleSchema,
@@ -24,6 +26,7 @@ import {
   getAdminSettings,
   getPost,
   logAdmin,
+  notifyFollowersOfNewPost,
   notifyUser,
   parseZod,
   postStatusSchema,
@@ -32,6 +35,7 @@ import {
   reportResolveSchema,
   reportTargetInfo,
   requireAdmin,
+  resolveAuthorId,
   sendError,
   setSetting
 } from '../helpers.js'
@@ -47,18 +51,50 @@ export function registerAdminRoutes(app: FastifyInstance): void {
       status?: string
       before?: string
       limit?: string
+      author?: string
+      from?: string
+      to?: string
+      series?: string
     }
     const q = String(query.q ?? '').trim().slice(0, 80)
     const tag = String(query.tag ?? '').trim().slice(0, 24)
     const status = String(query.status ?? '').trim()
     const before = Number(query.before) || 0
     const limit = Math.min(Math.max(Number(query.limit) || 20, 1), 30)
+    const author = String(query.author ?? '').trim().slice(0, 64)
+    const from = Number(query.from) || 0
+    const to = Number(query.to) || 0
+    const series = String(query.series ?? '').trim().slice(0, 24)
 
     let sql = 'SELECT * FROM posts WHERE 1 = 1'
     const params: (string | number)[] = []
     if (status === 'published' || status === 'pending' || status === 'hidden') {
       sql += ' AND status = ?'
       params.push(status)
+    } else {
+      // 草稿与定时帖子只属于作者个人，不进入管理端列表
+      sql += " AND status NOT IN ('draft', 'scheduled')"
+    }
+    if (author) {
+      const authorId = resolveAuthorId(author)
+      if (authorId) {
+        sql += ' AND user_id = ?'
+        params.push(authorId)
+      } else {
+        sql += ' AND 1 = 0'
+      }
+    }
+    if (from > 0) {
+      sql += ' AND created_at >= ?'
+      params.push(from)
+    }
+    if (to > 0) {
+      sql += ' AND created_at <= ?'
+      params.push(to)
+    }
+    if (series) {
+      sql += ' AND series = ?'
+      params.push(series)
     }
     if (q) {
       sql +=
@@ -95,8 +131,9 @@ export function registerAdminRoutes(app: FastifyInstance): void {
     const posts = ids
       .map((id) => getPost(id))
       .filter((post): post is PostRow => Boolean(post))
+    const notFound = ids.length - posts.length
     if (posts.length === 0) {
-      return { ok: true, action: body.action, updated: 0, deleted: 0 }
+      return { ok: true, action: body.action, updated: 0, deleted: 0, notFound }
     }
 
     if (body.action === 'delete') {
@@ -117,10 +154,14 @@ export function registerAdminRoutes(app: FastifyInstance): void {
           .map((post) => `《${post.title}》`)
           .join('、')}${posts.length > 5 ? ' 等' : ''}`
       )
-      return { ok: true, action: 'delete', updated: 0, deleted: posts.length }
+      return { ok: true, action: 'delete', updated: 0, deleted: posts.length, notFound }
     }
 
     const now = Date.now()
+    const newlyPublished =
+      body.action === 'published'
+        ? posts.filter((post) => post.status !== 'published').map((post) => post.id)
+        : []
     transaction(() => {
       const update = db.prepare('UPDATE posts SET status = ?, updated_at = ? WHERE id = ?')
       for (const post of posts) update.run(body.action, now, post.id)
@@ -137,8 +178,34 @@ export function registerAdminRoutes(app: FastifyInstance): void {
     )
     if (body.action === 'published') {
       broadcast('post', { count: posts.length, ids: posts.map((post) => post.id) })
+      for (const id of newlyPublished) {
+        const fresh = getPost(id)
+        if (fresh) notifyFollowersOfNewPost(fresh)
+      }
     }
-    return { ok: true, action: body.action, updated: posts.length, deleted: 0 }
+    return { ok: true, action: body.action, updated: posts.length, deleted: 0, notFound }
+  })
+
+  app.post('/api/admin/posts/:id/pin', async (request, reply) => {
+    const admin = requireAdmin(request, reply)
+    if (!admin) return
+    const body = parseZod(adminPinSchema, request.body, reply)
+    if (!body) return
+    const post = getPost(String((request.params as { id?: string }).id ?? ''))
+    if (!post) return sendError(reply, 404, 'POST_NOT_FOUND', '帖子不存在')
+    db.prepare('UPDATE posts SET pinned = ?, pinned_at = ? WHERE id = ?').run(
+      body.pinned ? 1 : 0,
+      body.pinned ? Date.now() : null,
+      post.id
+    )
+    logAdmin(
+      admin,
+      body.pinned ? 'post.pin' : 'post.unpin',
+      'post',
+      post.id,
+      `${body.pinned ? '置顶' : '取消置顶'}《${post.title}》`
+    )
+    return { ok: true, pinned: body.pinned }
   })
 
   app.post('/api/admin/posts/:id/status', async (request, reply) => {
@@ -167,6 +234,10 @@ export function registerAdminRoutes(app: FastifyInstance): void {
         },
         createdAt: Number(post.created_at)
       })
+      if (post.status !== 'published') {
+        const fresh = getPost(post.id)
+        if (fresh) notifyFollowersOfNewPost(fresh)
+      }
     }
     return { ok: true, status: body.status }
   })
@@ -272,6 +343,8 @@ export function registerAdminRoutes(app: FastifyInstance): void {
       posts: count('SELECT COUNT(*) AS count FROM posts'),
       pendingPosts: count("SELECT COUNT(*) AS count FROM posts WHERE status = 'pending'"),
       hiddenPosts: count("SELECT COUNT(*) AS count FROM posts WHERE status = 'hidden'"),
+      scheduledPosts: count("SELECT COUNT(*) AS count FROM posts WHERE status = 'scheduled'"),
+      officialUsers: count('SELECT COUNT(*) AS count FROM users WHERE official = 1'),
       comments: count("SELECT COUNT(*) AS count FROM comments WHERE status = 'visible'"),
       reports: count("SELECT COUNT(*) AS count FROM reports WHERE status = 'open'"),
       postItems: count('SELECT COUNT(*) AS count FROM post_items'),
@@ -471,6 +544,7 @@ export function registerAdminRoutes(app: FastifyInstance): void {
         avatar: row.avatar ?? '',
         bio: row.bio ?? '',
         role: row.role,
+        official: Number(row.official ?? 0) === 1,
         disabled: Number(row.disabled) === 1,
         createdAt: Number(row.created_at),
         assetCount: Number(row.asset_count),
@@ -499,6 +573,24 @@ export function registerAdminRoutes(app: FastifyInstance): void {
       `@${target.username} 配额 → ${body.quotaBytes > 0 ? formatBytes(body.quotaBytes) : '默认'}`
     )
     return { ok: true, quotaBytes: body.quotaBytes }
+  })
+
+  app.post('/api/admin/users/:id/official', async (request, reply) => {
+    const admin = requireAdmin(request, reply)
+    if (!admin) return
+    const body = parseZod(adminOfficialSchema, request.body, reply)
+    if (!body) return
+    const target = getUser(String((request.params as { id?: string }).id ?? ''))
+    if (!target) return sendError(reply, 404, 'USER_NOT_FOUND', '用户不存在')
+    db.prepare('UPDATE users SET official = ? WHERE id = ?').run(body.official ? 1 : 0, target.id)
+    logAdmin(
+      admin,
+      body.official ? 'user.official_on' : 'user.official_off',
+      'user',
+      target.id,
+      `@${target.username} → ${body.official ? '官方账号' : '取消官方账号'}`
+    )
+    return { ok: true, official: body.official }
   })
 
   app.post('/api/admin/users/:id/role', async (request, reply) => {
@@ -670,6 +762,8 @@ export function registerAdminRoutes(app: FastifyInstance): void {
           },
           createdAt: Number(post.created_at)
         })
+        const fresh = getPost(post.id)
+        if (fresh) notifyFollowersOfNewPost(fresh)
       }
     }
     return { ok: true, status: nextStatus }
