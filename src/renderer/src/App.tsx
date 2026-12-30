@@ -8,7 +8,7 @@ import {
   type MouseEvent,
   type PointerEvent
 } from 'react'
-import { CircleUserRound, CircleHelp, CircleDashed, ClipboardPaste, ChevronLeft, ChevronRight, Columns3, Compass, Copy, FilePlus2, Film, FolderOpen, Grid3X3, History, Image as ImageIcon, LayoutGrid, List as ListIcon, Layers, Pencil, RotateCcw, Save, ScanText, Search, Settings, Share2, Sparkles, Star, Sticker, Tag, Trash2, X, Activity } from 'lucide-react'
+import { CircleUserRound, CircleHelp, CircleDashed, ClipboardPaste, ChevronLeft, ChevronRight, Columns3, Compass, Copy, FilePlus2, Film, FolderOpen, Grid3X3, History, Image as ImageIcon, LayoutGrid, List as ListIcon, Layers, Pencil, RotateCcw, Save, ScanText, Search, Settings, Share2, Sparkles, Star, Sticker, Tag, Trash2, X, Activity, BookOpen } from 'lucide-react'
 import { App as CapacitorApp } from '@capacitor/app'
 import AiStudio from './components/AiStudio'
 import AssetGrid from './components/AssetGrid'
@@ -29,6 +29,7 @@ import SimilarAssets from './components/SimilarAssets'
 import HelpPage from './components/HelpPage'
 import SimilarFinder from './components/SimilarFinder'
 import VideoGifDialog from './components/VideoGifDialog'
+import WikiPage, { type WikiLaunch } from './components/WikiPage'
 import WindowTitleBar from './components/WindowTitleBar'
 import { applyMetadataPatch, createBackup, createManifest } from './lib/backup'
 import { maybeAutoBackup } from './lib/autoBackup'
@@ -110,7 +111,7 @@ function clampPaneWidth(value: number, min: number, max: number): number {
 }
 
 type ToolView = 'settings' | 'ai' | 'emoji' | 'health' | 'similar' | 'video-gif' | 'help'
-type AppView = 'library' | 'trash' | 'profile' | 'community' | ToolView
+type AppView = 'library' | 'trash' | 'profile' | 'community' | 'wiki' | ToolView
 const TOOL_VIEWS: ToolView[] = ['settings', 'ai', 'emoji', 'health', 'similar', 'video-gif', 'help']
 
 type SmartView = 'recent' | 'unused' | 'untagged'
@@ -901,6 +902,8 @@ export default function App() {
   const cloudError = useLibrary((state) => state.cloudError)
 
   const [view, setView] = useState<AppView>('library')
+  const [wikiLaunch, setWikiLaunch] = useState<WikiLaunch | null>(null)
+  const [communityOpenPostId, setCommunityOpenPostId] = useState<string | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [query, setQuery] = useState('')
   const [favoriteOnly, setFavoriteOnly] = useState(false)
@@ -972,7 +975,7 @@ export default function App() {
   const searchRef = useRef<HTMLInputElement>(null)
   const scanGalleryRef = useRef<() => Promise<void>>(async () => {})
   const layoutRef = useRef({ sidebar: sidebarWidth, detail: detailWidth })
-  const pageReturnRef = useRef<'library' | 'trash' | 'profile' | 'community'>('library')
+  const pageReturnRef = useRef<'library' | 'trash' | 'profile' | 'community' | 'wiki'>('library')
 
   useEffect(() => {
     layoutRef.current = { sidebar: sidebarWidth, detail: detailWidth }
@@ -1185,7 +1188,7 @@ export default function App() {
         setSelectedIds([])
         return
       }
-      if (view === 'profile' || view === 'community') {
+      if (view === 'profile' || view === 'community' || view === 'wiki') {
         switchView('library')
         return
       }
@@ -1646,7 +1649,7 @@ export default function App() {
 
   function openPage(next: ToolView): void {
     if (!isToolView(view)) {
-      pageReturnRef.current = view as 'library' | 'trash' | 'profile' | 'community'
+      pageReturnRef.current = view as 'library' | 'trash' | 'profile' | 'community' | 'wiki'
     }
     setSwapSourceId(null)
     setPickerMode(null)
@@ -1657,7 +1660,7 @@ export default function App() {
     setView(pageReturnRef.current)
   }
 
-  function switchView(next: 'library' | 'trash' | 'profile' | 'community') {
+  function switchView(next: 'library' | 'trash' | 'profile' | 'community' | 'wiki') {
     setSwapSourceId(null)
     setPickerMode(null)
     setView(next)
@@ -1669,6 +1672,12 @@ export default function App() {
     setSelectMode(false)
     setSelectedIds([])
     if (next === 'trash') setFavoriteOnly(false)
+    if (next !== 'wiki') setWikiLaunch(null)
+  }
+
+  function openWiki(params: { query?: string; entryId?: string; tag?: string } = {}): void {
+    switchView('wiki')
+    setWikiLaunch({ ...params, nonce: Date.now() })
   }
 
   function selectCollection(id: string | null) {
@@ -2373,7 +2382,9 @@ export default function App() {
       data-runtime={platform.runtime}
       data-mobile={isMobile ? 'true' : 'false'}
       data-electron-titlebar={platform.runtime === 'desktop' ? 'true' : 'false'}
-      data-profile={view === 'profile' || view === 'community' ? 'true' : 'false'}
+      data-profile={
+        view === 'profile' || view === 'community' || view === 'wiki' ? 'true' : 'false'
+      }
       data-detail={showDetail ? 'true' : 'false'}
       style={
         {
@@ -2537,6 +2548,15 @@ export default function App() {
 
             <span className="nav-section-label">其他</span>
             <button
+              className={`nav-item ${view === 'wiki' ? 'active' : ''}`}
+              type="button"
+              onClick={() => openWiki()}
+              title="梗百科：协作共建的表情包梗词典"
+            >
+              <BookOpen size={16} />
+              梗百科
+            </button>
+            <button
               className={`nav-item ${view === 'community' ? 'active' : ''}`}
               type="button"
               onClick={() => switchView('community')}
@@ -2622,6 +2642,17 @@ export default function App() {
             <span>回收站</span>
           </button>
           <button
+            className={view === 'wiki' && !collectionsOpen ? 'active' : ''}
+            type="button"
+            onClick={() => {
+              setCollectionsOpen(false)
+              openWiki()
+            }}
+          >
+            <BookOpen size={18} />
+            <span>梗百科</span>
+          </button>
+          <button
             className={view === 'community' && !collectionsOpen ? 'active' : ''}
             type="button"
             onClick={() => {
@@ -2647,7 +2678,11 @@ export default function App() {
       )}
 
       <main className="main">
-        <header className={`topbar ${view === 'profile' || view === 'community' ? 'profile-topbar' : ''}`}>
+        <header
+          className={`topbar ${
+            view === 'profile' || view === 'community' || view === 'wiki' ? 'profile-topbar' : ''
+          }`}
+        >
           {isToolView(view) ? (
             <>
               <button
@@ -2679,6 +2714,11 @@ export default function App() {
                 应用设置
               </button>
             </>
+          ) : view === 'wiki' ? (
+            <div className="profile-topbar-copy">
+              <strong>梗百科</strong>
+              <small>协作共建的表情包梗词典</small>
+            </div>
           ) : view === 'community' ? (
             <div className="profile-topbar-copy">
               <strong>社区</strong>
@@ -2829,9 +2869,11 @@ export default function App() {
               ? 'profile-content'
               : view === 'community'
                 ? 'community-content'
-                : isToolView(view)
-                  ? 'page-content'
-                  : ''
+                : view === 'wiki'
+                  ? 'wiki-content'
+                  : isToolView(view)
+                    ? 'page-content'
+                    : ''
           }`}
         >
           {isToolView(view) ? (
@@ -2894,7 +2936,22 @@ export default function App() {
           ) : view === 'profile' ? (
             <ProfilePage onOpenSettings={() => openPage('settings')} />
           ) : view === 'community' ? (
-            <CommunityPage onOpenProfile={() => switchView('profile')} />
+            <CommunityPage
+              onOpenProfile={() => switchView('profile')}
+              onOpenWiki={(params) => openWiki(params)}
+              openPostId={communityOpenPostId}
+              onOpenPostHandled={() => setCommunityOpenPostId(null)}
+            />
+          ) : view === 'wiki' ? (
+            <WikiPage
+              launch={wikiLaunch}
+              onLaunchHandled={() => setWikiLaunch(null)}
+              onOpenProfile={() => switchView('profile')}
+              onOpenPost={(postId) => {
+                setCommunityOpenPostId(postId)
+                switchView('community')
+              }}
+            />
           ) : loading ? (
             <div className="hint">正在读取图库…</div>
           ) : (

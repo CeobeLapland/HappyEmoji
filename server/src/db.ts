@@ -545,6 +545,78 @@ if (!ftsExisted) {
   db.exec("INSERT INTO posts_fts(posts_fts) VALUES('rebuild')")
 }
 
+// 梗百科：词条、关联帖子与修订历史；全文索引同样用 FTS5 trigram
+db.exec(`
+  CREATE TABLE IF NOT EXISTS wiki_entries (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    aliases TEXT NOT NULL DEFAULT '[]',
+    definition TEXT NOT NULL,
+    origin TEXT NOT NULL DEFAULT '',
+    usage_text TEXT NOT NULL DEFAULT '',
+    category TEXT NOT NULL DEFAULT '',
+    tags TEXT NOT NULL DEFAULT '[]',
+    locked INTEGER NOT NULL DEFAULT 0,
+    hidden INTEGER NOT NULL DEFAULT 0,
+    created_by TEXT NOT NULL,
+    updated_by TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS wiki_entries_by_updated ON wiki_entries (hidden, updated_at);
+  CREATE INDEX IF NOT EXISTS wiki_entries_by_category ON wiki_entries (hidden, category);
+
+  CREATE TABLE IF NOT EXISTS wiki_entry_posts (
+    entry_id TEXT NOT NULL,
+    post_id TEXT NOT NULL,
+    position INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (entry_id, post_id)
+  );
+
+  CREATE INDEX IF NOT EXISTS wiki_entry_posts_by_post ON wiki_entry_posts (post_id);
+
+  CREATE TABLE IF NOT EXISTS wiki_revisions (
+    id TEXT PRIMARY KEY,
+    entry_id TEXT NOT NULL,
+    editor_id TEXT NOT NULL,
+    editor_name TEXT NOT NULL DEFAULT '',
+    summary TEXT NOT NULL DEFAULT '',
+    snapshot TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS wiki_revisions_by_entry ON wiki_revisions (entry_id, created_at);
+`)
+
+const wikiFtsExisted = Boolean(
+  db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'wiki_entries_fts'").get()
+)
+db.exec(`
+  CREATE VIRTUAL TABLE IF NOT EXISTS wiki_entries_fts USING fts5(
+    name, aliases, definition, origin, usage_text, category, tags,
+    content='wiki_entries', content_rowid='rowid', tokenize='trigram'
+  );
+  CREATE TRIGGER IF NOT EXISTS wiki_entries_fts_ai AFTER INSERT ON wiki_entries BEGIN
+    INSERT INTO wiki_entries_fts(rowid, name, aliases, definition, origin, usage_text, category, tags)
+    VALUES (new.rowid, new.name, new.aliases, new.definition, new.origin, new.usage_text, new.category, new.tags);
+  END;
+  CREATE TRIGGER IF NOT EXISTS wiki_entries_fts_ad AFTER DELETE ON wiki_entries BEGIN
+    INSERT INTO wiki_entries_fts(wiki_entries_fts, rowid, name, aliases, definition, origin, usage_text, category, tags)
+    VALUES ('delete', old.rowid, old.name, old.aliases, old.definition, old.origin, old.usage_text, old.category, old.tags);
+  END;
+  CREATE TRIGGER IF NOT EXISTS wiki_entries_fts_au AFTER UPDATE OF name, aliases, definition, origin, usage_text, category, tags ON wiki_entries BEGIN
+    INSERT INTO wiki_entries_fts(wiki_entries_fts, rowid, name, aliases, definition, origin, usage_text, category, tags)
+    VALUES ('delete', old.rowid, old.name, old.aliases, old.definition, old.origin, old.usage_text, old.category, old.tags);
+    INSERT INTO wiki_entries_fts(rowid, name, aliases, definition, origin, usage_text, category, tags)
+    VALUES (new.rowid, new.name, new.aliases, new.definition, new.origin, new.usage_text, new.category, new.tags);
+  END;
+`)
+if (!wikiFtsExisted) {
+  db.exec("INSERT INTO wiki_entries_fts(wiki_entries_fts) VALUES('rebuild')")
+}
+
 let txDepth = 0
 
 // 同步事务封装：node:sqlite 是同步 API，嵌套调用直接复用外层事务

@@ -67,6 +67,17 @@ const ROUTES: RouteDoc[] = [
   { method: 'post', path: '/api/follow-groups', tag: 'community', summary: '新建关注分组（每人最多 30 个，同名不允许）', body: '{ name }' },
   { method: 'delete', path: '/api/follow-groups/{id}', tag: 'community', summary: '删除关注分组（组内关注回到未分组）' },
 
+  // 梗百科
+  { method: 'get', path: '/api/wiki/entries', tag: 'wiki', summary: '梗百科词条列表：全文搜索、分类 / 标签 / 关联帖子筛选与排序（管理员 / 官方账号可 includeHidden=1 查看已隐藏词条）', query: [['q', '>=3 字符走 FTS5 trigram 全文搜索词条名 / 别名 / 释义 / 出处 / 用法 / 分类 / 标签；短词回退 LIKE'], ['category', '分类（精确匹配）'], ['tag', '标签'], ['postId', '只看关联了指定帖子的词条'], ['sort', 'updated | created | name'], ['offset', '偏移'], ['limit', '每页条数，默认 20，最大 50'], ['includeHidden', '1 = 管理员 / 官方账号额外包含已隐藏词条']] },
+  { method: 'get', path: '/api/wiki/entries/{id}', tag: 'wiki', summary: '词条详情：完整内容、关联的公开表情包帖子与修订数' },
+  { method: 'get', path: '/api/wiki/entries/{id}/revisions', tag: 'wiki', summary: '词条修订历史（含每个版本的内容快照）', query: [['limit', '返回条数，默认 50，最大 100']] },
+  { method: 'post', path: '/api/wiki/entries', tag: 'wiki', summary: '新建词条（登录用户均可贡献，每人每小时最多 5 个；自动保存初始修订）', body: '{ name, aliases?, definition, origin?, usageText?, category?, tags?, postIds? }' },
+  { method: 'patch', path: '/api/wiki/entries/{id}', tag: 'wiki', summary: '编辑词条并保存修订（每人 10 分钟最多 20 次；已锁定词条仅管理员 / 官方账号可编辑）', body: '{ name?, aliases?, definition?, origin?, usageText?, category?, tags?, postIds?, summary? }' },
+  { method: 'post', path: '/api/wiki/entries/{id}/revert', tag: 'wiki', summary: '回滚词条到指定历史修订并记录审计日志（管理员 / 官方账号）', body: '{ revisionId, summary? }' },
+  { method: 'post', path: '/api/wiki/entries/{id}/lock', tag: 'wiki', summary: '锁定 / 解除锁定词条（管理员 / 官方账号，记录审计日志）', body: '{ locked }' },
+  { method: 'post', path: '/api/wiki/entries/{id}/visibility', tag: 'wiki', summary: '隐藏 / 恢复公开词条（管理员 / 官方账号，记录审计日志）', body: '{ hidden }' },
+  { method: 'delete', path: '/api/wiki/entries/{id}', tag: 'wiki', summary: '删除词条及其修订历史（管理员 / 官方账号，记录审计日志）' },
+
   // 通知
   { method: 'get', path: '/api/notifications', tag: 'notifications', summary: '通知列表、未读数与分类未读数（支持分类 / 只看未读过滤）', query: [['before', '按时间游标翻页'], ['limit', '每页条数，默认 20'], ['group', 'comments | likes | follows | system'], ['unread', '1 = 只看未读']] },
   { method: 'get', path: '/api/notifications/unread', tag: 'notifications', summary: '仅取未读通知数量与分类未读数（轮询用）' },
@@ -119,6 +130,7 @@ const TAG_DESCRIPTIONS: Record<string, string> = {
   auth: '账号、资料、密码、设备管理',
   sync: '云端同步、用量与同步历史',
   community: '帖子、Feed、互动、评论、作者主页',
+  wiki: '梗百科：词条、搜索筛选、关联表情包、修订历史与审核回滚',
   notifications: '社区通知与未读数',
   ai: 'AI 表情生成（mock / 本地 ComfyUI / OpenAI 兼容）',
   admin: '管理后台：审核、举报、用户管理、审计日志',

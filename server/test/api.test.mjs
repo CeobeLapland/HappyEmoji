@@ -2082,3 +2082,461 @@ test('分享页 SEO、二维码与预设包元数据', async () => {
 
   await api(`/api/posts/${postId}`, { method: 'DELETE', token: state.alice.token })
 })
+
+test('梗百科：新建、搜索、筛选、关联帖子与修订历史', async () => {
+  const postCreated = await api('/api/posts', {
+    method: 'POST',
+    token: state.alice.token,
+    json: {
+      title: '猫猫震惊关联测试帖',
+      description: '用于梗百科关联测试',
+      tags: ['关联测试', '猫'],
+      assetHashes: [state.alice.hash]
+    }
+  })
+  assert.equal(postCreated.status, 200)
+  const postId = postCreated.body.post.id
+
+  const anonymous = await api('/api/wiki/entries')
+  assert.equal(anonymous.status, 401)
+
+  const created = await api('/api/wiki/entries', {
+    method: 'POST',
+    token: state.bob.token,
+    json: {
+      name: '猫猫震惊',
+      aliases: ['震惊猫', '猫猫呆住', '猫猫震惊'],
+      definition: '表示非常震惊，震惊到一时说不出话',
+      origin: '来自猫猫表情包',
+      usageText: '看到离谱消息时发猫猫震惊',
+      category: '猫猫梗',
+      tags: ['猫', '震惊', '震惊'],
+      postIds: [postId]
+    }
+  })
+  assert.equal(created.status, 200)
+  const entry = created.body.entry
+  assert.equal(entry.name, '猫猫震惊')
+  assert.deepEqual(entry.aliases, ['震惊猫', '猫猫呆住'])
+  assert.deepEqual(entry.tags, ['猫', '震惊'])
+  assert.equal(entry.postCount, 1)
+  assert.equal(entry.relatedPosts[0].id, postId)
+  assert.equal(entry.revisionCount, 1)
+  assert.equal(entry.locked, false)
+  assert.equal(entry.createdBy.id, state.bob.id)
+  const entryId = entry.id
+
+  const duplicate = await api('/api/wiki/entries', {
+    method: 'POST',
+    token: state.bob.token,
+    json: { name: '猫猫震惊', definition: '重复词条应失败' }
+  })
+  assert.equal(duplicate.status, 409)
+  assert.equal(duplicate.body.code, 'WIKI_NAME_EXISTS')
+
+  const invalidRef = await api('/api/wiki/entries', {
+    method: 'POST',
+    token: state.bob.token,
+    json: { name: '无效关联词条', definition: '关联帖子不存在', postIds: ['missing-post-id'] }
+  })
+  assert.equal(invalidRef.status, 400)
+  assert.equal(invalidRef.body.code, 'INVALID_POST_REFS')
+
+  const invalidInput = await api('/api/wiki/entries', {
+    method: 'POST',
+    token: state.alice.token,
+    json: { name: '缺少释义', definition: '' }
+  })
+  assert.equal(invalidInput.status, 400)
+  assert.equal(invalidInput.body.code, 'INVALID_INPUT')
+
+  const second = await api('/api/wiki/entries', {
+    method: 'POST',
+    token: state.alice.token,
+    json: {
+      name: '打工人叹气',
+      aliases: ['打工叹气'],
+      definition: '表示上班很累，但还要继续搬砖',
+      origin: '职场日常',
+      category: '职场梗',
+      tags: ['打工', '叹气']
+    }
+  })
+  assert.equal(second.status, 200)
+  const secondId = second.body.entry.id
+
+  // FTS5 全文搜索：>=3 字符命中释义 / 用法 / 别名，短词回退 LIKE
+  const byDefinition = await api(`/api/wiki/entries?q=${encodeURIComponent('说不出话')}`, {
+    token: state.bob.token
+  })
+  assert.ok(byDefinition.body.items.some((item) => item.id === entryId))
+  assert.equal(byDefinition.body.items.some((item) => item.id === secondId), false)
+  const byUsage = await api(`/api/wiki/entries?q=${encodeURIComponent('离谱消息')}`, {
+    token: state.bob.token
+  })
+  assert.ok(byUsage.body.items.some((item) => item.id === entryId))
+  const byAlias = await api(`/api/wiki/entries?q=${encodeURIComponent('猫猫呆住')}`, {
+    token: state.bob.token
+  })
+  assert.ok(byAlias.body.items.some((item) => item.id === entryId))
+  const shortQuery = await api(`/api/wiki/entries?q=${encodeURIComponent('猫')}`, {
+    token: state.bob.token
+  })
+  assert.ok(shortQuery.body.items.some((item) => item.id === entryId))
+  assert.equal(shortQuery.body.items.some((item) => item.id === secondId), false)
+
+  // 分类 / 标签 / 关联帖子筛选与分页
+  const byCategory = await api(`/api/wiki/entries?category=${encodeURIComponent('猫猫梗')}`, {
+    token: state.bob.token
+  })
+  assert.deepEqual(
+    byCategory.body.items.map((item) => item.id),
+    [entryId]
+  )
+  const byTag = await api(`/api/wiki/entries?tag=${encodeURIComponent('震惊')}`, {
+    token: state.bob.token
+  })
+  assert.ok(byTag.body.items.some((item) => item.id === entryId))
+  const byPost = await api(`/api/wiki/entries?postId=${postId}`, { token: state.bob.token })
+  assert.ok(byPost.body.items.some((item) => item.id === entryId))
+  const page = await api('/api/wiki/entries?limit=1&sort=created', { token: state.bob.token })
+  assert.equal(page.body.items.length, 1)
+  assert.equal(page.body.total, 2)
+  assert.equal(page.body.nextOffset, 1)
+  assert.ok(page.body.categories.some((item) => item.category === '猫猫梗'))
+  assert.ok(page.body.tags.some((item) => item.tag === '猫'))
+  const page2 = await api('/api/wiki/entries?limit=1&offset=1&sort=created', {
+    token: state.bob.token
+  })
+  assert.equal(page2.body.items.length, 1)
+  assert.notEqual(page2.body.items[0].id, page.body.items[0].id)
+
+  const detail = await api(`/api/wiki/entries/${entryId}`, { token: state.bob.token })
+  assert.equal(detail.status, 200)
+  assert.equal(detail.body.entry.definition, '表示非常震惊，震惊到一时说不出话')
+  assert.equal(detail.body.entry.relatedPosts[0].title, '猫猫震惊关联测试帖')
+  assert.equal(detail.body.entry.relatedPosts[0].coverItemId !== null, true)
+
+  const revisions = await api(`/api/wiki/entries/${entryId}/revisions`, {
+    token: state.bob.token
+  })
+  assert.equal(revisions.status, 200)
+  assert.equal(revisions.body.items.length, 1)
+  assert.equal(revisions.body.items[0].summary, '创建词条')
+  assert.equal(revisions.body.items[0].editor.name, '鲍勃')
+  assert.deepEqual(revisions.body.items[0].snapshot.postIds, [postId])
+
+  const renameConflict = await api(`/api/wiki/entries/${entryId}`, {
+    method: 'PATCH',
+    token: state.bob.token,
+    json: { name: '打工人叹气' }
+  })
+  assert.equal(renameConflict.status, 409)
+
+  const edited = await api(`/api/wiki/entries/${entryId}`, {
+    method: 'PATCH',
+    token: state.bob.token,
+    json: {
+      definition: '更新后的释义：表示震惊到说不出话',
+      tags: ['猫', '震惊', '无语'],
+      postIds: [],
+      summary: '补充释义并移除关联'
+    }
+  })
+  assert.equal(edited.status, 200)
+  assert.equal(edited.body.entry.definition, '更新后的释义：表示震惊到说不出话')
+  assert.deepEqual(edited.body.entry.tags, ['猫', '震惊', '无语'])
+  assert.equal(edited.body.entry.postCount, 0)
+  assert.equal(edited.body.entry.relatedPosts.length, 0)
+  assert.equal(edited.body.entry.revisionCount, 2)
+
+  const revisionsAfter = await api(`/api/wiki/entries/${entryId}/revisions`, {
+    token: state.bob.token
+  })
+  assert.equal(revisionsAfter.body.items.length, 2)
+  assert.equal(revisionsAfter.body.items[0].summary, '补充释义并移除关联')
+  assert.equal(revisionsAfter.body.items[1].summary, '创建词条')
+
+  const newSearch = await api(`/api/wiki/entries?q=${encodeURIComponent('说不出话')}`, {
+    token: state.bob.token
+  })
+  assert.ok(newSearch.body.items.some((item) => item.id === entryId))
+  const oldSearch = await api(`/api/wiki/entries?q=${encodeURIComponent('非常震惊')}`, {
+    token: state.bob.token
+  })
+  assert.equal(oldSearch.body.items.some((item) => item.id === entryId), false)
+
+  await api(`/api/posts/${postId}`, { method: 'DELETE', token: state.alice.token })
+  // 清理词条（管理员）
+  assert.equal(
+    (
+      await api(`/api/wiki/entries/${entryId}`, {
+        method: 'DELETE',
+        token: state.alice.token
+      })
+    ).status,
+    200
+  )
+  assert.equal(
+    (
+      await api(`/api/wiki/entries/${secondId}`, {
+        method: 'DELETE',
+        token: state.alice.token
+      })
+    ).status,
+    200
+  )
+})
+
+test('梗百科：锁定、隐藏、回滚、删除权限与频率限制', async () => {
+  const postCreated = await api('/api/posts', {
+    method: 'POST',
+    token: state.alice.token,
+    json: {
+      title: '梗百科权限测试帖',
+      tags: ['权限测试'],
+      assetHashes: [state.alice.hash]
+    }
+  })
+  assert.equal(postCreated.status, 200)
+  const postId = postCreated.body.post.id
+
+  const created = await api('/api/wiki/entries', {
+    method: 'POST',
+    token: state.alice.token,
+    json: {
+      name: '百科权限测试',
+      definition: '初始版本内容',
+      origin: '初始出处',
+      usageText: '初始用法',
+      category: '测试分类',
+      tags: ['测试'],
+      postIds: [postId]
+    }
+  })
+  assert.equal(created.status, 200)
+  const entryId = created.body.entry.id
+
+  // 修订历史与回滚
+  const second = await api(`/api/wiki/entries/${entryId}`, {
+    method: 'PATCH',
+    token: state.alice.token,
+    json: { definition: '第二版内容', summary: '第二版' }
+  })
+  assert.equal(second.status, 200)
+  const third = await api(`/api/wiki/entries/${entryId}`, {
+    method: 'PATCH',
+    token: state.alice.token,
+    json: { definition: '第三版内容', origin: '第三版出处', summary: '第三版' }
+  })
+  assert.equal(third.status, 200)
+  assert.equal(third.body.entry.revisionCount, 3)
+
+  const revisionList = await api(`/api/wiki/entries/${entryId}/revisions`, {
+    token: state.bob.token
+  })
+  assert.equal(revisionList.status, 200)
+  assert.equal(revisionList.body.items.length, 3)
+  assert.equal(revisionList.body.items[0].summary, '第三版')
+  assert.equal(revisionList.body.items[1].summary, '第二版')
+  assert.equal(revisionList.body.items[2].summary, '创建词条')
+  const firstRevisionId = revisionList.body.items[2].id
+
+  const bobRevert = await api(`/api/wiki/entries/${entryId}/revert`, {
+    method: 'POST',
+    token: state.bob.token,
+    json: { revisionId: firstRevisionId }
+  })
+  assert.equal(bobRevert.status, 403)
+  assert.equal(bobRevert.body.code, 'WIKI_MANAGER_REQUIRED')
+
+  const reverted = await api(`/api/wiki/entries/${entryId}/revert`, {
+    method: 'POST',
+    token: state.alice.token,
+    json: { revisionId: firstRevisionId }
+  })
+  assert.equal(reverted.status, 200)
+  assert.equal(reverted.body.entry.definition, '初始版本内容')
+  assert.equal(reverted.body.entry.origin, '初始出处')
+  assert.equal(reverted.body.entry.usageText, '初始用法')
+  assert.equal(reverted.body.entry.revisionCount, 4)
+  assert.equal(reverted.body.entry.relatedPosts[0].id, postId)
+
+  const revisionsAfterRevert = await api(`/api/wiki/entries/${entryId}/revisions`, {
+    token: state.alice.token
+  })
+  assert.equal(revisionsAfterRevert.body.items.length, 4)
+  assert.equal(revisionsAfterRevert.body.items[0].summary, '回滚到历史版本')
+  assert.equal(revisionsAfterRevert.body.items[0].snapshot.definition, '初始版本内容')
+  assert.deepEqual(revisionsAfterRevert.body.items[0].snapshot.postIds, [postId])
+
+  // 锁定权限：普通用户不可锁定 / 不可编辑锁定词条；官方账号与管理员可管理
+  const bobLock = await api(`/api/wiki/entries/${entryId}/lock`, {
+    method: 'POST',
+    token: state.bob.token,
+    json: { locked: true }
+  })
+  assert.equal(bobLock.status, 403)
+  const locked = await api(`/api/wiki/entries/${entryId}/lock`, {
+    method: 'POST',
+    token: state.alice.token,
+    json: { locked: true }
+  })
+  assert.equal(locked.status, 200)
+  assert.equal(locked.body.locked, true)
+  const bobEditLocked = await api(`/api/wiki/entries/${entryId}`, {
+    method: 'PATCH',
+    token: state.bob.token,
+    json: { definition: '锁定期间普通用户编辑' }
+  })
+  assert.equal(bobEditLocked.status, 403)
+  assert.equal(bobEditLocked.body.code, 'WIKI_LOCKED')
+  const adminEditLocked = await api(`/api/wiki/entries/${entryId}`, {
+    method: 'PATCH',
+    token: state.alice.token,
+    json: { definition: '管理员在锁定期间编辑', summary: '锁定期间修正' }
+  })
+  assert.equal(adminEditLocked.status, 200)
+  assert.equal(adminEditLocked.body.entry.definition, '管理员在锁定期间编辑')
+
+  const officialOn = await api(`/api/admin/users/${state.bob.id}/official`, {
+    method: 'POST',
+    token: state.alice.token,
+    json: { official: true }
+  })
+  assert.equal(officialOn.status, 200)
+  const bobMeOfficial = await api('/api/me', { token: state.bob.token })
+  assert.equal(bobMeOfficial.body.user.official, true)
+  const bobUnlock = await api(`/api/wiki/entries/${entryId}/lock`, {
+    method: 'POST',
+    token: state.bob.token,
+    json: { locked: false }
+  })
+  assert.equal(bobUnlock.status, 200)
+  const bobEditUnlocked = await api(`/api/wiki/entries/${entryId}`, {
+    method: 'PATCH',
+    token: state.bob.token,
+    json: { definition: '解除锁定后的普通编辑' }
+  })
+  assert.equal(bobEditUnlocked.status, 200)
+  const officialOff = await api(`/api/admin/users/${state.bob.id}/official`, {
+    method: 'POST',
+    token: state.alice.token,
+    json: { official: false }
+  })
+  assert.equal(officialOff.status, 200)
+
+  // 隐藏词条：普通用户列表不可见、详情 404；管理员可通过 includeHidden 查看并恢复
+  const bobHide = await api(`/api/wiki/entries/${entryId}/visibility`, {
+    method: 'POST',
+    token: state.bob.token,
+    json: { hidden: true }
+  })
+  assert.equal(bobHide.status, 403)
+  const hidden = await api(`/api/wiki/entries/${entryId}/visibility`, {
+    method: 'POST',
+    token: state.alice.token,
+    json: { hidden: true }
+  })
+  assert.equal(hidden.status, 200)
+  assert.equal(hidden.body.hidden, true)
+  const bobHiddenList = await api('/api/wiki/entries?limit=50', { token: state.bob.token })
+  assert.equal(bobHiddenList.body.items.some((item) => item.id === entryId), false)
+  const bobHiddenDetail = await api(`/api/wiki/entries/${entryId}`, { token: state.bob.token })
+  assert.equal(bobHiddenDetail.status, 404)
+  const adminHiddenList = await api('/api/wiki/entries?limit=50&includeHidden=1', {
+    token: state.alice.token
+  })
+  const hiddenItem = adminHiddenList.body.items.find((item) => item.id === entryId)
+  assert.ok(hiddenItem)
+  assert.equal(hiddenItem.hidden, true)
+  const adminHiddenDetail = await api(`/api/wiki/entries/${entryId}`, {
+    token: state.alice.token
+  })
+  assert.equal(adminHiddenDetail.status, 200)
+  assert.equal(adminHiddenDetail.body.entry.hidden, true)
+  const unhidden = await api(`/api/wiki/entries/${entryId}/visibility`, {
+    method: 'POST',
+    token: state.alice.token,
+    json: { hidden: false }
+  })
+  assert.equal(unhidden.status, 200)
+  const bobVisibleDetail = await api(`/api/wiki/entries/${entryId}`, { token: state.bob.token })
+  assert.equal(bobVisibleDetail.status, 200)
+
+  // 删除权限与审计日志
+  const bobDelete = await api(`/api/wiki/entries/${entryId}`, {
+    method: 'DELETE',
+    token: state.bob.token
+  })
+  assert.equal(bobDelete.status, 403)
+  const deleted = await api(`/api/wiki/entries/${entryId}`, {
+    method: 'DELETE',
+    token: state.alice.token
+  })
+  assert.equal(deleted.status, 200)
+  const afterDelete = await api(`/api/wiki/entries/${entryId}`, { token: state.alice.token })
+  assert.equal(afterDelete.status, 404)
+  const deletedSearch = await api(`/api/wiki/entries?q=${encodeURIComponent('第三版内容')}`, {
+    token: state.alice.token
+  })
+  assert.equal(deletedSearch.body.items.some((item) => item.id === entryId), false)
+
+  const logs = await api('/api/admin/logs?limit=100', { token: state.alice.token })
+  const actions = logs.body.items
+  assert.ok(
+    actions.some(
+      (item) =>
+        item.action === 'wiki.revert' &&
+        item.targetId === entryId &&
+        item.admin?.id === state.alice.id
+    )
+  )
+  assert.ok(actions.some((item) => item.action === 'wiki.lock' && item.targetId === entryId))
+  assert.ok(actions.some((item) => item.action === 'wiki.unlock' && item.targetId === entryId))
+  assert.ok(actions.some((item) => item.action === 'wiki.hide' && item.targetId === entryId))
+  assert.ok(actions.some((item) => item.action === 'wiki.unhide' && item.targetId === entryId))
+  assert.ok(actions.some((item) => item.action === 'wiki.delete' && item.targetId === entryId))
+
+  // 新建频率限制：每人每小时最多 5 个
+  const limitedIds = []
+  for (let index = 0; index < 5; index += 1) {
+    const result = await api('/api/wiki/entries', {
+      method: 'POST',
+      token: state.invited.token,
+      json: { name: `限额词条${index + 1}`, definition: `用于测试新建频率限制 ${index + 1}` }
+    })
+    assert.equal(result.status, 200)
+    limitedIds.push(result.body.entry.id)
+  }
+  const sixth = await api('/api/wiki/entries', {
+    method: 'POST',
+    token: state.invited.token,
+    json: { name: '限额词条第6个', definition: '超过每小时新建限制' }
+  })
+  assert.equal(sixth.status, 429)
+  assert.equal(sixth.body.code, 'RATE_LIMITED')
+
+  // 编辑频率限制：每人每 10 分钟最多 20 次
+  const editTargetId = limitedIds[0]
+  for (let index = 0; index < 20; index += 1) {
+    const edited = await api(`/api/wiki/entries/${editTargetId}`, {
+      method: 'PATCH',
+      token: state.invited.token,
+      json: { definition: `编辑限流版本 ${index + 1}`, summary: `第 ${index + 1} 次编辑` }
+    })
+    assert.equal(edited.status, 200)
+  }
+  const editLimited = await api(`/api/wiki/entries/${editTargetId}`, {
+    method: 'PATCH',
+    token: state.invited.token,
+    json: { definition: '超过编辑频率限制' }
+  })
+  assert.equal(editLimited.status, 429)
+  assert.equal(editLimited.body.code, 'RATE_LIMITED')
+
+  for (const id of limitedIds) {
+    await api(`/api/wiki/entries/${id}`, { method: 'DELETE', token: state.alice.token })
+  }
+  await api(`/api/posts/${postId}`, { method: 'DELETE', token: state.alice.token })
+})

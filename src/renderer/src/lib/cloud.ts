@@ -12,6 +12,7 @@ export type CloudUser = {
   role: string
   avatar: string
   bio: string
+  official?: boolean
 }
 
 export type CloudSession = {
@@ -120,7 +121,8 @@ export function readCloudSession(): CloudSession | null {
         displayName: String(parsed.user.displayName ?? parsed.user.username),
         role: String(parsed.user.role ?? 'user'),
         avatar: String(parsed.user.avatar ?? ''),
-        bio: String(parsed.user.bio ?? '')
+        bio: String(parsed.user.bio ?? ''),
+        official: Boolean(parsed.user.official)
       }
     }
   } catch {

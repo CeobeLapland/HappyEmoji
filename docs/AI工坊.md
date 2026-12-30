@@ -59,7 +59,7 @@
 
 - `server/test/api.test.mjs`：AI 接口（未登录 401、status、空 prompt 400、count>4 400、mock 生成 2 张 PNG、限流 429、改图 401 / 无图 400 / 坏图 400 / 成功 PNG、OpenAPI）。
 - `server/test/ai.test.mjs`：Mock PNG 与改图、`applyWorkflow`（FluxGuidance、`TextEncodeQwenImage21`）、`applyEditWorkflow`（填 LoadImage / 裁剪 / 原工作流不变）、假 ComfyUI 服务端全流程（`/upload/image`、1 张 / 2 张参考图、超上限拒绝、未配编辑工作流 501、自定义工作流、工作流拒绝、离线）、OpenAI 兼容（b64_json、鉴权头、未配置错误、`/images/edits` multipart 单图 / 多图字段）。
-- `npm --prefix server test` 共 35 组（2026-12-30 社区官方预设 / 搜索 / 定时发布增强后刷新）；`npm run typecheck`、`npm run web:build` 通过。
+- `npm --prefix server test` 共 37 组（2026-12-30 社区官方预设 / 搜索 / 定时发布与梗百科完成后刷新）；`npm run typecheck`、`npm run web:build` 通过。
 
 ## 四、本地 ComfyUI 使用与配置
 
@@ -154,7 +154,7 @@
 
 ## 七、验证记录与已知问题
 
-- 已通过：`npm run typecheck`、`npm run web:build`、`npm --prefix server test`（35 组）。
+- 已通过：`npm run typecheck`、`npm run web:build`、`npm --prefix server test`（37 组）。
 - 网页版 mock 实测：文生 4 张 → 去白底 / 白描边 → 入库（`AI_speechlessca_1.png`）；改图：上传参考图 → 情绪改图「震惊」→ 生成 1 张 → 入库 → 存角色卡。
 - 真 ComfyUI 实测：见第四节耗时表；1 张参考图改表情、2 张参考图替换角色、中文提示词均正常。
 - 已修复：窄窗口下 AI 工坊弹窗过宽被裁切（改为 `min(880px, calc(100vw - 32px))`）；隐藏 file input 被全局样式顶出来（`display:none !important` + 内联样式）。

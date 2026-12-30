@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   BadgeCheck,
   Bell,
+  BookOpen,
   BellOff,
   BellRing,
   CalendarClock,
@@ -149,6 +150,9 @@ import CommunityAssetPicker from './CommunityAssetPicker'
 
 type Props = {
   onOpenProfile: () => void
+  onOpenWiki?: (params: { query?: string; entryId?: string; tag?: string }) => void
+  openPostId?: string | null
+  onOpenPostHandled?: () => void
 }
 
 function formatWhen(value: number): string {
@@ -448,7 +452,12 @@ function ImageLightbox({
   )
 }
 
-export default function CommunityPage({ onOpenProfile }: Props) {
+export default function CommunityPage({
+  onOpenProfile,
+  onOpenWiki,
+  openPostId,
+  onOpenPostHandled
+}: Props) {
   const cloudSession = useLibrary((state) => state.cloudSession)
   const assets = useLibrary((state) => state.assets)
   const collections = useLibrary((state) => state.collections)
@@ -737,6 +746,15 @@ export default function CommunityPage({ onOpenProfile }: Props) {
     // 只在进入社区或账号切换时加载首屏
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cloudSession?.server, cloudSession?.user.id])
+
+  useEffect(() => {
+    if (!cloudSession || !openPostId) return
+    const postId = openPostId
+    onOpenPostHandled?.()
+    void openPost(postId)
+    // 从梗百科等页面跳转过来时直接打开指定帖子
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openPostId, cloudSession?.server, cloudSession?.token, cloudSession?.user.id])
 
   useEffect(() => {
     if (feedTab === 'admin' && isAdmin) {
@@ -3824,6 +3842,17 @@ export default function CommunityPage({ onOpenProfile }: Props) {
             <div className="community-detail-actions">
               {post.status !== 'draft' && post.status !== 'scheduled' && (
                 <>
+                  {onOpenWiki && (
+                    <button
+                      className="community-action"
+                      type="button"
+                      title="在梗百科中查找或创建相关词条"
+                      onClick={() => onOpenWiki({ query: post.title })}
+                    >
+                      <BookOpen size={15} />
+                      查看词条
+                    </button>
+                  )}
                   <button
                     className="community-action"
                     type="button"

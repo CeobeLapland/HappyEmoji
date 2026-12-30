@@ -6,6 +6,7 @@ import { openApiSpec, renderDocsHtml } from './openapi.js'
 import { registerAuthRoutes } from './routes/auth.js'
 import { registerSyncRoutes } from './routes/sync.js'
 import { registerCommunityRoutes } from './routes/community.js'
+import { registerWikiRoutes } from './routes/wiki.js'
 import { registerNotificationRoutes } from './routes/notifications.js'
 import { registerAiRoutes } from './routes/ai.js'
 import { registerAdminRoutes } from './routes/admin.js'
@@ -49,6 +50,7 @@ export async function buildApp(
   registerAuthRoutes(app)
   registerSyncRoutes(app)
   registerCommunityRoutes(app)
+  registerWikiRoutes(app)
   registerNotificationRoutes(app)
   registerAiRoutes(app)
   registerAdminRoutes(app)

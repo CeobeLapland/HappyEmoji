@@ -1049,6 +1049,7 @@ export function deletePostRows(post: PostRow): void {
   db.prepare('DELETE FROM post_likes WHERE post_id = ?').run(post.id)
   db.prepare('DELETE FROM post_favorites WHERE post_id = ?').run(post.id)
   db.prepare('DELETE FROM post_views WHERE post_id = ?').run(post.id)
+  db.prepare('DELETE FROM wiki_entry_posts WHERE post_id = ?').run(post.id)
   db.prepare(
     'DELETE FROM comment_likes WHERE comment_id IN (SELECT id FROM comments WHERE post_id = ?)'
   ).run(post.id)

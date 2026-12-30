@@ -143,6 +143,7 @@ export function publicUser(user: UserRow): {
   role: string
   avatar: string
   bio: string
+  official: boolean
   createdAt: number
 } {
   return {
@@ -152,6 +153,7 @@ export function publicUser(user: UserRow): {
     role: user.role,
     avatar: user.avatar ?? '',
     bio: user.bio ?? '',
+    official: Number(user.official ?? 0) === 1,
     createdAt: Number(user.created_at)
   }
 }
