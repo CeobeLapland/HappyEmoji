@@ -38,12 +38,14 @@ export type AssetMeta = {
   note?: string
   ocrText?: string
   collectionIds?: string[]
+  manualOrder?: number
 }
 
 export type CollectionMeta = {
   id: string
   name: string
   createdAt: number
+  parentId?: string | null
 }
 
 export type TombstoneMeta = {
@@ -77,13 +79,15 @@ export const assetSchema = z.object({
   tags: z.array(z.string().max(80)).max(200).optional(),
   note: z.string().max(20000).optional(),
   ocrText: z.string().max(20000).optional(),
-  collectionIds: z.array(z.string().max(80)).max(200).optional()
+  collectionIds: z.array(z.string().max(80)).max(200).optional(),
+  manualOrder: z.number().optional()
 })
 
 export const collectionSchema = z.object({
   id: z.string().min(1).max(80),
   name: z.string().min(1).max(120),
-  createdAt: z.number().int().nonnegative()
+  createdAt: z.number().int().nonnegative(),
+  parentId: z.union([z.string().max(80), z.null()]).optional()
 })
 
 export const tombstoneSchema = z.object({
@@ -336,7 +340,11 @@ export function metadataChanged(current: AssetRow, meta: AssetMeta): boolean {
     current.note !== (meta.note ?? '') ||
     current.ocr_text !==
       (typeof meta.ocrText === 'string' ? meta.ocrText : current.ocr_text) ||
-    current.collection_ids !== JSON.stringify(meta.collectionIds ?? [])
+    current.collection_ids !== JSON.stringify(meta.collectionIds ?? []) ||
+    (current.manual_order === null || current.manual_order === undefined
+      ? null
+      : Number(current.manual_order)) !==
+      (typeof meta.manualOrder === 'number' ? meta.manualOrder : null)
   )
 }
 
@@ -365,7 +373,11 @@ export function rowToAsset(row: AssetRow): AssetMeta {
     tags: parseStringArray(row.tags),
     note: row.note ?? '',
     ocrText: row.ocr_text || undefined,
-    collectionIds: parseStringArray(row.collection_ids)
+    collectionIds: parseStringArray(row.collection_ids),
+    manualOrder:
+      row.manual_order === null || row.manual_order === undefined
+        ? undefined
+        : Number(row.manual_order)
   }
 }
 
@@ -373,7 +385,8 @@ export function rowToCollection(row: CollectionRow): CollectionMeta {
   return {
     id: row.id,
     name: row.name,
-    createdAt: Number(row.created_at)
+    createdAt: Number(row.created_at),
+    parentId: row.parent_id ? row.parent_id : null
   }
 }
 

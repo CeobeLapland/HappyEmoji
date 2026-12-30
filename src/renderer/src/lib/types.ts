@@ -4,6 +4,7 @@ export type Collection = {
   id: string
   name: string
   createdAt: number
+  parentId?: string | null
 }
 
 export type Asset = {
@@ -25,6 +26,7 @@ export type Asset = {
   useCount?: number
   lastUsedAt?: number
   phash?: string
+  manualOrder?: number
   deletedAt?: number
 }
 
@@ -35,6 +37,7 @@ export type ConflictAssetMeta = {
   note: string
   ocrText?: string
   collectionIds: string[]
+  manualOrder?: number
   updatedAt: number
 }
 

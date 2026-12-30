@@ -79,6 +79,7 @@ export type AssetRow = {
   note: string
   ocr_text: string
   collection_ids: string
+  manual_order: number | null
   created_at: number
   updated_at: number
   deleted_at: number | null
@@ -89,6 +90,7 @@ export type CollectionRow = {
   id: string
   user_id: string
   name: string
+  parent_id: string
   created_at: number
   rev: number
 }
@@ -219,6 +221,7 @@ db.exec(`
     note TEXT NOT NULL DEFAULT '',
     ocr_text TEXT NOT NULL DEFAULT '',
     collection_ids TEXT NOT NULL DEFAULT '[]',
+    manual_order REAL,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
     deleted_at INTEGER,
@@ -234,6 +237,7 @@ db.exec(`
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL,
     name TEXT NOT NULL,
+    parent_id TEXT NOT NULL DEFAULT '',
     created_at INTEGER NOT NULL,
     rev INTEGER NOT NULL
   );
@@ -416,6 +420,16 @@ db.exec(`
 const assetColumns = db.prepare('PRAGMA table_info(assets)').all() as { name: string }[]
 if (!assetColumns.some((column) => column.name === 'ocr_text')) {
   db.exec("ALTER TABLE assets ADD COLUMN ocr_text TEXT NOT NULL DEFAULT ''")
+}
+if (!assetColumns.some((column) => column.name === 'manual_order')) {
+  db.exec('ALTER TABLE assets ADD COLUMN manual_order REAL')
+}
+
+const collectionColumns = db.prepare('PRAGMA table_info(collections)').all() as {
+  name: string
+}[]
+if (!collectionColumns.some((column) => column.name === 'parent_id')) {
+  db.exec("ALTER TABLE collections ADD COLUMN parent_id TEXT NOT NULL DEFAULT ''")
 }
 
 const postColumns = db.prepare('PRAGMA table_info(posts)').all() as { name: string }[]

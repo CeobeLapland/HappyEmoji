@@ -205,20 +205,21 @@ export function registerSyncRoutes(app: FastifyInstance): void {
         `UPDATE assets SET
            name = ?, type = ?, format = ?, width = ?, height = ?, bytes = ?,
            favorite = ?, tags = ?, note = ?, ocr_text = COALESCE(?, ocr_text), collection_ids = ?,
-           created_at = ?, updated_at = ?, deleted_at = NULL, rev = ?
+           manual_order = ?, created_at = ?, updated_at = ?, deleted_at = NULL, rev = ?
          WHERE user_id = ? AND hash = ?`
       )
       const insertAsset = db.prepare(
         `INSERT INTO assets (
            id, user_id, hash, name, type, format, width, height, bytes,
-           favorite, tags, note, ocr_text, collection_ids, created_at, updated_at, deleted_at, rev
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`
+           favorite, tags, note, ocr_text, collection_ids, manual_order,
+           created_at, updated_at, deleted_at, rev
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`
       )
       const updateCollection = db.prepare(
-        'UPDATE collections SET name = ?, rev = ? WHERE id = ? AND user_id = ?'
+        'UPDATE collections SET name = ?, parent_id = ?, rev = ? WHERE id = ? AND user_id = ?'
       )
       const insertCollection = db.prepare(
-        'INSERT INTO collections (id, user_id, name, created_at, rev) VALUES (?, ?, ?, ?, ?)'
+        'INSERT INTO collections (id, user_id, name, parent_id, created_at, rev) VALUES (?, ?, ?, ?, ?, ?)'
       )
 
       for (const tombstone of patch.tombstones) {
@@ -274,6 +275,8 @@ export function registerSyncRoutes(app: FastifyInstance): void {
           const ocrText = typeof meta.ocrText === 'string' ? meta.ocrText : current.ocr_text
           const tagsJson = JSON.stringify(meta.tags ?? [])
           const collectionIdsJson = JSON.stringify(meta.collectionIds ?? [])
+          const manualOrder =
+            typeof meta.manualOrder === 'number' ? meta.manualOrder : current.manual_order ?? null
           updateAsset.run(
             meta.name,
             meta.type,
@@ -286,6 +289,7 @@ export function registerSyncRoutes(app: FastifyInstance): void {
             meta.note ?? '',
             typeof meta.ocrText === 'string' ? meta.ocrText : null,
             collectionIdsJson,
+            manualOrder,
             meta.createdAt,
             remoteStamp,
             rev,
@@ -307,6 +311,7 @@ export function registerSyncRoutes(app: FastifyInstance): void {
             note: meta.note ?? '',
             ocr_text: ocrText,
             collection_ids: collectionIdsJson,
+            manual_order: manualOrder,
             created_at: meta.createdAt,
             updated_at: remoteStamp,
             deleted_at: null,
@@ -330,6 +335,7 @@ export function registerSyncRoutes(app: FastifyInstance): void {
         const tagsJson = JSON.stringify(meta.tags ?? [])
         const collectionIdsJson = JSON.stringify(meta.collectionIds ?? [])
         const ocrText = meta.ocrText ?? ''
+        const manualOrder = typeof meta.manualOrder === 'number' ? meta.manualOrder : null
         insertAsset.run(
           id,
           userId,
@@ -345,6 +351,7 @@ export function registerSyncRoutes(app: FastifyInstance): void {
           meta.note ?? '',
           ocrText,
           collectionIdsJson,
+          manualOrder,
           meta.createdAt,
           remoteStamp,
           rev
@@ -366,6 +373,7 @@ export function registerSyncRoutes(app: FastifyInstance): void {
           note: meta.note ?? '',
           ocr_text: ocrText,
           collection_ids: collectionIdsJson,
+          manual_order: manualOrder,
           created_at: meta.createdAt,
           updated_at: remoteStamp,
           deleted_at: null,
@@ -375,23 +383,27 @@ export function registerSyncRoutes(app: FastifyInstance): void {
       }
 
       for (const meta of patch.collections) {
+        const parentId =
+          typeof meta.parentId === 'string' ? meta.parentId.trim().slice(0, 80) : ''
         const existing = collectionsById.get(meta.id)
         if (existing) {
-          if (existing.name !== meta.name) {
+          if (existing.name !== meta.name || (existing.parent_id ?? '') !== parentId) {
             const rev = revOf()
-            updateCollection.run(meta.name, rev, meta.id, userId)
+            updateCollection.run(meta.name, parentId, rev, meta.id, userId)
             existing.name = meta.name
+            existing.parent_id = parentId
             existing.rev = rev
             collections += 1
           }
           continue
         }
         const rev = revOf()
-        insertCollection.run(meta.id, userId, meta.name, meta.createdAt, rev)
+        insertCollection.run(meta.id, userId, meta.name, parentId, meta.createdAt, rev)
         collectionsById.set(meta.id, {
           id: meta.id,
           user_id: userId,
           name: meta.name,
+          parent_id: parentId,
           created_at: meta.createdAt,
           rev
         })

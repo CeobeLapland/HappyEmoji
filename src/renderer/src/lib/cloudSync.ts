@@ -80,15 +80,22 @@ function toLanMeta(asset: Asset): LanAssetMeta {
     tags: asset.tags,
     note: asset.note,
     ocrText: asset.ocrText,
-    collectionIds: asset.collectionIds
+    collectionIds: asset.collectionIds,
+    manualOrder: asset.manualOrder
   }
 }
 
-function toLanCollection(collection: { id: string; name: string; createdAt: number }): LanCollectionMeta {
+function toLanCollection(collection: {
+  id: string
+  name: string
+  createdAt: number
+  parentId?: string | null
+}): LanCollectionMeta {
   return {
     id: collection.id,
     name: collection.name,
-    createdAt: collection.createdAt
+    createdAt: collection.createdAt,
+    parentId: collection.parentId ?? null
   }
 }
 
@@ -218,7 +225,9 @@ export async function syncCloud(
         tags: Array.isArray(remote.tags) ? remote.tags : [],
         note: typeof remote.note === 'string' ? remote.note : '',
         ocrText: typeof remote.ocrText === 'string' ? remote.ocrText : undefined,
-        collectionIds
+        collectionIds,
+        manualOrder:
+          typeof remote.manualOrder === 'number' ? remote.manualOrder : undefined
       }
 
       await saveAsset(asset, original, decoded.thumb)

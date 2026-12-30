@@ -2083,6 +2083,111 @@ test('分享页 SEO、二维码与预设包元数据', async () => {
   await api(`/api/posts/${postId}`, { method: 'DELETE', token: state.alice.token })
 })
 
+test('合集父子层级与手动顺序：同步清单与元数据更新', async () => {
+  const registered = await api('/api/auth/register', {
+    method: 'POST',
+    json: { username: 'tree_user', password: 'tree-pass-123' },
+    ip: '10.12.0.1'
+  })
+  assert.equal(registered.status, 200)
+  const token = registered.body.token
+  const now = Date.now()
+  const created = await api('/api/sync/metadata', {
+    method: 'POST',
+    token,
+    json: {
+      assets: [],
+      collections: [
+        { id: 'tree-root', name: '猫猫', createdAt: now, parentId: null },
+        { id: 'tree-child', name: '震惊', createdAt: now + 1, parentId: 'tree-root' }
+      ],
+      tombstones: []
+    }
+  })
+  assert.equal(created.status, 200)
+  assert.equal(created.body.collections, 2)
+  const manifest = await api('/api/sync/manifest?since=0', { token })
+  assert.equal(manifest.status, 200)
+  assert.equal(manifest.body.collections.length, 2)
+  const root = manifest.body.collections.find((item) => item.id === 'tree-root')
+  const child = manifest.body.collections.find((item) => item.id === 'tree-child')
+  assert.equal(root.parentId, null)
+  assert.equal(child.parentId, 'tree-root')
+
+  // 把子合集移到顶层并改名；重复提交相同内容不重复计变更
+  const moved = await api('/api/sync/metadata', {
+    method: 'POST',
+    token,
+    json: {
+      assets: [],
+      collections: [{ id: 'tree-child', name: '震惊合集', createdAt: now + 1, parentId: null }],
+      tombstones: []
+    }
+  })
+  assert.equal(moved.status, 200)
+  assert.equal(moved.body.collections, 1)
+  const after = await api('/api/sync/manifest?since=0', { token })
+  const movedChild = after.body.collections.find((item) => item.id === 'tree-child')
+  assert.equal(movedChild.name, '震惊合集')
+  assert.equal(movedChild.parentId, null)
+  const same = await api('/api/sync/metadata', {
+    method: 'POST',
+    token,
+    json: {
+      assets: [],
+      collections: [{ id: 'tree-child', name: '震惊合集', createdAt: now + 1, parentId: null }],
+      tombstones: []
+    }
+  })
+  assert.equal(same.status, 200)
+  assert.equal(same.body.collections, 0)
+
+  // 资产手动顺序：随元数据同步、进入清单，并能被后续更新覆盖
+  const orderHash = await uploadAssetFor(token, 'order', 'tree-owner')
+  const beforeOrder = await api('/api/sync/manifest?since=0', { token })
+  const orderAsset = beforeOrder.body.assets.find((item) => item.hash === orderHash)
+  assert.ok(orderAsset)
+  assert.equal(orderAsset.manualOrder, undefined)
+  const setOrder = await api('/api/sync/metadata', {
+    method: 'POST',
+    token,
+    json: {
+      assets: [{ ...orderAsset, manualOrder: 2048, updatedAt: orderAsset.updatedAt + 1000 }],
+      collections: [],
+      tombstones: []
+    }
+  })
+  assert.equal(setOrder.status, 200)
+  assert.equal(setOrder.body.updated, 1)
+  const afterOrder = await api('/api/sync/manifest?since=0', { token })
+  assert.equal(
+    afterOrder.body.assets.find((item) => item.hash === orderHash).manualOrder,
+    2048
+  )
+  const moveOrder = await api('/api/sync/metadata', {
+    method: 'POST',
+    token,
+    json: {
+      assets: [
+        {
+          ...orderAsset,
+          manualOrder: 512,
+          updatedAt: orderAsset.updatedAt + 2000
+        }
+      ],
+      collections: [],
+      tombstones: []
+    }
+  })
+  assert.equal(moveOrder.status, 200)
+  assert.equal(moveOrder.body.updated, 1)
+  const finalOrder = await api('/api/sync/manifest?since=0', { token })
+  assert.equal(
+    finalOrder.body.assets.find((item) => item.hash === orderHash).manualOrder,
+    512
+  )
+})
+
 test('梗百科：新建、搜索、筛选、关联帖子与修订历史', async () => {
   const postCreated = await api('/api/posts', {
     method: 'POST',

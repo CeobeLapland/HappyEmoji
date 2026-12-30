@@ -11,6 +11,8 @@ export function tombstoneStamp(tombstone: { deletedAt: number }): number {
 }
 
 export function metadataDiffers(local: Asset, remote: LanAssetMeta): boolean {
+  const localOrder = typeof local.manualOrder === 'number' ? local.manualOrder : null
+  const remoteOrder = typeof remote.manualOrder === 'number' ? remote.manualOrder : null
   return (
     local.name !== remote.name ||
     Boolean(local.favorite) !== Boolean(remote.favorite) ||
@@ -18,7 +20,8 @@ export function metadataDiffers(local: Asset, remote: LanAssetMeta): boolean {
     (local.note ?? '') !== (remote.note ?? '') ||
     (local.ocrText ?? '') !== (remote.ocrText ?? '') ||
     (local.collectionIds ?? []).join('\u0000') !==
-      (remote.collectionIds ?? []).join('\u0000')
+      (remote.collectionIds ?? []).join('\u0000') ||
+    localOrder !== remoteOrder
   )
 }
 
@@ -30,6 +33,7 @@ export function conflictMetaFromAsset(asset: Asset): ConflictAssetMeta {
     note: asset.note ?? '',
     ocrText: asset.ocrText,
     collectionIds: asset.collectionIds ?? [],
+    manualOrder: asset.manualOrder,
     updatedAt: assetStamp(asset)
   }
 }
@@ -42,6 +46,7 @@ export function conflictMetaFromRemote(remote: LanAssetMeta): ConflictAssetMeta 
     note: remote.note ?? '',
     ocrText: remote.ocrText,
     collectionIds: remote.collectionIds ?? [],
+    manualOrder: remote.manualOrder,
     updatedAt: assetStamp(remote)
   }
 }

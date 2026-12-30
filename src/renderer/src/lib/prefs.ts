@@ -183,9 +183,44 @@ export const LIST_COLUMN_WIDTH_LIMITS: Record<
 
 const LIST_HIDDEN_COLUMNS_KEY = 'happyemoji:list-hidden-columns'
 const LIST_COLUMN_WIDTHS_KEY = 'happyemoji:list-column-widths'
+const LIST_COLUMN_ORDER_KEY = 'happyemoji:list-column-order'
 
 const LIST_COLUMN_KEYS = LIST_COLUMN_OPTIONS.map((option) => option.key)
 const LIST_COLUMN_WIDTH_KEYS: ListColumnWidthKey[] = ['name', ...LIST_COLUMN_KEYS]
+
+export function readListColumnOrder(): ListColumnWidthKey[] {
+  const fallback = [...LIST_COLUMN_WIDTH_KEYS]
+  try {
+    const raw = window.localStorage.getItem(LIST_COLUMN_ORDER_KEY)
+    if (!raw) return fallback
+    const parsed: unknown = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return fallback
+    const order: ListColumnWidthKey[] = []
+    for (const item of parsed) {
+      if (
+        typeof item === 'string' &&
+        LIST_COLUMN_WIDTH_KEYS.includes(item as ListColumnWidthKey) &&
+        !order.includes(item as ListColumnWidthKey)
+      ) {
+        order.push(item as ListColumnWidthKey)
+      }
+    }
+    for (const key of fallback) {
+      if (!order.includes(key)) order.push(key)
+    }
+    return order
+  } catch {
+    return fallback
+  }
+}
+
+export function saveListColumnOrder(order: ListColumnWidthKey[]): void {
+  try {
+    window.localStorage.setItem(LIST_COLUMN_ORDER_KEY, JSON.stringify(order))
+  } catch {
+    // localStorage 写满时忽略，仅本次会话生效
+  }
+}
 
 export function readHiddenListColumns(): ListColumnKey[] {
   try {
@@ -273,6 +308,18 @@ export function readShowCardName(): boolean {
 
 export function saveShowCardName(value: boolean): void {
   window.localStorage.setItem(SHOW_CARD_NAME_KEY, value ? '1' : '0')
+}
+
+export type CollectionTreeMode = 'tree' | 'flat'
+
+const COLLECTION_TREE_MODE_KEY = 'happyemoji:collection-tree-mode'
+
+export function readCollectionTreeMode(): CollectionTreeMode {
+  return window.localStorage.getItem(COLLECTION_TREE_MODE_KEY) === 'flat' ? 'flat' : 'tree'
+}
+
+export function saveCollectionTreeMode(value: CollectionTreeMode): void {
+  window.localStorage.setItem(COLLECTION_TREE_MODE_KEY, value)
 }
 
 export function readDefaultExportPreset(): ExportPreset {

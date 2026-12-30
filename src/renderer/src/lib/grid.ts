@@ -1,3 +1,4 @@
+import { sortByManualOrderFallback } from './manualOrder'
 import type { Asset } from './types'
 
 export const GRID_GAP = 12
@@ -38,25 +39,12 @@ function assetArea(asset: Asset): number {
 export function sortAssets(
   assets: Asset[],
   sort: SortKey,
-  manualOrder: string[] = [],
   dir: SortDir = defaultSortDir(sort)
 ): Asset[] {
   const items = [...assets]
 
   if (sort === 'manual') {
-    const index = new Map<string, number>()
-    manualOrder.forEach((id, position) => {
-      if (!index.has(id)) index.set(id, position)
-    })
-    const fallback = items.sort((a, b) => sortTime(b) - sortTime(a))
-    return fallback.sort((a, b) => {
-      const aIndex = index.get(a.id)
-      const bIndex = index.get(b.id)
-      if (aIndex !== undefined && bIndex !== undefined) return aIndex - bIndex
-      if (aIndex !== undefined) return -1
-      if (bIndex !== undefined) return 1
-      return 0
-    })
+    return sortByManualOrderFallback(items)
   }
 
   let sorted: Asset[]

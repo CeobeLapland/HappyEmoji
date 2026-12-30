@@ -75,12 +75,14 @@ export type LanAssetMeta = {
   note?: string
   ocrText?: string
   collectionIds?: string[]
+  manualOrder?: number
 }
 
 export type LanCollectionMeta = {
   id: string
   name: string
   createdAt: number
+  parentId?: string | null
 }
 
 export type LanTombstone = {

@@ -8,12 +8,14 @@ import {
   type MouseEvent,
   type PointerEvent as ReactPointerEvent
 } from 'react'
-import { ChevronDown, ChevronUp, Star } from 'lucide-react'
+import { ChevronDown, ChevronUp, GripVertical, Star } from 'lucide-react'
 import { Thumb } from './AssetGrid'
 import type { SortDir, SortKey } from '../lib/grid'
 import {
   LIST_COLUMN_WIDTH_LIMITS,
+  readListColumnOrder,
   readListColumnWidths,
+  saveListColumnOrder,
   saveListColumnWidths,
   type ListColumnKey,
   type ListColumnWidthKey,
@@ -114,12 +116,39 @@ export default function AssetList({
   const frameRef = useRef(0)
   const [widths, setWidths] = useState<ListColumnWidths>(() => readListColumnWidths())
   const widthsRef = useRef(widths)
+  const [columnOrder, setColumnOrder] = useState<ListColumnWidthKey[]>(() => readListColumnOrder())
+  const [draggingColumn, setDraggingColumn] = useState<ListColumnWidthKey | null>(null)
+  const [columnDrop, setColumnDrop] = useState<{
+    key: ListColumnWidthKey
+    side: 'before' | 'after'
+  } | null>(null)
 
   useEffect(() => {
     widthsRef.current = widths
   }, [widths])
 
   const hiddenSet = useMemo(() => new Set(hiddenColumns), [hiddenColumns])
+  const visibleColumns = useMemo(
+    () => columnOrder.filter((key) => key === 'name' || !hiddenSet.has(key)),
+    [columnOrder, hiddenSet]
+  )
+
+  function moveColumn(
+    dragged: ListColumnWidthKey,
+    target: ListColumnWidthKey,
+    side: 'before' | 'after'
+  ): void {
+    if (dragged === target) return
+    setColumnOrder((current) => {
+      const rest = current.filter((key) => key !== dragged)
+      const targetIndex = rest.indexOf(target)
+      if (targetIndex < 0) return current
+      const next = [...rest]
+      next.splice(side === 'after' ? targetIndex + 1 : targetIndex, 0, dragged)
+      saveListColumnOrder(next)
+      return next
+    })
+  }
 
   const columnStyle = useMemo(() => {
     const style: Record<string, string> = {}
@@ -252,60 +281,178 @@ export default function AssetList({
     )
   }
 
+  function headerCellContent(key: ListColumnWidthKey) {
+    switch (key) {
+      case 'name':
+        return sortButton('名称', 'name', sort === 'name')
+      case 'tags':
+        return '标签'
+      case 'collections':
+        return '合集'
+      case 'dims':
+        return sortButton('尺寸', 'dims', sort === 'dims')
+      case 'size':
+        return sortButton('体积', 'size', sort === 'size')
+      case 'format':
+        return '格式'
+      case 'date':
+        return sortButton(
+          inTrash ? '删除时间' : '入库时间',
+          'newest',
+          sort === 'newest' || sort === 'oldest'
+        )
+      case 'uses':
+        return sortButton('使用', 'used', sort === 'used')
+      default:
+        return null
+    }
+  }
+
+  function renderHeaderCell(key: ListColumnWidthKey) {
+    const dropSide = columnDrop?.key === key ? columnDrop.side : null
+    return (
+      <span
+        key={key}
+        className={`list-col-${key} ${draggingColumn === key ? 'col-dragging' : ''} ${
+          dropSide ? `col-drop-${dropSide}` : ''
+        }`}
+        onDragOver={(event) => {
+          if (!draggingColumn || draggingColumn === key) return
+          event.preventDefault()
+          const rect = event.currentTarget.getBoundingClientRect()
+          const side = event.clientX >= rect.left + rect.width / 2 ? 'after' : 'before'
+          setColumnDrop({ key, side })
+        }}
+        onDragLeave={(event) => {
+          const related = event.relatedTarget
+          if (related instanceof Node && event.currentTarget.contains(related)) return
+          setColumnDrop((current) => (current?.key === key ? null : current))
+        }}
+        onDrop={(event) => {
+          if (!draggingColumn) return
+          event.preventDefault()
+          const rect = event.currentTarget.getBoundingClientRect()
+          const side = event.clientX >= rect.left + rect.width / 2 ? 'after' : 'before'
+          moveColumn(
+            draggingColumn,
+            key,
+            columnDrop?.key === key ? columnDrop.side : side
+          )
+          setDraggingColumn(null)
+          setColumnDrop(null)
+        }}
+      >
+        <span
+          className="list-col-drag"
+          draggable
+          title="拖动调整列顺序"
+          onDragStart={(event) => {
+            event.stopPropagation()
+            event.dataTransfer.setData('text/plain', key)
+            event.dataTransfer.effectAllowed = 'move'
+            setDraggingColumn(key)
+            setColumnDrop(null)
+          }}
+          onDragEnd={() => {
+            setDraggingColumn(null)
+            setColumnDrop(null)
+          }}
+        >
+          <GripVertical size={11} />
+        </span>
+        {headerCellContent(key)}
+        {resizer(key)}
+      </span>
+    )
+  }
+
+  function renderRowCell(key: ListColumnWidthKey, asset: Asset, collectionLabels: string[]) {
+    if (key === 'name') {
+      return (
+        <span className="list-col-name list-name" key={key}>
+          <span className="list-name-text">{asset.name}</span>
+          {asset.favorite && (
+            <Star className="list-star" size={12} fill="currentColor" />
+          )}
+        </span>
+      )
+    }
+    const assetTags = asset.tags ?? []
+    if (key === 'tags') {
+      return (
+        <span className="list-col-tags list-chips" key={key}>
+          {assetTags.length > 0 ? (
+            <>
+              {assetTags.slice(0, 2).map((tag) => (
+                <em key={tag}>{tag}</em>
+              ))}
+              {assetTags.length > 2 && <i>+{assetTags.length - 2}</i>}
+            </>
+          ) : (
+            <span className="list-empty">—</span>
+          )}
+        </span>
+      )
+    }
+    if (key === 'collections') {
+      return (
+        <span className="list-col-collections list-chips" key={key}>
+          {collectionLabels.length > 0 ? (
+            <>
+              {collectionLabels.slice(0, 1).map((name) => (
+                <em key={name}>{name}</em>
+              ))}
+              {collectionLabels.length > 1 && <i>+{collectionLabels.length - 1}</i>}
+            </>
+          ) : (
+            <span className="list-empty">—</span>
+          )}
+        </span>
+      )
+    }
+    if (key === 'dims') {
+      return (
+        <span className="list-col-dims list-muted" key={key}>
+          {asset.width}×{asset.height}
+        </span>
+      )
+    }
+    if (key === 'size') {
+      return (
+        <span className="list-col-size list-muted" key={key}>
+          {formatBytes(asset.bytes)}
+        </span>
+      )
+    }
+    if (key === 'format') {
+      return (
+        <span className="list-col-format list-muted" key={key}>
+          {formatLabel(asset.format)}
+        </span>
+      )
+    }
+    if (key === 'date') {
+      return (
+        <span className="list-col-date list-muted" key={key}>
+          {formatShortDate(asset.deletedAt ?? asset.createdAt)}
+        </span>
+      )
+    }
+    if (key === 'uses') {
+      return (
+        <span className="list-col-uses list-muted" key={key}>
+          {asset.useCount ?? 0}
+        </span>
+      )
+    }
+    return null
+  }
+
   return (
     <div className="list-wrap" style={columnStyle}>
       <div className="list-header" role="row">
         <span className="list-col-thumb" aria-hidden="true" />
-        <span className="list-col-name">
-          {sortButton('名称', 'name', sort === 'name')}
-          {resizer('name')}
-        </span>
-        {!hiddenSet.has('tags') && (
-          <span className="list-col-tags">
-            标签
-            {resizer('tags')}
-          </span>
-        )}
-        {!hiddenSet.has('collections') && (
-          <span className="list-col-collections">
-            合集
-            {resizer('collections')}
-          </span>
-        )}
-        {!hiddenSet.has('dims') && (
-          <span className="list-col-dims">
-            {sortButton('尺寸', 'dims', sort === 'dims')}
-            {resizer('dims')}
-          </span>
-        )}
-        {!hiddenSet.has('size') && (
-          <span className="list-col-size">
-            {sortButton('体积', 'size', sort === 'size')}
-            {resizer('size')}
-          </span>
-        )}
-        {!hiddenSet.has('format') && (
-          <span className="list-col-format">
-            格式
-            {resizer('format')}
-          </span>
-        )}
-        {!hiddenSet.has('date') && (
-          <span className="list-col-date">
-            {sortButton(
-              inTrash ? '删除时间' : '入库时间',
-              'newest',
-              sort === 'newest' || sort === 'oldest'
-            )}
-            {resizer('date')}
-          </span>
-        )}
-        {!hiddenSet.has('uses') && (
-          <span className="list-col-uses">
-            {sortButton('使用', 'used', sort === 'used')}
-            {resizer('uses')}
-          </span>
-        )}
+        {visibleColumns.map((key) => renderHeaderCell(key))}
         <span className="list-filler" aria-hidden="true" />
       </div>
       <div
@@ -319,7 +466,6 @@ export default function AssetList({
             const index = startIndex + offset
             const checked = selectedIds.includes(asset.id)
             const selected = selectMode ? checked : selectedId === asset.id
-            const assetTags = asset.tags ?? []
             const collectionLabels = (asset.collectionIds ?? [])
               .map((id) => collectionMap.get(id))
               .filter((name): name is string => Boolean(name))
@@ -379,59 +525,7 @@ export default function AssetList({
                     )}
                   </span>
                 </span>
-                <span className="list-col-name list-name">
-                  <span className="list-name-text">{asset.name}</span>
-                  {asset.favorite && (
-                    <Star className="list-star" size={12} fill="currentColor" />
-                  )}
-                </span>
-                {!hiddenSet.has('tags') && (
-                  <span className="list-col-tags list-chips">
-                    {assetTags.length > 0 ? (
-                      <>
-                        {assetTags.slice(0, 2).map((tag) => (
-                          <em key={tag}>{tag}</em>
-                        ))}
-                        {assetTags.length > 2 && <i>+{assetTags.length - 2}</i>}
-                      </>
-                    ) : (
-                      <span className="list-empty">—</span>
-                    )}
-                  </span>
-                )}
-                {!hiddenSet.has('collections') && (
-                  <span className="list-col-collections list-chips">
-                    {collectionLabels.length > 0 ? (
-                      <>
-                        {collectionLabels.slice(0, 1).map((name) => (
-                          <em key={name}>{name}</em>
-                        ))}
-                        {collectionLabels.length > 1 && <i>+{collectionLabels.length - 1}</i>}
-                      </>
-                    ) : (
-                      <span className="list-empty">—</span>
-                    )}
-                  </span>
-                )}
-                {!hiddenSet.has('dims') && (
-                  <span className="list-col-dims list-muted">
-                    {asset.width}×{asset.height}
-                  </span>
-                )}
-                {!hiddenSet.has('size') && (
-                  <span className="list-col-size list-muted">{formatBytes(asset.bytes)}</span>
-                )}
-                {!hiddenSet.has('format') && (
-                  <span className="list-col-format list-muted">{formatLabel(asset.format)}</span>
-                )}
-                {!hiddenSet.has('date') && (
-                  <span className="list-col-date list-muted">
-                    {formatShortDate(asset.deletedAt ?? asset.createdAt)}
-                  </span>
-                )}
-                {!hiddenSet.has('uses') && (
-                  <span className="list-col-uses list-muted">{asset.useCount ?? 0}</span>
-                )}
+                {visibleColumns.map((key) => renderRowCell(key, asset, collectionLabels))}
                 <span className="list-filler" aria-hidden="true" />
               </button>
             )

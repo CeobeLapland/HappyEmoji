@@ -178,6 +178,17 @@ export async function saveCollection(collection: Collection): Promise<void> {
 export async function deleteCollection(id: string): Promise<void> {
   const db = await getDb()
   const tx = db.transaction(['assets', 'collections'], 'readwrite')
+  const collections = await tx.objectStore('collections').getAll()
+  const target = collections.find((item) => item.id === id)
+  const fallbackParent =
+    target?.parentId && collections.some((item) => item.id === target.parentId)
+      ? target.parentId
+      : null
+  // 删除父合集时子合集上移一级，不连带删除子合集与里面的表情
+  for (const collection of collections) {
+    if (collection.parentId !== id) continue
+    await tx.objectStore('collections').put({ ...collection, parentId: fallbackParent })
+  }
   const assets = await tx.objectStore('assets').getAll()
   for (const asset of assets) {
     const current = asset.collectionIds ?? []

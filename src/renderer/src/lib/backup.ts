@@ -111,14 +111,35 @@ export async function createManifest(): Promise<Uint8Array> {
   return strToU8(JSON.stringify(manifest))
 }
 
+function resolveCollectionParentId(
+  parentId: string | null | undefined,
+  selfId: string,
+  remoteIdToLocalId: Map<string, string>,
+  localById: Map<string, Collection>
+): string | null {
+  if (!parentId) return null
+  const mapped = remoteIdToLocalId.get(parentId) ?? (localById.has(parentId) ? parentId : null)
+  if (!mapped || mapped === selfId) return null
+  let cursor: string | null = mapped
+  const seen = new Set<string>()
+  while (cursor) {
+    if (cursor === selfId || seen.has(cursor)) return null
+    seen.add(cursor)
+    cursor = localById.get(cursor)?.parentId ?? null
+  }
+  return mapped
+}
+
 export async function applyMetadataPatch(
   patch: LanMetadataPatch,
   options: { saveConflicts?: boolean } = {}
 ): Promise<LanMetadataResult> {
   const existingCollections = await listCollections()
   const collectionByName = new Map(existingCollections.map((item) => [item.name, item]))
-  const validCollectionIds = new Set(existingCollections.map((item) => item.id))
+  const localById = new Map(existingCollections.map((item) => [item.id, item]))
+  const validCollectionIds = new Set(localById.keys())
   const collectionIdMap = new Map<string, string>()
+  const createdCollectionIds = new Set<string>()
   let collections = 0
 
   for (const collection of patch.collections ?? []) {
@@ -130,18 +151,42 @@ export async function applyMetadataPatch(
     }
 
     let id = collection.id || crypto.randomUUID()
-    if (validCollectionIds.has(id)) id = crypto.randomUUID()
+    if (localById.has(id)) id = crypto.randomUUID()
 
     const created: Collection = {
       id,
       name: collection.name,
-      createdAt: Number(collection.createdAt) || Date.now()
+      createdAt: Number(collection.createdAt) || Date.now(),
+      parentId: null
     }
     await saveCollection(created)
+    localById.set(id, created)
     validCollectionIds.add(id)
     collectionByName.set(created.name, created)
     collectionIdMap.set(collection.id, created.id)
+    createdCollectionIds.add(id)
     collections += 1
+  }
+
+  // 第二遍解析父子关系：新建合集设置父级；旧版本无 parentId 的本地合集补一次父级
+  for (const collection of patch.collections ?? []) {
+    if (!collection || !collection.name) continue
+    const localId = collectionIdMap.get(collection.id)
+    if (!localId) continue
+    const local = localById.get(localId)
+    if (!local) continue
+    const isNew = createdCollectionIds.has(localId)
+    if (!isNew && local.parentId !== undefined) continue
+    const parentId = resolveCollectionParentId(
+      collection.parentId,
+      localId,
+      collectionIdMap,
+      localById
+    )
+    if ((local.parentId ?? null) !== parentId) {
+      local.parentId = parentId
+      await saveCollection({ ...local })
+    }
   }
 
   let updated = 0
@@ -199,6 +244,8 @@ export async function applyMetadataPatch(
         note: typeof meta.note === 'string' ? meta.note : '',
         ocrText: typeof meta.ocrText === 'string' ? meta.ocrText : local.ocrText,
         collectionIds,
+        manualOrder:
+          typeof meta.manualOrder === 'number' ? meta.manualOrder : local.manualOrder,
         updatedAt: remoteStamp
       }
       delete next.deletedAt
@@ -230,6 +277,8 @@ export async function applyMetadataPatch(
       note: typeof meta.note === 'string' ? meta.note : '',
       ocrText: typeof meta.ocrText === 'string' ? meta.ocrText : local.ocrText,
       collectionIds,
+      manualOrder:
+        typeof meta.manualOrder === 'number' ? meta.manualOrder : local.manualOrder,
       updatedAt: remoteStamp
     })
     await deleteTombstone(meta.hash)
@@ -264,30 +313,56 @@ export async function restoreBackup(
 
   const existingCollections = await listCollections()
   const collectionByName = new Map(existingCollections.map((item) => [item.name, item]))
-  const validCollectionIds = new Set(existingCollections.map((item) => item.id))
+  const localById = new Map(existingCollections.map((item) => [item.id, item]))
+  const validCollectionIds = new Set(localById.keys())
   const collectionIdMap = new Map<string, string>()
+  const createdCollectionIds = new Set<string>()
   let addedCollections = 0
 
   for (const collection of manifest.collections ?? []) {
+    if (!collection || !collection.name) continue
     const existing = collectionByName.get(collection.name)
     if (existing) {
       collectionIdMap.set(collection.id, existing.id)
       continue
     }
 
-    let id = collection.id
-    if (validCollectionIds.has(id)) id = crypto.randomUUID()
+    let id = collection.id || crypto.randomUUID()
+    if (localById.has(id)) id = crypto.randomUUID()
 
     const created: Collection = {
       id,
       name: collection.name,
-      createdAt: Number(collection.createdAt) || Date.now()
+      createdAt: Number(collection.createdAt) || Date.now(),
+      parentId: null
     }
     await saveCollection(created)
+    localById.set(id, created)
     validCollectionIds.add(id)
     collectionByName.set(created.name, created)
     collectionIdMap.set(collection.id, created.id)
+    createdCollectionIds.add(id)
     addedCollections += 1
+  }
+
+  for (const collection of manifest.collections ?? []) {
+    if (!collection || !collection.name) continue
+    const localId = collectionIdMap.get(collection.id)
+    if (!localId) continue
+    const local = localById.get(localId)
+    if (!local) continue
+    const isNew = createdCollectionIds.has(localId)
+    if (!isNew && local.parentId !== undefined) continue
+    const parentId = resolveCollectionParentId(
+      collection.parentId,
+      localId,
+      collectionIdMap,
+      localById
+    )
+    if ((local.parentId ?? null) !== parentId) {
+      local.parentId = parentId
+      await saveCollection({ ...local })
+    }
   }
 
   const [activeAssets, deletedAssets] = await Promise.all([listAssets(), listDeletedAssets()])
@@ -333,6 +408,8 @@ export async function restoreBackup(
           tags: Array.isArray(meta.tags) ? meta.tags : [],
           note: typeof meta.note === 'string' ? meta.note : '',
           collectionIds,
+          manualOrder:
+            typeof meta.manualOrder === 'number' ? meta.manualOrder : existing.manualOrder,
           updatedAt: assetStamp(meta)
         }
         delete next.deletedAt
@@ -393,7 +470,8 @@ export async function restoreBackup(
         tags: Array.isArray(meta.tags) ? meta.tags : [],
         note: typeof meta.note === 'string' ? meta.note : '',
         ocrText: typeof meta.ocrText === 'string' ? meta.ocrText : undefined,
-        collectionIds
+        collectionIds,
+        manualOrder: typeof meta.manualOrder === 'number' ? meta.manualOrder : undefined
       }
       delete asset.deletedAt
 

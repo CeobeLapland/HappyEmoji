@@ -130,6 +130,7 @@ import {
   type CommunityUserSummary
 } from '../lib/community'
 import { getThumb } from '../lib/db'
+import { fetchWikiEntries } from '../lib/wiki'
 import { useLibrary } from '../lib/library'
 import {
   COMMUNITY_CARD_SIZE_MAX,
@@ -2732,6 +2733,25 @@ export default function CommunityPage({
     }
   }
 
+  async function openWikiForPost(): Promise<void> {
+    const session = cloudSession
+    if (!session || !post || !onOpenWiki) return
+    const postTitle = post.title
+    try {
+      // 帖子可能关联了多个词条，优先打开已关联词条，避免帖子标题与词条名不完全一致时搜不到
+      const linked = await fetchWikiEntries(session, { postId: post.id, limit: 5 })
+      if (linked.items.length > 0) {
+        const lower = postTitle.toLowerCase()
+        const exact = linked.items.find((item) => item.name.toLowerCase() === lower)
+        onOpenWiki({ entryId: (exact ?? linked.items[0]).id })
+        return
+      }
+    } catch {
+      // 查询关联词条失败时回退到按标题搜索
+    }
+    onOpenWiki({ query: postTitle })
+  }
+
   function openEditPost(): void {
     if (!post) return
     setEditTitle(post.title)
@@ -3846,8 +3866,8 @@ export default function CommunityPage({
                     <button
                       className="community-action"
                       type="button"
-                      title="在梗百科中查找或创建相关词条"
-                      onClick={() => onOpenWiki({ query: post.title })}
+                      title="查看关联词条；没有关联时在梗百科中按帖子标题搜索"
+                      onClick={() => void openWikiForPost()}
                     >
                       <BookOpen size={15} />
                       查看词条

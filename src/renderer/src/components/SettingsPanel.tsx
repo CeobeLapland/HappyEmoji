@@ -35,6 +35,7 @@ import {
   saveTrashLimitMb,
   saveTrashRetentionDays,
   type AutoBackupPrefs,
+  type CollectionTreeMode,
   type FontScale,
   type GalleryScope,
   type ThemeMode
@@ -45,6 +46,8 @@ type Props = {
   embedded?: boolean
   showCardName: boolean
   onShowCardNameChange: (value: boolean) => void
+  collectionTreeMode: CollectionTreeMode
+  onCollectionTreeModeChange: (value: CollectionTreeMode) => void
   onHotkeyChange: (value: string) => void
   autoCollectGallery: boolean
   onAutoCollectChange: (value: boolean) => void
@@ -83,6 +86,8 @@ export default function SettingsPanel({
   embedded = false,
   showCardName,
   onShowCardNameChange,
+  collectionTreeMode,
+  onCollectionTreeModeChange,
   onHotkeyChange,
   autoCollectGallery,
   onAutoCollectChange,
@@ -756,6 +761,30 @@ export default function SettingsPanel({
                   {option.label}
                 </button>
               ))}
+            </div>
+          </div>
+          <div className="settings-row">
+            <div>
+              <strong>合集分组样式</strong>
+              <p>
+                「树状」按父子层级展示侧边栏合集，点父合集同时筛选子合集；「平铺」恢复原来的平面合集列表，层级数据会保留。
+              </p>
+            </div>
+            <div className="settings-segment">
+              <button
+                className={collectionTreeMode === 'flat' ? 'active' : ''}
+                type="button"
+                onClick={() => onCollectionTreeModeChange('flat')}
+              >
+                平铺（原来）
+              </button>
+              <button
+                className={collectionTreeMode === 'tree' ? 'active' : ''}
+                type="button"
+                onClick={() => onCollectionTreeModeChange('tree')}
+              >
+                树状（现在）
+              </button>
             </div>
           </div>
           <div className="settings-row">

@@ -27,8 +27,19 @@ import {
   type CloudSession
 } from './cloud'
 import { syncCloud } from './cloudSync'
+import { collectionSubtreeIds } from './collectionTree'
 import { renderBatchAnimatedImage, renderBatchImage, type BatchOptions } from './batch'
 import { GifTooLargeError } from './gif'
+import {
+  assetManualOrder,
+  buildManualOrderAssignments,
+  clearLegacyManualOrder,
+  planLegacyManualOrder,
+  planManualOrderMove,
+  planManualOrderSwap,
+  readLegacyManualOrder,
+  type ManualOrderAssignment
+} from './manualOrder'
 import {
   deleteAssetsPermanently,
   deleteCollection as deleteCollectionRecord,
@@ -205,14 +216,22 @@ type LibraryState = {
   trashAsset: (id: string) => Promise<void>
   restoreAsset: (id: string) => Promise<void>
   updateAsset: (id: string, patch: AssetPatch) => Promise<void>
+  saveManualOrder: (orderedIds: string[]) => Promise<void>
+  swapManualAssets: (sourceId: string, targetId: string) => Promise<boolean>
+  moveManualAsset: (
+    sourceId: string,
+    targetId: string,
+    side: 'before' | 'after'
+  ) => Promise<boolean>
   recordUsage: (id: string) => Promise<void>
   renameAsset: (id: string, name: string) => Promise<void>
   restoreAssets: (ids: string[]) => Promise<void>
   deleteAssets: (ids: string[]) => Promise<void>
   addTag: (id: string, tag: string) => Promise<void>
   removeTag: (id: string, tag: string) => Promise<void>
-  createCollection: (name: string) => Promise<string | null>
+  createCollection: (name: string, parentId?: string | null) => Promise<string | null>
   deleteCollection: (id: string) => Promise<void>
+  setCollectionParent: (id: string, parentId: string | null) => Promise<boolean>
   addAssetsToCollection: (ids: string[], collectionId: string) => Promise<void>
   removeAssetFromCollection: (id: string, collectionId: string) => Promise<void>
   batchAddTag: (ids: string[], tag: string) => Promise<void>
@@ -250,6 +269,18 @@ export const useLibrary = create<LibraryState>((set, get) => {
 
   const fail = (): void => {
     set({ message: '操作失败，请重试' })
+  }
+
+  const applyManualOrderAssignments = async (
+    assignments: ManualOrderAssignment[]
+  ): Promise<void> => {
+    if (assignments.length === 0) return
+    const values = new Map(assignments.map((item) => [item.id, item.manualOrder]))
+    await updateAssets(Array.from(values.keys()), (asset) => {
+      const value = values.get(asset.id)
+      if (value === undefined || assetManualOrder(asset) === value) return asset
+      return { ...asset, manualOrder: value }
+    })
   }
 
   let phashTask: Promise<void> | null = null
@@ -391,6 +422,20 @@ export const useLibrary = create<LibraryState>((set, get) => {
     load: async () => {
       try {
         await refresh()
+
+        const legacyOrder = readLegacyManualOrder()
+        if (legacyOrder.length > 0) {
+          const activeAssets = get().assets
+          if (
+            activeAssets.length > 0 &&
+            !activeAssets.some((asset) => assetManualOrder(asset) !== null)
+          ) {
+            const assignments = planLegacyManualOrder(activeAssets, legacyOrder)
+            await applyManualOrderAssignments(assignments)
+            await refresh()
+          }
+          clearLegacyManualOrder()
+        }
 
         const days = readTrashRetentionDays()
         if (days > 0) {
@@ -640,6 +685,7 @@ export const useLibrary = create<LibraryState>((set, get) => {
             collectionIds: (conflict.server.collectionIds ?? []).filter((id) =>
               validCollectionIds.has(id)
             ),
+            manualOrder: conflict.server.manualOrder,
             updatedAt: Date.now()
           })
         }
@@ -684,6 +730,7 @@ export const useLibrary = create<LibraryState>((set, get) => {
           collectionIds: (conflict.client.collectionIds ?? []).filter((id) =>
             validCollectionIds.has(id)
           ),
+          manualOrder: conflict.client.manualOrder,
           updatedAt: Date.now()
         }
 
@@ -900,6 +947,43 @@ export const useLibrary = create<LibraryState>((set, get) => {
       }
     },
 
+    saveManualOrder: async (orderedIds) => {
+      try {
+        const assignments = buildManualOrderAssignments(get().assets, orderedIds)
+        if (assignments.length === 0) return
+        await applyManualOrderAssignments(assignments)
+        await refresh()
+      } catch {
+        fail()
+      }
+    },
+
+    swapManualAssets: async (sourceId, targetId) => {
+      try {
+        const assignments = planManualOrderSwap(get().assets, sourceId, targetId)
+        if (assignments.length === 0) return false
+        await applyManualOrderAssignments(assignments)
+        await refresh()
+        return true
+      } catch {
+        fail()
+        return false
+      }
+    },
+
+    moveManualAsset: async (sourceId, targetId, side) => {
+      try {
+        const assignments = planManualOrderMove(get().assets, sourceId, targetId, side)
+        if (assignments.length === 0) return false
+        await applyManualOrderAssignments(assignments)
+        await refresh()
+        return true
+      } catch {
+        fail()
+        return false
+      }
+    },
+
     recordUsage: async (id) => {
       try {
         const asset = await getAsset(id)
@@ -987,19 +1071,24 @@ export const useLibrary = create<LibraryState>((set, get) => {
       }
     },
 
-    createCollection: async (name) => {
+    createCollection: async (name, parentId = null) => {
       const value = name.trim()
       if (!value) return null
+      const validParent =
+        parentId && get().collections.some((item) => item.id === parentId) ? parentId : null
       try {
         const collection: Collection = {
           id: crypto.randomUUID(),
           name: value,
-          createdAt: Date.now()
+          createdAt: Date.now(),
+          parentId: validParent
         }
         await saveCollection(collection)
         forgetCollectionDeletion(value)
         await refresh()
-        set({ message: `已新建合集「${value}」` })
+        set({
+          message: validParent ? `已新建子合集「${value}」` : `已新建合集「${value}」`
+        })
         return collection.id
       } catch {
         fail()
@@ -1008,14 +1097,45 @@ export const useLibrary = create<LibraryState>((set, get) => {
     },
 
     deleteCollection: async (id) => {
-      const target = get().collections.find((item) => item.id === id)
+      const collections = get().collections
+      const target = collections.find((item) => item.id === id)
+      const hasChildren = collections.some((item) => item.parentId === id)
       try {
         await deleteCollectionRecord(id)
         if (target) rememberCollectionDeletion(target.name)
         await refresh()
-        set({ message: '已删除合集' })
+        set({ message: hasChildren ? '已删除合集，子合集已上移' : '已删除合集' })
       } catch {
         fail()
+      }
+    },
+
+    setCollectionParent: async (id, parentId) => {
+      const collections = get().collections
+      const target = collections.find((item) => item.id === id)
+      if (!target) return false
+      const nextParent =
+        parentId && collections.some((item) => item.id === parentId) ? parentId : null
+      if (nextParent === id) {
+        set({ message: '不能把合集移动到自身' })
+        return false
+      }
+      if (nextParent && collectionSubtreeIds(collections, id).includes(nextParent)) {
+        set({ message: '不能把合集移动到自己的子合集下' })
+        return false
+      }
+      if ((target.parentId ?? null) === nextParent) return true
+      try {
+        await saveCollection({ ...target, parentId: nextParent })
+        await refresh()
+        const parentName = nextParent
+          ? collections.find((item) => item.id === nextParent)?.name ?? '合集'
+          : ''
+        set({ message: parentName ? `已移动到「${parentName}」下` : '已移到顶层' })
+        return true
+      } catch {
+        fail()
+        return false
       }
     },
 
