@@ -110,6 +110,11 @@ export default function HelpPage() {
               <li>参考图改图：本地 / 拖入 / Ctrl+V / 图库选，上限按模型（方舟 Seedream 5.x 10 张，硅基 3 张）；「改图玩法」预设（改表情 / 换画风 / 模板换角色 / 双图融合…）会切换参考图标签并自动带上指令；候选支持继续改、重生成、丢弃、成品 / 原图对比与放大。</li>
               <li>批量生成：条目自由增删或一键「9 表情预设」，支持「我的指令」收藏自定义指令与共同要求、完成后自动入库并新建合集；每次生成整组自动进「历史生成」（可直接保存 / 载入 / 删除）。</li>
               <li>角色卡与历史生成独立页签；草稿自动保存；输出规格可选原始比例 · 长边 512 / 正方形 512 / 240 微信 / 自定义宽高，支持画面比例（3:4、16:9 等）与透明背景直出（仅 Seedream 5.5）。</li>
+              <li>角色卡会随整库备份与云同步（多端按修改时间 / 删除墓碑合并，云端最多 500 张）。</li>
+              <li>图库快捷入口：详情动作区「AI 改图」、右键「用作 AI 参考图」、多选栏「送 AI 改图」，最多 2 张直接进 AI 工坊「参考图改图」填成图1 / 图2。</li>
+              <li>AI 配文：在图库选一张表情 → 右侧详情「AI 配文」→ 可填补充说明（如「给老板用」）→ 生成图片描述（图里有什么，可复制）、标题、梗名、3 条不同语气的配文（可爱 / 吐槽 / 阴阳）与建议标签；逐项「用作名称 / 采用到备注 / 加入标签」，或「全部采用」（备注为空时自动写入第一条配文）。AI 工坊历史里未入库的图需先保存进图库。</li>
+              <li>Emoji 厨房：选两个 Emoji（主角 + 搭配 / 道具，带 10 个灵感预设，如 🧋+🐱 奶茶续命、😡+🔥 怒火攻心），可填一句想要的效果，AI 把两者融合成一个新贴纸；自动去白底 / 白描边 / 512 方形，可入库或进编辑器，结果自动进「历史生成」。需要当前服务商支持改图且一次能用 2 张参考图。</li>
+              <li>AI 换字：在图库选一张带字的表情 → 右侧详情「AI 换字」→ 可先填「新文字」（会带进编辑器）→ 点「AI 抹字」让模型抹掉图上原文字并补全背景（保留主体和画风，不去白底 / 不描边）→ 「去编辑器配字」自动存底图并打开编辑器，新文字已预置为可拖动的文字图层，调好样式保存即可。不需要 OCR，模型直接看图抹字。</li>
             </ul>
           </article>
           <article className="help-card">
@@ -123,7 +128,7 @@ export default function HelpPage() {
                 <strong>用自己的 Key</strong>：设置 → AI 工坊 → 自定义 API Key，粘贴到火山方舟或硅基流动并保存。之后在 AI 工坊使用该服务商时优先用你的 Key（状态栏显示「自有 Key」），不消耗服务端额度；Key 会加密保存在当前服务器，接口只回显尾号，随时可「清除」改回服务端默认。
               </li>
               <li>
-                <strong>服务端 / 自部署</strong>：Key 一般放 <code>server/.env</code>（不提交 git）：火山方舟填 <code>ARK_API_KEY</code> + <code>ARK_MODEL</code>，硅基流动填 <code>AI_API_KEY</code> + <code>AI_MODEL</code> / <code>AI_MODEL_EDIT</code>；默认服务商用 <code>AI_PROVIDER</code>，不配 Key 时保持 <code>mock</code> 可离线演示。服务端仍需保留默认模型配置，用户自带 Key 也靠它选默认模型。
+                <strong>服务端 / 自部署</strong>：Key 一般放 <code>server/.env</code>（不提交 git）：火山方舟填 <code>ARK_API_KEY</code> + <code>ARK_MODEL</code>，硅基流动填 <code>AI_API_KEY</code> + <code>AI_MODEL</code> / <code>AI_MODEL_EDIT</code>；AI 配文走视觉模型（硅基流动 <code>AI_CAPTION_MODEL</code> 默认 <code>Qwen/Qwen3-VL-8B-Instruct</code>，方舟 <code>ARK_CAPTION_MODEL</code> 默认 <code>doubao-seed-1-6-flash-250828</code>，与生图共用 Key）；默认服务商用 <code>AI_PROVIDER</code>，不配 Key 时保持 <code>mock</code> 可离线演示（配文也走 mock 示例）。服务端仍需保留默认模型配置，用户自带 Key 也靠它选默认模型。
               </li>
               <li>本地 ComfyUI 指<strong>后端所在机器</strong>上的 ComfyUI（<code>COMFYUI_BASE_URL</code>，默认 <code>http://127.0.0.1:8188</code>）；后端跑在云服务器时请用云端服务商。暂不支持自定义服务商地址（中转站 / 任意 base URL）。</li>
             </ul>
@@ -148,9 +153,9 @@ export default function HelpPage() {
           <article className="help-card">
             <h3>数据与同步</h3>
             <ul>
-              <li>整库备份：导出 zip（manifest + images + thumbs，不含回收站）；导入可选合并或替换（替换不可撤销）。</li>
+              <li>整库备份：导出 zip（manifest + images + thumbs + 角色卡，不含回收站）；导入可选合并或替换（替换不可撤销）。</li>
               <li>桌面自动备份默认关闭，可设置保留份数；LAN 互传用 6 位 PIN + 自动 adb reverse，无 TLS，仅建议家庭 / 办公 Wi-Fi 或 USB。</li>
-              <li>云端同步：注册登录后手动或自动同步，增量拉取、hash 去重、冲突保存双版本；「我的」里可看用量、同步记录、设备与账号安全。</li>
+              <li>云端同步：注册登录后手动或自动同步，增量拉取、hash 去重、冲突保存双版本，AI 工坊角色卡也一起同步（新增 / 改名 / 删除会合并到多端）；「我的」里可看用量、同步记录、设备与账号安全。</li>
               <li>云端不同步使用次数 / 最近使用；永久删除会清云端图片，恢复时需重新上传。</li>
             </ul>
           </article>
@@ -246,7 +251,7 @@ export default function HelpPage() {
           </details>
           <details className="help-faq">
             <summary>数据存在哪里？换电脑怎么迁移？</summary>
-            <p>桌面端数据在默认数据目录（设置里可查看与打开），可用整库 zip 导出导入或云端同步迁移；文字模板、自定义贴纸与笔尖只存本机，不随备份迁移。</p>
+            <p>桌面端数据在默认数据目录（设置里可查看与打开），可用整库 zip 导出导入或云端同步迁移（角色卡也会随备份 / 云同步迁移）；文字模板、自定义贴纸与笔尖只存本机，不随备份迁移。</p>
           </details>
           <details className="help-faq">
             <summary>OCR / 相似图 / 搜索有什么边界？</summary>
@@ -259,6 +264,10 @@ export default function HelpPage() {
           <details className="help-faq">
             <summary>怎么切换 AI 服务商或模型？用自己的 Key 会怎样？</summary>
             <p>在 AI 工坊状态栏的服务商下拉里选（未配置的选项不可选），火山方舟下模型名会变成下拉；选择按设备记住，换设备默认跟随服务端 .env 的 AI_PROVIDER。设置 → AI 工坊 → 自定义 API Key 填自己的方舟 / 硅基流动 Key 后，用对应服务商时优先走你的 Key，状态栏会显示「自有 Key」。</p>
+          </details>
+          <details className="help-faq">
+            <summary>「AI 配文」按钮在哪？提示未配置或配文不对怎么办？</summary>
+            <p>登录云端账号后，在图库选中一张图，右侧详情栏「备注」下方就是「AI 配文」（回收站 / 未登录不显示；AI 工坊历史里未入库的图先保存进图库）。服务端默认 AI_PROVIDER=mock 时会返回固定示例文案；要真实配文需在 server/.env 配好硅基流动或火山方舟的 Key（或在设置里填自己的 Key），方舟还需在控制台开通对应的视觉理解模型（ARK_CAPTION_MODEL）。配文单独限流（默认每小时 120 次，不占生成额度）；模型名不存在 / 未开通时会直接提示上游错误，改 .env 里的配文模型名并重启后端即可。</p>
           </details>
         </div>
       </section>

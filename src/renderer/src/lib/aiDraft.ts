@@ -50,7 +50,7 @@ export type AiDraftMeta = {
   extraTags?: string
   editPlayId?: string
   batch?: AiBatchDraft
-  tab?: 'generate' | 'cards' | 'history' | 'batch'
+  tab?: 'generate' | 'cards' | 'history' | 'batch' | 'kitchen'
 }
 
 export type AiDraftBlobs = {

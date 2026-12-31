@@ -132,6 +132,10 @@ export const AI_EXAMPLES: { label: string; text: string; styleId: string }[] = [
 export const AI_DEFAULT_NEGATIVE =
   'low quality, blurry, watermark, text, letters, ugly, deformed, extra limbs, bad anatomy, cluttered background'
 
+// AI 换字第一步：抹掉图上所有文字，保留主体 / 背景 / 画风（不要求去白底、不描边，方便进编辑器重新配字）
+export const AI_SWAP_TEXT_PROMPT =
+  '移除图片中所有的文字、字母、数字和文字气泡，把被文字遮挡的背景与主体自然补全；完整保留角色外形、表情、动作、构图与画风，输出干净的空白底图，不要出现任何新的文字、符号或水印。'
+
 export function aiStyleLabel(styleId: string): string {
   return AI_STYLES.find((style) => style.id === styleId)?.label ?? '自动'
 }

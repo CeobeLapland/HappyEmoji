@@ -3,6 +3,8 @@ import {
   AiError,
   randomSeed,
   type AiCapabilities,
+  type AiCaptionRequest,
+  type AiCaptionResult,
   type AiEditRequest,
   type AiFeatures,
   type AiGenerateRequest,
@@ -10,12 +12,15 @@ import {
   type AiImage,
   type AiProvider
 } from './types.js'
+import { requestVisionCaption } from './caption.js'
 
 export type SiliconFlowOptions = {
   baseUrl?: string
   apiKey?: string
   model?: string
   editModel?: string
+  // 视觉模型（AI 配文 / 自动打标）；留空读 config.aiCaptionModel
+  captionModel?: string
   timeoutMs?: number
 }
 
@@ -71,12 +76,20 @@ export class SiliconFlowProvider implements AiProvider {
     return (this.options.editModel ?? config.aiModelEdit ?? '').trim()
   }
 
+  get captionModel(): string {
+    return (this.options.captionModel ?? config.aiCaptionModel ?? '').trim()
+  }
+
   get model(): string {
     return this.genModel || '未配置模型'
   }
 
   get capabilities(): AiCapabilities {
-    return { generate: true, edit: Boolean(this.editModel) }
+    return {
+      generate: true,
+      edit: Boolean(this.editModel),
+      caption: Boolean(this.captionModel)
+    }
   }
 
   get features(): Partial<AiFeatures> {
@@ -284,5 +297,45 @@ export class SiliconFlowProvider implements AiProvider {
       )
     )
     return { images, seed, model }
+  }
+
+  // AI 配文 / 自动打标：走硅基流动的视觉语言模型（/chat/completions，与生图共用同一个 Key）
+  async caption(request: AiCaptionRequest, signal?: AbortSignal): Promise<AiCaptionResult> {
+    const baseUrl = ((this.options.baseUrl ?? config.aiBaseUrl ?? '') || DEFAULT_BASE_URL).replace(
+      /\/+$/,
+      ''
+    )
+    const apiKey = this.options.apiKey ?? config.aiApiKey
+    const model = this.captionModel
+    const timeoutMs = this.options.timeoutMs ?? config.aiTimeoutMs
+    if (!apiKey) {
+      throw new AiError(
+        503,
+        'AI_NOT_CONFIGURED',
+        '服务端未配置硅基流动：请在 server/.env 设置 AI_API_KEY（或在设置里填写自己的 Key）'
+      )
+    }
+    if (!model) {
+      throw new AiError(
+        503,
+        'AI_NOT_CONFIGURED',
+        '服务端未配置配文模型：请在 server/.env 设置 AI_CAPTION_MODEL（如 Qwen/Qwen3-VL-8B-Instruct）'
+      )
+    }
+    const { payload, model: resolvedModel } = await requestVisionCaption({
+      baseUrl,
+      apiKey,
+      model,
+      image: request.image,
+      hint: request.hint,
+      timeoutMs,
+      signal,
+      label: '硅基流动',
+      modelEnv: 'AI_CAPTION_MODEL'
+    })
+    return {
+      ...payload,
+      model: resolvedModel
+    }
   }
 }

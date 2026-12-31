@@ -17,6 +17,13 @@ import {
   saveConflict
 } from './db'
 import { makeThumbnail } from './image'
+import {
+  clearAiCardTombstones,
+  mergeAiCards,
+  readAiCards,
+  writeAiCards,
+  type AiCharacterCard
+} from './aiCards'
 import { assetStamp, conflictMetaFromAsset, conflictMetaFromRemote, metadataDiffers } from './sync'
 import type { Asset, Collection } from './types'
 
@@ -26,6 +33,8 @@ type BackupManifest = {
   assets: Asset[]
   collections: Collection[]
   tombstones?: LanTombstone[]
+  // AI 工坊角色卡（旧备份可能没有）
+  aiCards?: AiCharacterCard[]
 }
 
 export type RestoreResult = {
@@ -34,6 +43,8 @@ export type RestoreResult = {
   skipped: number
   failed: number
   collections: number
+  // 本次从备份合并进来 / 更新的角色卡数量
+  cards: number
 }
 
 export type RestoreOptions = {
@@ -88,7 +99,9 @@ export async function createBackup(onlyHashes?: Set<string>): Promise<Uint8Array
     version: 1,
     exportedAt: Date.now(),
     assets: exportedAssets,
-    collections
+    collections,
+    // 只有整库备份才带角色卡；按 hash 增量拉取（LAN 互传补图）不混入
+    ...(onlyHashes ? {} : { aiCards: readAiCards() })
   }
   files['manifest.json'] = strToU8(JSON.stringify(manifest))
 
@@ -309,6 +322,16 @@ export async function restoreBackup(
       }
     }
     await clearLibrary()
+    // 整库替换时角色卡也按备份重建（旧备份没有角色卡则清空本机角色卡）
+    writeAiCards([])
+    clearAiCardTombstones()
+  }
+
+  // 角色卡：按 id 合并（updatedAt 新的覆盖旧的；老备份没有 aiCards 字段时不动本机；replace 模式前面已清空再按备份重建）
+  let cards = 0
+  if (Array.isArray(manifest.aiCards) && manifest.aiCards.length > 0) {
+    const merged = mergeAiCards(manifest.aiCards)
+    cards = merged.added + merged.updated
   }
 
   const existingCollections = await listCollections()
@@ -485,5 +508,5 @@ export async function restoreBackup(
     }
   }
 
-  return { added, restored, skipped, failed, collections: addedCollections }
+  return { added, restored, skipped, failed, collections: addedCollections, cards }
 }

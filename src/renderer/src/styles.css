@@ -13195,3 +13195,77 @@ body.resizing {
 .ai-history-save-btn:hover:not(:disabled) { background: var(--accent-soft); }
 .ai-history-save-btn.done { border-color: var(--line); color: var(--muted); font-weight: 400; opacity: 0.85; }
 .ai-history-thumb-saved { position: absolute; top: -6px; left: -6px; z-index: 2; display: grid; place-items: center; width: 16px; height: 16px; border-radius: 50%; background: var(--accent); color: #ffffff; box-shadow: 0 0 0 2px var(--surface); pointer-events: none; }
+/* 详情 · AI 配文 / 自动打标 */
+.ai-caption-bar { display: flex; align-items: center; gap: 6px; }
+.ai-caption-hint { flex: 1; min-width: 0; height: 34px; padding: 0 9px; border: 1px solid var(--line); border-radius: var(--radius-sm); outline: none; background: var(--surface); color: var(--ink); font-family: inherit; font-size: calc(12.5px * var(--font-scale)); }
+.ai-caption-hint:focus { border-color: var(--accent); }
+.ai-caption-run { flex: 0 0 auto; padding: 0 10px; }
+.ai-caption-error { margin: 8px 0 0; color: #c45c4a; font-size: calc(12.5px * var(--font-scale)); line-height: 1.5; word-break: break-word; }
+.ai-caption-result { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; padding: 10px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--paper-2); }
+.ai-caption-block { display: flex; flex-direction: column; gap: 5px; }
+.ai-caption-label { color: #a39c8f; font-size: calc(11.5px * var(--font-scale)); letter-spacing: 0.06em; }
+.ai-caption-row { display: flex; align-items: center; gap: 8px; }
+.ai-caption-title { flex: 1; min-width: 0; color: var(--ink); font-size: calc(13.5px * var(--font-scale)); word-break: break-word; }
+.ai-caption-meme { flex: 1; min-width: 0; color: var(--accent); font-size: calc(13px * var(--font-scale)); font-weight: 600; word-break: break-word; }
+.ai-caption-use { flex-shrink: 0; height: 24px; padding: 0 8px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); color: var(--muted); font-family: inherit; font-size: calc(11.5px * var(--font-scale)); cursor: pointer; }
+.ai-caption-use:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+.ai-caption-use:disabled { opacity: 0.55; cursor: default; }
+.ai-caption-list { display: flex; flex-direction: column; gap: 5px; margin: 0; padding: 0; list-style: none; }
+.ai-caption-list li { display: flex; align-items: flex-start; gap: 6px; padding: 5px 6px; border: 1px solid transparent; border-radius: var(--radius-sm); background: var(--surface); }
+.ai-caption-list li.is-used { border-color: var(--accent); background: var(--accent-soft); }
+.ai-caption-tone { flex-shrink: 0; margin-top: 1px; padding: 1px 5px; border-radius: var(--radius-sm); background: var(--accent-soft); color: var(--accent); font-size: calc(11px * var(--font-scale)); font-weight: 600; }
+.ai-caption-text { flex: 1; min-width: 0; color: var(--ink); font-size: calc(12.5px * var(--font-scale)); line-height: 1.5; word-break: break-word; }
+.ai-caption-all-tags { flex: 0 0 auto; height: 28px; margin-top: 2px; font-size: calc(12px * var(--font-scale)); }
+.ai-caption-foot { display: flex; align-items: center; gap: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+.ai-caption-meta { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #a39c8f; font-size: calc(11px * var(--font-scale)); }
+.ai-caption-adopt-all { flex: 0 0 auto; height: 28px; padding: 0 10px; font-size: calc(12px * var(--font-scale)); font-weight: 600; }
+/* 详情 · AI 配文：图片描述 */
+.ai-caption-desc-head { justify-content: space-between; align-items: center; }
+.ai-caption-desc { margin: 0; color: var(--ink); font-size: calc(12.5px * var(--font-scale)); line-height: 1.6; word-break: break-word; }
+.ai-caption-use svg { flex-shrink: 0; }
+.ai-caption-use { display: inline-flex; align-items: center; gap: 3px; }
+/* AI 工坊 · Emoji 厨房 */
+.ai-kitchen .ai-result-head h5 { display: inline-flex; align-items: center; gap: 5px; }
+.ai-kitchen-sub { max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #a39c8f; font-size: calc(12px * var(--font-scale)); }
+.ai-kitchen-presets { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; }
+.ai-kitchen-presets-label { color: #a39c8f; font-size: calc(12px * var(--font-scale)); }
+.ai-kitchen-slots { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+.ai-kitchen-slot { flex: 1; max-width: 190px; display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 10px 8px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); color: var(--ink); font-family: inherit; cursor: pointer; }
+.ai-kitchen-slot:hover:not(:disabled) { border-color: var(--accent); }
+.ai-kitchen-slot.active { border-color: var(--accent); background: var(--accent-soft); }
+.ai-kitchen-slot:disabled { opacity: 0.6; cursor: default; }
+.ai-kitchen-slot img { width: 64px; height: 64px; }
+.ai-kitchen-slot strong { font-size: calc(13px * var(--font-scale)); }
+.ai-kitchen-slot-label { color: #a39c8f; font-size: calc(11px * var(--font-scale)); letter-spacing: 0.06em; }
+.ai-kitchen-slot-hint { color: var(--muted); font-size: calc(11px * var(--font-scale)); }
+.ai-kitchen-plus { flex: 0 0 auto; color: #a39c8f; font-size: 20px; }
+.ai-kitchen-picker { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; padding: 10px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface-soft); }
+.ai-kitchen-picker-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ai-kitchen-picker-head strong { font-size: calc(12.5px * var(--font-scale)); }
+.ai-kitchen-picker-bar { display: flex; align-items: center; gap: 6px; }
+.ai-kitchen-search { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 9px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); color: var(--muted); }
+.ai-kitchen-search input { flex: 1; min-width: 0; border: 0; outline: none; background: transparent; color: var(--ink); font-family: inherit; font-size: calc(12.5px * var(--font-scale)); }
+.ai-kitchen-category { height: 32px; padding: 0 6px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); color: var(--ink); font-family: inherit; font-size: calc(12.5px * var(--font-scale)); }
+.ai-kitchen-emoji-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(62px, 1fr)); gap: 6px; max-height: 228px; overflow: auto; padding-right: 2px; }
+.ai-kitchen-emoji { display: flex; flex-direction: column; align-items: center; gap: 2px; min-width: 0; padding: 5px 2px; border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; color: var(--muted); font-family: inherit; font-size: calc(11px * var(--font-scale)); cursor: pointer; }
+.ai-kitchen-emoji img { width: 34px; height: 34px; }
+.ai-kitchen-emoji span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-kitchen-emoji:hover { border-color: var(--line); background: var(--surface); color: var(--ink); }
+.ai-kitchen-emoji.active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.ai-kitchen-more { align-self: center; margin-top: 2px; }
+.ai-kitchen-idea-row { margin-top: 10px; }
+.ai-kitchen-idea { width: 100%; height: 36px; padding: 0 10px; border: 1px solid var(--line); border-radius: var(--radius-sm); outline: none; background: var(--surface); color: var(--ink); font-family: inherit; font-size: calc(13px * var(--font-scale)); }
+.ai-kitchen-idea:focus { border-color: var(--accent); }
+.ai-kitchen-options { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 10px; }
+.ai-kitchen-tip { margin: 0; }
+.ai-kitchen-result-head { margin-top: 14px; }
+/* 详情 · AI 换字（AI 抹字 → 编辑器配字） */
+.ai-swap-section h5 { margin-bottom: 6px; }
+.ai-swap-hint { margin: 0 0 8px; color: #a39c8f; font-size: calc(12px * var(--font-scale)); line-height: 1.5; }
+.ai-swap-input { display: block; width: 100%; }
+.ai-swap-bar { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+.ai-swap-run { flex: 0 0 auto; padding: 0 10px; }
+.ai-swap-result { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; padding: 10px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--paper-2); }
+.ai-swap-preview { display: block; width: 100%; max-height: 160px; object-fit: contain; border-radius: var(--radius-sm); background: var(--surface); }
+.ai-swap-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #a39c8f; font-size: calc(11px * var(--font-scale)); }
+.ai-swap-apply { flex: 0 0 auto; height: 30px; font-size: calc(12.5px * var(--font-scale)); font-weight: 600; }

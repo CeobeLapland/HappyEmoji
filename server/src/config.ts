@@ -62,7 +62,13 @@ export const config = {
   aiModel: (process.env.AI_MODEL ?? '').trim(),
   // 改图模型（硅基流动等：文生与编辑常常是不同模型，如 Kolors 文生 + Qwen-Image-Edit 改图）
   aiModelEdit: (process.env.AI_MODEL_EDIT ?? '').trim(),
+  // 配文 / 自动打标用的视觉模型（硅基流动 / OpenAI 兼容走 /chat/completions）
+  // 硅基流动的 Qwen2.5-VL 系列已下架，默认用 Qwen3-VL-8B-Instruct（非思考、便宜、快）
+  aiCaptionModel:
+    (process.env.AI_CAPTION_MODEL ?? '').trim() || 'Qwen/Qwen3-VL-8B-Instruct',
   aiRateLimit: numberFromEnv('AI_RATE_LIMIT', 30),
+  // 配文单独限流（便宜、日常用得多，不占用生图额度）
+  aiCaptionRateLimit: numberFromEnv('AI_CAPTION_RATE_LIMIT', 120),
   aiTimeoutMs: numberFromEnv('AI_TIMEOUT_MS', 180000),
   // 定时发布调度轮询间隔（毫秒，测试可调小）
   schedulerIntervalMs: numberFromEnv('SCHEDULER_INTERVAL_MS', 30000),
@@ -75,6 +81,9 @@ export const config = {
   arkModel: (process.env.ARK_MODEL ?? '').trim(),
   // 改图模型，留空则与 ARK_MODEL 相同（Seedream 4.0/5.x 文生 / 改图同一个模型）
   arkModelEdit: (process.env.ARK_MODEL_EDIT ?? '').trim(),
+  // 方舟配文 / 自动打标用的视觉理解模型（与生图共用 ARK_API_KEY）
+  arkCaptionModel:
+    (process.env.ARK_CAPTION_MODEL ?? '').trim() || 'doubao-seed-1-6-flash-250828',
   // Seedream 尺寸档位（4.0 支持 1K/2K/4K，5.x 支持 1K/1.5K/2K），留空用 1K
   arkSize: (process.env.ARK_SIZE ?? '').trim(),
   // 方舟可选模型列表（逗号分隔；界面模型下拉用，ARK_MODEL 默认模型会自动排在最前）

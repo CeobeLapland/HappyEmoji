@@ -116,12 +116,15 @@ const ROUTES: RouteDoc[] = [
   { method: 'get', path: '/sitemap.xml', tag: 'share', summary: '公开分享页 sitemap（最多 5000 条公开帖，含 lastmod）', isPublic: true },
 
   // AI 表情工坊
-  { method: 'get', path: '/api/ai/status', tag: 'ai', summary: 'AI 工坊状态：Provider、模型、能力、在线状态、限流与 Key 来源（不返回 Key）', body: 'query: provider?, model?' },
+  { method: 'get', path: '/api/ai/status', tag: 'ai', summary: 'AI 工坊状态：Provider、模型、能力、在线状态、限流与 Key 来源（不返回 Key；含 caption 配文能力信息）', body: 'query: provider?, model?' },
   { method: 'post', path: '/api/ai/generate', tag: 'ai', summary: '文生表情：返回 data URL 图片数组（默认 4 张，按用户限流）', body: '{ prompt, negative?, count?, size?, seed? }' },
   { method: 'post', path: '/api/ai/edit', tag: 'ai', summary: '参考图改图 / 图像编辑：images 传 1–14 张 data URL 参考图（按服务商上限）+ 指令', body: '{ prompt, images: [dataUrl], negative?, count?, size?, seed?, provider?, model?, aspect?, transparent? }' },
+  { method: 'post', path: '/api/ai/caption', tag: 'ai', summary: 'AI 配文 / 自动打标：看一张图返回标题、梗名、3 条不同语气的配文与建议标签（独立限流，支持硅基流动 / 火山方舟 / mock）', body: '{ image: dataUrl, hint?, provider? }' },
   { method: 'get', path: '/api/ai/keys', tag: 'ai', summary: '我的 AI API Key 列表（只回尾号提示，不返回明文）' },
   { method: 'put', path: '/api/ai/keys/{provider}', tag: 'ai', summary: '保存 / 更新自己的 AI API Key（目前支持 siliconflow / ark，AES-256-GCM 加密存服务端）', body: '{ apiKey }' },
   { method: 'delete', path: '/api/ai/keys/{provider}', tag: 'ai', summary: '删除自己的 AI API Key' },
+  { method: 'get', path: '/api/ai/cards', tag: 'ai', summary: '我的 AI 角色卡（云端同步副本：卡片 + 删除墓碑，不含图库资产）' },
+  { method: 'post', path: '/api/ai/cards/sync', tag: 'ai', summary: '同步 AI 角色卡：推送本地全量卡片与删除墓碑，按 updatedAt / deletedAt 最后写入优先合并，返回云端全量', body: '{ cards: [{ id, name, image, prompt, seed, createdAt, updatedAt }], tombstones?: [{ id, deletedAt }] }' },
 
   // 基础
   { method: 'get', path: '/api/events', tag: 'system', summary: 'SSE 实时事件流（notification / post / sync；支持 Authorization 或 ?token=）' },

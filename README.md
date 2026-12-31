@@ -16,7 +16,11 @@ Windows 桌面端（Electron）为主，同一套 React 界面通过 Capacitor �
 
 - **图库与整理**：拖拽 / 粘贴 / 文件夹 / 剪贴板监听 / Android 系统分享与相册收图、按文件头识别格式、HEIC/HEIF 与 Live Photo 配对、SHA-256 去重、网格 / 列表 / 平铺视图、搜索（名称 / 标签 / 备注 / OCR / 拼音 / 搜索语法）、智能视图、合集父子分组、手动排序、回收站、表情包体检、找相似 / 相似图整理、批量工具（转微信规格 / 缩放 / 描边 / OCR / 像素化）、整库 zip 备份与自动备份、LAN 互传。
 - **编辑器与制作**：裁剪 / 旋转、文字（多段 / 模板）、贴纸、画笔（压感 / 自定义笔尖）、图层、马赛克、动图帧时间轴与节奏曲线、描边 / 裁透明边、微信规格导出；拼图 / 九宫格、制作动图、制作套图、视频转 GIF、像素工坊、Emoji 贴纸（900+ Twemoji）、新建空白。
-- **AI 表情工坊**：文生表情、参考图改图（改图玩法预设、继续改、重生成、丢弃、对比、放大）、角色卡、历史生成、批量生成（9 表情预设、我的指令、自动入库建合集）、草稿自动保存；输出规格（原始比例 / 512 / 240 微信 / 自定义）、画面比例（自动 / 1:1 / 3:4 / 4:3 / 2:3 / 3:2 / 9:16 / 16:9）、透明背景直出（方舟 Seedream 5.5）；服务商可在状态栏切换（火山方舟 Seedream、硅基流动、本地 ComfyUI、OpenAI 兼容、演示 Mock），方舟可选模型（5.0-flash / 5.0-pro / 5.5）；支持在「设置 → AI 工坊」填写自己的火山方舟 / 硅基流动 API Key。
+- **AI 表情工坊**：文生表情、参考图改图（改图玩法预设、继续改、重生成、丢弃、对比、放大）、角色卡、历史生成、批量生成（9 表情预设、我的指令、自动入库建合集）、Emoji 厨房（选两个 Emoji 融合成新贴纸，10 个灵感预设）、草稿自动保存；输出规格（原始比例 / 512 / 240 微信 / 自定义）、画面比例（自动 / 1:1 / 3:4 / 4:3 / 2:3 / 3:2 / 9:16 / 16:9）、透明背景直出（方舟 Seedream 5.5）；服务商可在状态栏切换（火山方舟 Seedream、硅基流动、本地 ComfyUI、OpenAI 兼容、演示 Mock），方舟可选模型（5.0-flash / 5.0-pro / 5.5）；支持在「设置 → AI 工坊」填写自己的火山方舟 / 硅基流动 API Key。
+- **AI 配文 / 自动打标**：图库详情「AI 配文」——看图生成图片描述（可复制）、标题、梗名、3 条不同语气的配文（可爱 / 吐槽 / 阴阳）与建议标签，可逐项或一键采用到名称 / 备注 / 标签（走视觉模型：硅基流动 `AI_CAPTION_MODEL` 或火山方舟 `ARK_CAPTION_MODEL`，与生图共用 Key，服务端默认 mock 时用 mock 演示）。
+- **AI 换字**：图库详情「AI 换字」——可选填新文字，AI 抹掉图上原文字（保留主体 / 背景 / 画风），再带着新文字进编辑器配字保存；不需要 OCR，模型直接看图抹字。
+- **图库快捷入口**：详情动作区「AI 改图」、右键「用作 AI 参考图」、多选栏「送 AI 改图」——最多带 2 张图直接进 AI 工坊「参考图改图」，不用再上传或从图库重选。
+- **角色卡持久化**：角色卡随整库备份 zip（manifest 的 `aiCards`）与云同步（`POST /api/ai/cards/sync`，按 `updatedAt` / 删除墓碑多端合并，云端每用户最多 500 张）迁移。
 - **云端能力**：账号注册 / 登录（JWT）、云同步、社区（帖子 / 评论 / 关注 / 通知中心 SSE / 草稿与定时发布 / 审核与申诉 / 管理后台 / 分享页 SEO 与二维码）、梗百科。
 - **三端**：Windows 桌面端功能最全（可打 NSIS 安装包，未签名）；Android 自签名 release APK（arm64-v8a，无像素工坊 / 托盘 / 剪贴板监听 / 全局热键）；网页端由 `server/` 同源托管 `out/renderer`。
 
@@ -64,7 +68,7 @@ npm run build            # 构建到 out/
 npm run web:build        # 构建网页端（out/renderer，含 OCR 资源）
 npm run server:dev       # 本地后端（tsx watch）
 npm run server:build     # 构建后端
-npm --prefix server test # 后端自动化测试（46 组，自带临时数据目录）
+npm --prefix server test # 后端自动化测试（52 组，自带临时数据目录）
 npm run server:smoke     # 后端冒烟（需先启动后端）
 npm run package:win      # Windows 安装包（release/HappyEmoji-Setup-0.0.1.exe，未签名）
 npm run pixel:build      # 重新构建内置像素工坊（改 pixel-studio/ 后执行）
@@ -80,6 +84,7 @@ Windows 安装包未签名，系统可能提示 SmartScreen 警告；Android rel
 - **Key 只放服务端**（`server/.env`，已被 gitignore，不会提交）：火山方舟 `ARK_API_KEY` + `ARK_MODEL`（默认 `doubao-seedream-5-0-flash-260915`；界面模型下拉的候选来自 `ARK_MODEL_OPTIONS`）；硅基流动 `AI_API_KEY` + `AI_MODEL` / `AI_MODEL_EDIT`；本地 ComfyUI 见 [docs/AI工坊.md](docs/AI工坊.md)；`AI_PROVIDER` 是服务端默认（默认 `mock`）。
 - **用户自带 Key**：登录后在「设置 → AI 工坊 → 自定义 API Key」填自己的火山方舟 / 硅基流动 Key，加密保存在服务端（AES-256-GCM，只回显尾号），用对应服务商时优先于服务端 Key，状态栏显示「自有 Key」。服务端仍需保留默认模型配置。
 - **界面里切换**：AI 工坊状态栏可切换服务商与模型（未配置的选项禁用）；选择只保存在当前设备（`localStorage`），换设备默认跟随服务端 `AI_PROVIDER`。
+- **AI 配文**：默认用服务端默认服务商（是 `mock` 就用 mock），否则按 硅基流动 → 火山方舟 找第一个已配置的；硅基流动 `AI_CAPTION_MODEL` 默认 `Qwen/Qwen3-VL-8B-Instruct`，方舟 `ARK_CAPTION_MODEL` 默认 `doubao-seed-1-6-flash-250828`（需在控制台开通对应视觉模型）；每用户每小时 120 次（`AI_CAPTION_RATE_LIMIT`，独立于生图额度）。
 - **火山方舟注意**：API 的 `model` 必须填带六位日期版本的 Model ID（如 `doubao-seedream-5-0-flash-260915`），并在方舟控制台「开通管理 → 视觉大模型」开通对应模型；透明背景直出仅 Seedream 5.5 支持。Coding Plan / Agent Plan 的专用 Key 不能用于图片 API。
 - **硅基流动**：文生 `Kwai-Kolors/Kolors`（免费），改图 `Qwen/Qwen-Image-Edit-2509`（付费，单张约 3 分钟）。
 - 暂不支持自定义服务商地址（用户自填任意 base URL）：涉及服务端请求任意地址的安全风险（SSRF）与各家协议差异，当前只支持自带上述两家 Key。应用内「使用说明」里有同样的配置教程与排错说明。

@@ -611,6 +611,7 @@ export const useLibrary = create<LibraryState>((set, get) => {
         if (result.restored > 0) parts.push(`恢复 ${result.restored} 张`)
         if (result.deleted > 0) parts.push(`删除 ${result.deleted} 张`)
         if (result.collections > 0) parts.push(`合集 ${result.collections} 个`)
+        if (result.cards > 0) parts.push('角色卡已更新')
         if (result.conflicts > 0) parts.push(`冲突 ${result.conflicts} 张（已保留副本）`)
         if (result.failed > 0) parts.push(`失败 ${result.failed} 张`)
 
@@ -1552,6 +1553,7 @@ export const useLibrary = create<LibraryState>((set, get) => {
         if (result.skipped > 0) parts.push(`跳过 ${result.skipped} 张重复`)
         if (result.failed > 0) parts.push(`失败 ${result.failed} 张`)
         if (result.collections > 0) parts.push(`新建 ${result.collections} 个合集`)
+        if (result.cards > 0) parts.push(`角色卡 ${result.cards} 张`)
         set({
           message: `${replace ? '替换完成' : '导入完成'}：${parts.join('，')}`
         })

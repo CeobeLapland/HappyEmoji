@@ -85,6 +85,7 @@ import {
 import AiGalleryPicker from './AiGalleryPicker'
 import AiCardsPanel from './AiCardsPanel'
 import AiHistoryPanel from './AiHistoryPanel'
+import AiKitchenPanel from './AiKitchenPanel'
 import type { Asset } from '../lib/types'
 
 type Props = {
@@ -92,6 +93,9 @@ type Props = {
   onOpenProfile: () => void
   onOpenEditor: (id: string) => void
   embedded?: boolean
+  // 图库快捷入口：带着这些图库资产直接进入「参考图改图」（最多 2 张）
+  initialRefAssetIds?: string[]
+  onInitialRefsConsumed?: () => void
 }
 
 type Preview = { blob: Blob; url: string; backgroundRemoved: boolean }
@@ -159,7 +163,14 @@ function aiFileName(prefix: string, text: string, label: string, index: number):
   return `${head}_${clean || label}_${index + 1}.png`
 }
 
-export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedded = false }: Props) {
+export default function AiStudio({
+  onClose,
+  onOpenProfile,
+  onOpenEditor,
+  embedded = false,
+  initialRefAssetIds,
+  onInitialRefsConsumed
+}: Props) {
   const saveExport = useLibrary((state) => state.saveExport)
   const addTag = useLibrary((state) => state.addTag)
   const notify = useLibrary((state) => state.notify)
@@ -230,7 +241,9 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
   const editPlay = AI_EDIT_PLAYS.find((play) => play.id === editPlayId) ?? AI_EDIT_PLAYS[0]
   const [compareItems, setCompareItems] = useState<CompareItem[]>([])
   const [compareOpen, setCompareOpen] = useState(false)
-  const [tab, setTab] = useState<'generate' | 'cards' | 'history' | 'batch'>('generate')
+  const [tab, setTab] = useState<'generate' | 'cards' | 'history' | 'batch' | 'kitchen'>(
+    'generate'
+  )
   const [batchMode, setBatchMode] = useState<'edit' | 't2i'>('edit')
   const [batchBase, setBatchBase] = useState('')
   const [batchRows, setBatchRows] = useState<AiBatchRow[]>([])
@@ -334,7 +347,12 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
         if (!draft) return
         const { meta: saved, blobs } = draft
         setMode(saved.mode === 'edit' ? 'edit' : 't2i')
-        if (saved.tab === 'cards' || saved.tab === 'history' || saved.tab === 'batch') {
+        if (
+          saved.tab === 'cards' ||
+          saved.tab === 'history' ||
+          saved.tab === 'batch' ||
+          saved.tab === 'kitchen'
+        ) {
           setTab(saved.tab)
         }
         setPrompt(typeof saved.prompt === 'string' ? saved.prompt : '')
@@ -430,6 +448,51 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
       cancelled = true
     }
   }, [])
+
+  // 图库快捷入口：草稿恢复完成后，把图库里的图片填进参考图并切到「参考图改图」
+  const quickRefsHandledRef = useRef(false)
+  useEffect(() => {
+    if (!draftReady || quickRefsHandledRef.current) return
+    const ids = (initialRefAssetIds ?? []).filter(Boolean)
+    if (ids.length === 0) return
+    quickRefsHandledRef.current = true
+    void (async () => {
+      try {
+        const loaded: RefImage[] = []
+        for (const [index, id] of ids.slice(0, MAX_REF_IMAGES).entries()) {
+          const blob = await getOriginal(id)
+          if (!blob) continue
+          const asset = assets.find((item) => item.id === id)
+          loaded.push({
+            id: crypto.randomUUID(),
+            blob,
+            url: URL.createObjectURL(blob),
+            name: asset?.name || `图库图片 ${index + 1}`
+          })
+        }
+        if (loaded.length === 0) {
+          setError('图库图片读取失败，请重试')
+          onInitialRefsConsumed?.()
+          return
+        }
+        setRefImages((previous) => {
+          for (const item of previous) URL.revokeObjectURL(item.url)
+          return loaded
+        })
+        setMode('edit')
+        setTab('generate')
+        setEditPlayId('free')
+        clearResults()
+        notify(
+          `已把 ${loaded.length} 张图库图片放进参考图，写一句指令或点「改图玩法」开始改图`
+        )
+        onInitialRefsConsumed?.()
+      } catch {
+        setError('图库图片读取失败，请重试')
+        onInitialRefsConsumed?.()
+      }
+    })()
+  }, [draftReady, initialRefAssetIds, onInitialRefsConsumed, assets, notify])
 
   // 草稿自动保存：小字段防抖 350ms，图片单独一个效果（只有参考图 / 候选变了才写）
   useEffect(() => {
@@ -2117,6 +2180,19 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
                 批量生成
               </button>
               <button
+                className={tab === 'kitchen' ? 'active' : ''}
+                type="button"
+                disabled={busy || batchRunning || status?.capabilities.edit === false}
+                title={
+                  status?.capabilities.edit === false
+                    ? '当前 AI 服务不支持参考图编辑，Emoji 厨房不可用'
+                    : 'Emoji 厨房：选两个 Emoji（或 Emoji + 道具），AI 融合成一个新贴纸'
+                }
+                onClick={() => setTab('kitchen')}
+              >
+                Emoji 厨房
+              </button>
+              <button
                 className={tab === 'cards' ? 'active' : ''}
                 type="button"
                 disabled={busy || batchRunning}
@@ -2142,6 +2218,19 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
                 </span>
               )}
             </div>
+
+            {tab === 'kitchen' && (
+              <AiKitchenPanel
+                session={session}
+                status={status}
+                activeModel={activeModel}
+                onOpenEditor={onOpenEditor}
+                onHistoryChanged={async () => {
+                  setHistory(await readAiHistoryList())
+                }}
+                onUsageChanged={() => void loadStatus(true)}
+              />
+            )}
 
             {tab === 'cards' && (
               <AiCardsPanel

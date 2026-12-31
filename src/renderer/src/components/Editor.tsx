@@ -157,6 +157,8 @@ type EditorProps = {
   asset: Asset
   onClose: () => void
   onSaved: (id: string) => void
+  // AI 换字：抹字底图打开编辑器时自动带上的新文字（可选）
+  initialText?: string
 }
 
 type Tab = 'view' | 'crop' | 'text' | 'sticker' | 'brush' | 'mosaic' | 'layers' | 'export'
@@ -291,7 +293,7 @@ function frameBadge(frames: number[]): string {
   return `帧${sorted[0] + 1}…`
 }
 
-export default function Editor({ asset, onClose, onSaved }: EditorProps) {
+export default function Editor({ asset, onClose, onSaved, initialText }: EditorProps) {
   const saveExport = useLibrary((state) => state.saveExport)
   const notify = useLibrary((state) => state.notify)
   const assets = useLibrary((state) => state.assets)
@@ -334,8 +336,34 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
   const [cropWInput, setCropWInput] = useState('')
   const [cropHInput, setCropHInput] = useState('')
 
-  const [layers, setLayers] = useState<Layer[]>([])
-  const [selectedLayerId, setSelectedLayerId] = useState<string | null>(null)
+  // AI 换字带进来的新文字：直接预置一段文字图层（默认底部署名位，白字黑描边），用户进编辑器改样式 / 位置即可
+  const initialTextLayer = useMemo<TextLayer | null>(() => {
+    const text = (initialText ?? '').trim().slice(0, 80)
+    if (!text) return null
+    return {
+      id: crypto.randomUUID(),
+      kind: 'text',
+      text,
+      x: 0.5,
+      y: 0.62,
+      size: 0.12,
+      color: '#ffffff',
+      strokeColor: '#000000',
+      strokeWidth: 0.01,
+      align: 'center',
+      fontFamily: DEFAULT_FONT_FAMILY,
+      lineHeight: 1.25,
+      background: '',
+      wrapWidth: 0.86,
+      rotation: 0,
+      visible: true,
+      locked: false
+    }
+  }, [initialText])
+  const [layers, setLayers] = useState<Layer[]>(() => (initialTextLayer ? [initialTextLayer] : []))
+  const [selectedLayerId, setSelectedLayerId] = useState<string | null>(() =>
+    initialTextLayer ? initialTextLayer.id : null
+  )
   const [mosaic, setMosaic] = useState<MosaicState>({ strokes: [], blockSize: 0.025 })
   const [mosaicActive, setMosaicActive] = useState(false)
   const [brushSize, setBrushSize] = useState(0.06)
@@ -352,8 +380,8 @@ export default function Editor({ asset, onClose, onSaved }: EditorProps) {
   const autoDraft = useMemo(() => readAutoDraft(), [])
   const [saving, setSaving] = useState(false)
   const [sending, setSending] = useState<'copy' | 'save' | 'share' | null>(null)
-  const [tab, setTab] = useState<Tab>('view')
-  const [touched, setTouched] = useState(false)
+  const [tab, setTab] = useState<Tab>(() => (initialTextLayer ? 'text' : 'view'))
+  const [touched, setTouched] = useState(() => Boolean(initialTextLayer))
   const [confirmClose, setConfirmClose] = useState(false)
   const [templates, setTemplates] = useState<TextTemplate[]>(readTextTemplates)
   const [customStickers, setCustomStickers] = useState<CustomSticker[]>(readCustomStickers)

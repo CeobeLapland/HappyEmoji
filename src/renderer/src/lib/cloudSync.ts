@@ -5,6 +5,7 @@ import type {
   LanTombstone
 } from '@shared/types'
 import { applyMetadataPatch } from './backup'
+import { syncCloudCards } from './cardsSync'
 import {
   deleteTombstone,
   findByHash,
@@ -50,6 +51,8 @@ export type CloudSyncResult = {
   collections: number
   conflicts: number
   failed: number
+  // 本次同步角色卡（AI 工坊）变更数量：新增 + 修改 + 删除
+  cards: number
 }
 
 const MIME_BY_FORMAT: Record<string, string> = {
@@ -359,6 +362,15 @@ export async function syncCloud(
     failed += result.missingHashes.length
   }
 
+  // AI 工坊角色卡（本机 localStorage）跟着图库一起同步；失败不影响图库同步结果
+  let cards = 0
+  try {
+    onProgress('正在同步角色卡…')
+    cards = (await syncCloudCards(session)).changes
+  } catch {
+    cards = 0
+  }
+
   return {
     revision: failed > 0 ? previousRev : pushed.revision,
     downloaded,
@@ -369,6 +381,7 @@ export async function syncCloud(
     deleted: meta.deleted + pushed.deleted,
     collections: meta.collections + pushed.collections,
     conflicts: pushed.conflicts + pulledConflicts,
-    failed
+    failed,
+    cards
   }
 }

@@ -3,6 +3,8 @@ import {
   AiError,
   randomSeed,
   type AiCapabilities,
+  type AiCaptionRequest,
+  type AiCaptionResult,
   type AiEditRequest,
   type AiFeatures,
   type AiGenerateRequest,
@@ -10,12 +12,15 @@ import {
   type AiImage,
   type AiProvider
 } from './types.js'
+import { requestVisionCaption } from './caption.js'
 
 export type ArkOptions = {
   baseUrl?: string
   apiKey?: string
   model?: string
   editModel?: string
+  // 视觉模型（AI 配文 / 自动打标）；留空读 config.arkCaptionModel
+  captionModel?: string
   size?: string
   timeoutMs?: number
 }
@@ -65,6 +70,11 @@ function isSeedream55(model: string): boolean {
 // 只有旧版 3.0 文生 / SeedEdit 3.0 支持 seed 参数；Seedream 4.0 / 5.x 不支持
 function supportsSeed(model: string): boolean {
   return /seedream[-_\s]?3|seededit/i.test(model)
+}
+
+// 豆包 Seed 1.6 之后的混合思考模型：默认会先思考，配文要快所以显式关闭
+function supportsThinkingSwitch(model: string): boolean {
+  return /doubao-seed-1-[6-9]|doubao-seed-[2-9]/i.test(model)
 }
 
 // 参考图上限：Seedream 4.0 最多 14 张、5.x 最多 10 张、SeedEdit 仅 1 张
@@ -127,6 +137,10 @@ export class ArkProvider implements AiProvider {
     return this.genModel
   }
 
+  get captionModel(): string {
+    return (this.options.captionModel ?? config.arkCaptionModel ?? '').trim()
+  }
+
   get model(): string {
     return this.genModel || this.editModel || '未配置模型'
   }
@@ -134,7 +148,8 @@ export class ArkProvider implements AiProvider {
   get capabilities(): AiCapabilities {
     return {
       generate: Boolean(this.genModel) && !isSeedEditModel(this.genModel),
-      edit: Boolean(this.editModel)
+      edit: Boolean(this.editModel),
+      caption: Boolean(this.captionModel)
     }
   }
 
@@ -363,5 +378,47 @@ export class ArkProvider implements AiProvider {
       )
     )
     return { images, seed, model }
+  }
+
+  // AI 配文 / 自动打标：方舟 OpenAI 兼容的 /chat/completions + 视觉理解模型（与生图共用 ARK_API_KEY）
+  async caption(request: AiCaptionRequest, signal?: AbortSignal): Promise<AiCaptionResult> {
+    const baseUrl = ((this.options.baseUrl ?? config.arkBaseUrl) || DEFAULT_BASE_URL).replace(
+      /\/+$/,
+      ''
+    )
+    const apiKey = this.options.apiKey ?? config.arkApiKey
+    const model = this.captionModel
+    const timeoutMs = this.options.timeoutMs ?? config.aiTimeoutMs
+    if (!apiKey) {
+      throw new AiError(
+        503,
+        'AI_NOT_CONFIGURED',
+        '服务端未配置火山方舟：请在 server/.env 设置 ARK_API_KEY（或在设置里填写自己的 Key）'
+      )
+    }
+    if (!model) {
+      throw new AiError(
+        503,
+        'AI_NOT_CONFIGURED',
+        '服务端未配置方舟配文模型：请在 server/.env 设置 ARK_CAPTION_MODEL（如 doubao-seed-1-6-flash-250828）'
+      )
+    }
+    const { payload, model: resolvedModel } = await requestVisionCaption({
+      baseUrl,
+      apiKey,
+      model,
+      image: request.image,
+      hint: request.hint,
+      timeoutMs,
+      signal,
+      label: '火山方舟',
+      modelEnv: 'ARK_CAPTION_MODEL',
+      // 思考模型关闭思考，避免配文等十几秒还更费 token（非思考模型不传该字段）
+      extraBody: supportsThinkingSwitch(model) ? { thinking: { type: 'disabled' } } : undefined
+    })
+    return {
+      ...payload,
+      model: resolvedModel
+    }
   }
 }

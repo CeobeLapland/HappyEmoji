@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Film, LayoutGrid, Type, X } from 'lucide-react'
+import { Film, LayoutGrid, Sparkles, Type, X } from 'lucide-react'
 import { useLibrary } from '../lib/library'
 import BatchPanel from './BatchPanel'
 import CollageDialog from './CollageDialog'
@@ -11,6 +11,7 @@ type Props = {
   filteredIds: string[]
   allFavorite: boolean
   inTrash?: boolean
+  onSendToAi?: (ids: string[]) => void
   onSelectAll: () => void
   onDone: () => void
   onCreatedAsset: (id: string) => void
@@ -21,6 +22,7 @@ export default function BatchBar({
   filteredIds,
   allFavorite,
   inTrash = false,
+  onSendToAi,
   onSelectAll,
   onDone,
   onCreatedAsset
@@ -157,6 +159,18 @@ export default function BatchBar({
                 <LayoutGrid size={12} />
                 拼图
               </button>
+              {onSendToAi && (
+                <button
+                  className="batch-btn"
+                  type="button"
+                  onClick={() => onSendToAi(selectedIds)}
+                  disabled={none}
+                  title="把选中的图片作为参考图送进 AI 工坊（最多 2 张，切到参考图改图）"
+                >
+                  <Sparkles size={12} />
+                  送 AI 改图
+                </button>
+              )}
             </>
           )}
           <button

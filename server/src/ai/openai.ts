@@ -26,7 +26,7 @@ type OpenAiPayload = {
 export class OpenAiCompatProvider implements AiProvider {
   id = 'openai'
   label = 'OpenAI 兼容'
-  capabilities = { generate: true, edit: true }
+  capabilities = { generate: true, edit: true, caption: false }
   features = { maxRefImages: 3, supportsSize: true, supportsNegative: true, editSlow: false }
   private options: OpenAiCompatOptions
 

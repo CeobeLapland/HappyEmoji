@@ -11,7 +11,13 @@ process.env.JWT_SECRET = 'happyemoji-test-secret-0123456789'
 process.env.STORAGE_QUOTA_BYTES = '1048576'
 process.env.MAX_BLOB_BYTES = '2097152'
 process.env.AI_PROVIDER = 'mock'
+// 不读取本机 server/.env 里的硅基流动配置，保证测试可重复
+process.env.AI_API_KEY = ''
+process.env.AI_MODEL = ''
+process.env.AI_MODEL_EDIT = ''
+process.env.AI_BASE_URL = ''
 process.env.AI_RATE_LIMIT = '6'
+process.env.AI_CAPTION_RATE_LIMIT = '3'
 process.env.ARK_API_KEY = ''
 process.env.ARK_MODEL = 'doubao-seedream-5-0-flash-260915'
 process.env.ARK_MODEL_OPTIONS = 'doubao-seedream-5-0-flash-260915,doubao-seedream-5-5-261028'
@@ -1029,6 +1035,117 @@ test('AI 表情工坊接口（Mock Provider）', async () => {
   assert.ok(spec.body.paths['/api/ai/keys'])
 })
 
+test('AI 配文接口：状态暴露配文能力、Mock 结构化返回、独立限流与参数校验', async () => {
+  const tinyPng = `data:image/png;base64,${Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]).toString('base64')}`
+
+  const anonymous = await api('/api/ai/caption', {
+    method: 'POST',
+    json: { image: tinyPng }
+  })
+  assert.equal(anonymous.status, 401)
+
+  const status = await api('/api/ai/status', { token: state.alice.token })
+  assert.equal(status.status, 200)
+  assert.equal(status.body.capabilities.caption, true)
+  assert.equal(status.body.caption.available, true)
+  assert.equal(status.body.caption.provider, 'mock')
+  assert.equal(status.body.caption.label, '演示模式（Mock）')
+  assert.equal(status.body.caption.model, 'mock-caption-v1')
+  assert.equal(status.body.caption.keySource, 'none')
+  assert.equal(status.body.caption.usage.used, 0)
+  assert.equal(status.body.caption.usage.remaining, 3)
+
+  const badImage = await api('/api/ai/caption', {
+    method: 'POST',
+    token: state.alice.token,
+    json: { image: 'data:text/html;base64,AAAA' }
+  })
+  assert.equal(badImage.status, 400)
+  assert.equal(badImage.body.code, 'INVALID_INPUT')
+
+  const tooLongHint = await api('/api/ai/caption', {
+    method: 'POST',
+    token: state.alice.token,
+    json: { image: tinyPng, hint: 'x'.repeat(201) }
+  })
+  assert.equal(tooLongHint.status, 400)
+
+  // 不支持配文 / 未知 / 未配置的服务商：不消耗配文额度
+  const unsupported = await api('/api/ai/caption', {
+    method: 'POST',
+    token: state.alice.token,
+    json: { image: tinyPng, provider: 'comfyui' }
+  })
+  assert.equal(unsupported.status, 501)
+  assert.equal(unsupported.body.code, 'AI_CAPTION_UNSUPPORTED')
+
+  const unknown = await api('/api/ai/caption', {
+    method: 'POST',
+    token: state.alice.token,
+    json: { image: tinyPng, provider: 'whatever' }
+  })
+  assert.equal(unknown.status, 400)
+  assert.equal(unknown.body.code, 'AI_PROVIDER_UNKNOWN')
+
+  const unconfigured = await api('/api/ai/caption', {
+    method: 'POST',
+    token: state.alice.token,
+    json: { image: tinyPng, provider: 'ark' }
+  })
+  assert.equal(unconfigured.status, 503)
+  assert.equal(unconfigured.body.code, 'AI_PROVIDER_NOT_CONFIGURED')
+
+  const captured = await api('/api/ai/caption', {
+    method: 'POST',
+    token: state.alice.token,
+    json: { image: tinyPng, hint: '给老板用' }
+  })
+  assert.equal(captured.status, 200)
+  assert.equal(captured.body.ok, true)
+  assert.equal(captured.body.provider, 'mock')
+  assert.equal(captured.body.label, '演示模式（Mock）')
+  assert.equal(captured.body.model, 'mock-caption-v1')
+  assert.ok(captured.body.title.length > 0)
+  assert.ok(captured.body.description.length > 0)
+  assert.equal(typeof captured.body.meme, 'string')
+  assert.equal(captured.body.captions.length, 3)
+  assert.ok(captured.body.captions.every((item) => item.tone && item.text))
+  assert.ok(captured.body.tags.length >= 3)
+  assert.ok(captured.body.durationMs >= 0)
+
+  // 配文额度独立于生图额度：alice 的生图额度已用完，但配文还能继续用
+  const second = await api('/api/ai/caption', {
+    method: 'POST',
+    token: state.alice.token,
+    json: { image: tinyPng }
+  })
+  assert.equal(second.status, 200)
+  const afterTwo = await api('/api/ai/status', { token: state.alice.token })
+  assert.equal(afterTwo.body.caption.usage.used, 2)
+  assert.equal(afterTwo.body.caption.usage.remaining, 1)
+  assert.equal(afterTwo.body.usage.remaining, 0)
+
+  const third = await api('/api/ai/caption', {
+    method: 'POST',
+    token: state.alice.token,
+    json: { image: tinyPng, provider: 'mock' }
+  })
+  assert.equal(third.status, 200)
+
+  const limited = await api('/api/ai/caption', {
+    method: 'POST',
+    token: state.alice.token,
+    json: { image: tinyPng }
+  })
+  assert.equal(limited.status, 429)
+  assert.equal(limited.body.code, 'RATE_LIMITED')
+  assert.ok(Number(limited.headers.get('retry-after')) >= 1)
+  assert.ok(limited.body.error.includes('配文'))
+
+  const spec = await api('/api/openapi.json')
+  assert.ok(spec.body.paths['/api/ai/caption'])
+})
+
 test('AI 用户自带 Key：加密保存、只回尾号、按用户隔离并影响可用状态', async () => {
   const anonymous = await api('/api/ai/keys')
   assert.equal(anonymous.status, 401)
@@ -1125,6 +1242,169 @@ test('AI 用户自带 Key：加密保存、只回尾号、按用户隔离并影�
   assert.equal(after.body.provider, 'mock')
   assert.equal(after.body.keySource, 'none')
   assert.equal(after.body.providers.find((item) => item.id === 'ark').configured, false)
+})
+
+test('AI 角色卡云同步：按 updatedAt 合并、墓碑删除、参数校验与按用户隔离', async () => {
+  const anonymous = await api('/api/ai/cards/sync', { method: 'POST', json: { cards: [] } })
+  assert.equal(anonymous.status, 401)
+
+  const imageA = 'data:image/webp;base64,AAAA'
+  const imageB = 'data:image/webp;base64,BBBB'
+  const now = Date.now()
+
+  // 首次推送两张卡
+  const first = await api('/api/ai/cards/sync', {
+    method: 'POST',
+    token: state.alice.token,
+    json: {
+      cards: [
+        {
+          id: 'card-cat',
+          name: '橘猫',
+          image: imageA,
+          prompt: '橘猫',
+          seed: '42',
+          createdAt: now,
+          updatedAt: now
+        },
+        {
+          id: 'card-dog',
+          name: '柴犬',
+          image: imageB,
+          prompt: '',
+          seed: '',
+          createdAt: now - 1000,
+          updatedAt: now - 1000
+        }
+      ]
+    }
+  })
+  assert.equal(first.status, 200)
+  assert.equal(first.body.cards.length, 2)
+  assert.equal(first.body.cards[0].id, 'card-cat')
+  assert.equal(first.body.cards[0].name, '橘猫')
+  assert.equal(first.body.cards[0].updatedAt, now)
+  assert.deepEqual(first.body.tombstones, [])
+
+  // 另一台设备（空本地）只拉取：服务端返回云端全量
+  const pullOnly = await api('/api/ai/cards/sync', {
+    method: 'POST',
+    token: state.alice.token,
+    json: {}
+  })
+  assert.equal(pullOnly.status, 200)
+  assert.equal(pullOnly.body.cards.length, 2)
+
+  // bob 看不到 alice 的角色卡
+  const bob = await api('/api/ai/cards/sync', { method: 'POST', token: state.bob.token, json: {} })
+  assert.equal(bob.status, 200)
+  assert.deepEqual(bob.body.cards, [])
+
+  // LWW：旧时间戳的改名不覆盖云端
+  const stale = await api('/api/ai/cards/sync', {
+    method: 'POST',
+    token: state.alice.token,
+    json: {
+      cards: [
+        { id: 'card-cat', name: '旧名字', image: imageA, createdAt: now, updatedAt: now - 50 }
+      ]
+    }
+  })
+  assert.equal(stale.status, 200)
+  assert.equal(stale.body.cards.find((item) => item.id === 'card-cat').name, '橘猫')
+
+  // 新时间戳的改名覆盖
+  const fresh = await api('/api/ai/cards/sync', {
+    method: 'POST',
+    token: state.alice.token,
+    json: {
+      cards: [
+        {
+          id: 'card-cat',
+          name: '大橘',
+          image: imageA,
+          prompt: '大橘',
+          seed: '7',
+          createdAt: now,
+          updatedAt: now + 100
+        }
+      ]
+    }
+  })
+  assert.equal(fresh.status, 200)
+  const freshCat = fresh.body.cards.find((item) => item.id === 'card-cat')
+  assert.equal(freshCat.name, '大橘')
+  assert.equal(freshCat.updatedAt, now + 100)
+
+  // 墓碑：删除 card-dog（deletedAt 晚于它的 updatedAt）
+  const removed = await api('/api/ai/cards/sync', {
+    method: 'POST',
+    token: state.alice.token,
+    json: { tombstones: [{ id: 'card-dog', deletedAt: now + 200 }] }
+  })
+  assert.equal(removed.status, 200)
+  assert.deepEqual(removed.body.cards.map((item) => item.id), ['card-cat'])
+  assert.deepEqual(removed.body.tombstones, [{ id: 'card-dog', deletedAt: now + 200 }])
+
+  // 带着旧卡片再推：不会复活
+  const resurrect = await api('/api/ai/cards/sync', {
+    method: 'POST',
+    token: state.alice.token,
+    json: {
+      cards: [
+        { id: 'card-dog', name: '柴犬', image: imageB, createdAt: now - 1000, updatedAt: now - 1000 }
+      ]
+    }
+  })
+  assert.deepEqual(resurrect.body.cards.map((item) => item.id), ['card-cat'])
+
+  // 删除之后又用更新的时间戳重新创建：可以复活
+  const revive = await api('/api/ai/cards/sync', {
+    method: 'POST',
+    token: state.alice.token,
+    json: {
+      cards: [
+        { id: 'card-dog', name: '柴犬二代', image: imageB, createdAt: now, updatedAt: now + 300 }
+      ]
+    }
+  })
+  assert.equal(
+    revive.body.cards.some((item) => item.id === 'card-dog' && item.name === '柴犬二代'),
+    true
+  )
+
+  // 校验：非法图片 / 非法 ID / 超长名称
+  const badImage = await api('/api/ai/cards/sync', {
+    method: 'POST',
+    token: state.alice.token,
+    json: { cards: [{ id: 'card-x', name: 'x', image: 'data:text/html;base64,AAAA' }] }
+  })
+  assert.equal(badImage.status, 400)
+  const badId = await api('/api/ai/cards/sync', {
+    method: 'POST',
+    token: state.alice.token,
+    json: { cards: [{ id: 'bad id!', name: 'x', image: imageA }] }
+  })
+  assert.equal(badId.status, 400)
+  const tooLongName = await api('/api/ai/cards/sync', {
+    method: 'POST',
+    token: state.alice.token,
+    json: { cards: [{ id: 'card-y', name: 'x'.repeat(41), image: imageA }] }
+  })
+  assert.equal(tooLongName.status, 400)
+
+  // GET 列表同样按用户隔离
+  const list = await api('/api/ai/cards', { token: state.alice.token })
+  assert.equal(list.status, 200)
+  assert.equal(list.body.cards.length, 2)
+  // card-dog 已用更新的时间戳复活，墓碑随之清除
+  assert.equal(list.body.tombstones.length, 0)
+  const listBob = await api('/api/ai/cards', { token: state.bob.token })
+  assert.equal(listBob.body.cards.length, 0)
+
+  const spec = await api('/api/openapi.json')
+  assert.ok(spec.body.paths['/api/ai/cards/sync'])
+  assert.ok(spec.body.paths['/api/ai/cards'])
 })
 
 test('blob 上传校验：文件头、hash、去重、大小上限与用户配额', async () => {

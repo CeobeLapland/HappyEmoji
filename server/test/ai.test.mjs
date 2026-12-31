@@ -25,10 +25,11 @@ const { ComfyUiProvider, applyWorkflow, applyEditWorkflow } = await import('../d
 const { OpenAiCompatProvider } = await import('../dist/ai/openai.js')
 const { SiliconFlowProvider } = await import('../dist/ai/siliconflow.js')
 const { ArkProvider } = await import('../dist/ai/ark.js')
-const { aiModelOptions, getAiProvider, isAiProviderConfigured, listAiProviders } = await import(
+const { aiModelOptions, getAiProvider, isAiProviderConfigured, listAiProviders, resolveCaptionProviderId } = await import(
   '../dist/ai/index.js'
 )
 const { AiError } = await import('../dist/ai/types.js')
+const { buildCaptionMessages, parseCaptionContent } = await import('../dist/ai/caption.js')
 
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
 
@@ -1257,6 +1258,235 @@ test('服务商模型列表：方舟默认模型排最前 + ARK_MODEL_OPTIONS �
   assert.equal(withoutKey.online, false)
   const withUserKey = await getAiProvider('ark', undefined, { apiKey: 'user-ark-key' }).probe()
   assert.equal(withUserKey.online, true)
+})
+
+test('AI 配文解析：围栏 JSON / 前后解释 / 字符串配文 / 标签清洗与非法返回', () => {
+  const fenced = parseCaptionContent(
+    '```json\n{"title":" #好耶# ","description":"一只开心的小猫","meme":"","captions":["好耶！","冲鸭","收到收到","第四条不要"],"tags":["#打工人","#打工人"," 摸鱼 ","","超长标签超长标签超长标签超长标签","开心"]}\n```'
+  )
+  assert.equal(fenced.title, '好耶')
+  assert.equal(fenced.description, '一只开心的小猫')
+  assert.equal(fenced.meme, '')
+  assert.deepEqual(fenced.captions, [
+    { tone: '可爱', text: '好耶！' },
+    { tone: '吐槽', text: '冲鸭' },
+    { tone: '阴阳', text: '收到收到' }
+  ])
+  assert.deepEqual(fenced.tags, ['打工人', '摸鱼', '超长标签超长标签超长标签', '开心'])
+
+  const wrapped = parseCaptionContent(
+    '好的，结果如下：\n{"title":"无语","meme":"我真的会谢","captions":[{"tone":"可爱","text":"..."},{"tone":"","text":"行吧"},{"tone":"阴阳","text":"厉害"}],"tags":["无语"]}\n希望有帮助'
+  )
+  assert.equal(wrapped.title, '无语')
+  assert.equal(wrapped.description, '')
+  assert.equal(wrapped.meme, '我真的会谢')
+  assert.equal(wrapped.captions.length, 3)
+  assert.equal(wrapped.captions[1].tone, '吐槽')
+  assert.deepEqual(wrapped.captions.map((item) => item.tone), ['可爱', '吐槽', '阴阳'])
+
+  assert.throws(
+    () => parseCaptionContent('not json at all'),
+    (error) => error instanceof AiError && error.code === 'AI_CAPTION_INVALID'
+  )
+  assert.throws(
+    () => parseCaptionContent(''),
+    (error) => error instanceof AiError && error.code === 'AI_CAPTION_INVALID'
+  )
+  assert.throws(
+    () => parseCaptionContent('{}'),
+    (error) => error instanceof AiError && error.code === 'AI_CAPTION_INVALID'
+  )
+
+  // 发出去的请求：图片在前、文字在后、detail=low，补充说明写进提示词
+  const messages = buildCaptionMessages({ data: makePng(), mime: 'image/png' }, '给老板用')
+  assert.equal(messages[0].role, 'system')
+  assert.ok(messages[0].content.includes('JSON'))
+  assert.ok(messages[0].content.includes('description'))
+  const content = messages[1].content
+  assert.equal(content[0].type, 'image_url')
+  assert.ok(content[0].image_url.url.startsWith('data:image/png;base64,'))
+  assert.equal(content[0].image_url.detail, 'low')
+  assert.equal(content[1].type, 'text')
+  assert.ok(content[1].text.includes('给老板用'))
+  assert.ok(content[1].text.includes('图片描述'))
+})
+
+test('Mock Provider：AI 配文返回完整结构（标题 / 梗名 / 3 条语气 / 标签）', async () => {
+  const provider = new MockProvider()
+  assert.equal(provider.capabilities.caption, true)
+  assert.equal(provider.captionModel, 'mock-caption-v1')
+  // 服务端默认 AI_PROVIDER=mock（演示模式）时配文自动选 mock
+  assert.equal(resolveCaptionProviderId(), 'mock')
+  assert.equal(resolveCaptionProviderId(new Set(['ark'])), 'mock')
+  const result = await provider.caption({
+    image: { data: makePng(), mime: 'image/png' },
+    hint: '给老板用'
+  })
+  assert.equal(result.model, 'mock-caption-v1')
+  assert.ok(result.title.length > 0)
+  assert.ok(result.description.length > 0)
+  assert.ok(result.meme.length > 0)
+  assert.equal(result.captions.length, 3)
+  assert.deepEqual(result.captions.map((item) => item.tone), ['可爱', '吐槽', '阴阳'])
+  assert.ok(result.tags.length >= 3)
+  // 不同补充说明会拿到不同示例，方便演示与手测区分
+  const other = await provider.caption({ image: { data: makePng(), mime: 'image/png' }, hint: '' })
+  assert.ok(other.title.length > 0)
+})
+
+test('硅基流动 Provider：AI 配文走 chat/completions（视觉模型 + data URL 图片）', async () => {
+  const png = makePng()
+  const captured = []
+  const { server, url } = await startServer(async (request, response) => {
+    captured.push({
+      path: request.url,
+      auth: request.headers.authorization ?? '',
+      body: JSON.parse(await readBody(request))
+    })
+    response.setHeader('Content-Type', 'application/json')
+    response.end(
+      JSON.stringify({
+        model: 'Qwen/Qwen3-VL-8B-Instruct',
+        choices: [
+          {
+            message: {
+              content:
+                '```json\n{"title":"摸鱼小猫","description":"一只圆滚滚的卡通橘猫趴在桌边，眯着眼笑。","meme":"摸鱼","captions":[{"tone":"可爱","text":"摸鱼喵"},{"tone":"吐槽","text":"活干不完"},{"tone":"阴阳","text":"收到马上处理"}],"tags":["摸鱼","猫猫"]}\n```'
+            }
+          }
+        ]
+      })
+    )
+  })
+  try {
+    const provider = new SiliconFlowProvider({
+      baseUrl: url,
+      apiKey: 'test-key',
+      model: 'Kwai-Kolors/Kolors',
+      editModel: '',
+      captionModel: 'Qwen/Qwen3-VL-8B-Instruct',
+      timeoutMs: 5000
+    })
+    assert.equal(provider.capabilities.caption, true)
+    assert.equal(provider.captionModel, 'Qwen/Qwen3-VL-8B-Instruct')
+    const result = await provider.caption({
+      image: { data: png, mime: 'image/png' },
+      hint: '给老板用'
+    })
+    assert.equal(result.title, '摸鱼小猫')
+    assert.ok(result.description.includes('橘猫'))
+    assert.equal(result.meme, '摸鱼')
+    assert.equal(result.captions.length, 3)
+    assert.deepEqual(result.tags, ['摸鱼', '猫猫'])
+    assert.equal(result.model, 'Qwen/Qwen3-VL-8B-Instruct')
+    assert.equal(captured.length, 1)
+    assert.equal(captured[0].path, '/chat/completions')
+    assert.equal(captured[0].auth, 'Bearer test-key')
+    assert.equal(captured[0].body.model, 'Qwen/Qwen3-VL-8B-Instruct')
+    assert.equal(captured[0].body.max_tokens, 700)
+    const content = captured[0].body.messages[1].content
+    assert.equal(content[0].type, 'image_url')
+    assert.ok(content[0].image_url.url.startsWith('data:image/png;base64,'))
+    assert.equal(content[0].image_url.detail, 'low')
+    assert.ok(content[1].text.includes('给老板用'))
+
+    // 未配置 Key / 配文模型：503
+    const noKey = new SiliconFlowProvider({
+      baseUrl: url,
+      apiKey: '',
+      model: 'Kwai-Kolors/Kolors',
+      captionModel: 'Qwen/Qwen3-VL-8B-Instruct'
+    })
+    await assert.rejects(
+      () => noKey.caption({ image: { data: png, mime: 'image/png' } }),
+      (error) => error instanceof AiError && error.code === 'AI_NOT_CONFIGURED'
+    )
+  } finally {
+    await closeServer(server)
+  }
+})
+
+test('火山方舟 Provider：AI 配文关闭思考模式、非思考模型不传并透传错误', async () => {
+  const png = makePng()
+  const captured = []
+  let failNext = false
+  const { server, url } = await startServer(async (request, response) => {
+    captured.push({ path: request.url, body: JSON.parse(await readBody(request)) })
+    response.setHeader('Content-Type', 'application/json')
+    if (failNext) {
+      response.statusCode = 404
+      response.end(
+        JSON.stringify({
+          error: { message: 'The model does not exist', code: 'ModelNotFound' }
+        })
+      )
+      return
+    }
+    response.end(
+      JSON.stringify({
+        model: captured[captured.length - 1].body.model,
+        choices: [
+          {
+            message: {
+              content: JSON.stringify({
+                title: '破防了',
+                description: '一只卡通猫猫戴着歪歪的圣诞帽，背景是红色和绿色。',
+                meme: '破防了',
+                captions: [
+                  { tone: '可爱', text: '呜' },
+                  { tone: '吐槽', text: '啊' },
+                  { tone: '阴阳', text: '呵' }
+                ],
+                tags: ['破防', '日常']
+              })
+            }
+          }
+        ]
+      })
+    )
+  })
+  try {
+    const thinking = new ArkProvider({
+      baseUrl: url,
+      apiKey: 'ark-key',
+      model: 'doubao-seedream-5-0-flash-260915',
+      captionModel: 'doubao-seed-1-6-flash-250828',
+      timeoutMs: 5000
+    })
+    assert.equal(thinking.capabilities.caption, true)
+    const result = await thinking.caption({
+      image: { data: png, mime: 'image/png' },
+      hint: '上班场景'
+    })
+    assert.equal(result.title, '破防了')
+    assert.ok(result.description.includes('圣诞帽'))
+    assert.equal(result.model, 'doubao-seed-1-6-flash-250828')
+    assert.equal(captured[0].path, '/chat/completions')
+    assert.deepEqual(captured[0].body.thinking, { type: 'disabled' })
+    assert.equal(captured[0].body.messages[1].content[0].image_url.detail, 'low')
+    assert.ok(captured[0].body.messages[1].content[1].text.includes('上班场景'))
+
+    const plain = new ArkProvider({
+      baseUrl: url,
+      apiKey: 'ark-key',
+      captionModel: 'doubao-1-5-vision-pro-32k-250115',
+      timeoutMs: 5000
+    })
+    await plain.caption({ image: { data: png, mime: 'image/png' } })
+    assert.equal('thinking' in captured[1].body, false)
+
+    failNext = true
+    await assert.rejects(
+      () => plain.caption({ image: { data: png, mime: 'image/png' } }),
+      (error) =>
+        error instanceof AiError &&
+        error.code === 'AI_PROVIDER_ERROR' &&
+        error.message.includes('火山方舟配文失败') &&
+        error.message.includes('ARK_CAPTION_MODEL')
+    )
+  } finally {
+    await closeServer(server)
+  }
 })
 
 after(() => {

@@ -32,7 +32,7 @@ export type AiStatus = {
   models?: string[]
   // 当前服务商的 Key 来源：user = 用户在设置里填的自有 Key；server = 服务端 .env；none = 不需要 / 未配置
   keySource?: 'user' | 'server' | 'none'
-  capabilities: { generate: boolean; edit: boolean }
+  capabilities: { generate: boolean; edit: boolean; caption?: boolean }
   features?: AiFeatures
   online: boolean | null
   detail: string
@@ -40,6 +40,17 @@ export type AiStatus = {
   providers?: AiProviderOption[]
   limits: { rateLimitPerHour: number; maxCount: number; maxPrompt: number }
   usage?: AiUsage
+  // AI 配文 / 自动打标能力（独立于当前生图服务商，服务端自动挑可用视觉模型）
+  caption?: AiCaptionInfo
+}
+
+export type AiCaptionInfo = {
+  available: boolean
+  provider: string
+  label: string
+  model: string
+  keySource: 'user' | 'server' | 'none'
+  usage: AiUsage
 }
 
 export type AiGenerateParams = {
@@ -191,6 +202,76 @@ export async function editAiImages(
   signal?: AbortSignal
 ): Promise<AiGenerateResponse> {
   return postAiRequest(session, '/api/ai/edit', params, signal)
+}
+
+// AI 配文 / 自动打标：看一张图，返回标题、梗名、3 条不同语气的配文与建议标签
+export type AiCaptionResponse = {
+  provider: string
+  label: string
+  model: string
+  durationMs: number
+  title: string
+  // 图片客观描述（图里有什么：角色 / 表情动作 / 画面文字 / 背景配色）
+  description: string
+  meme: string
+  captions: Array<{ tone: string; text: string }>
+  tags: string[]
+}
+
+export type AiCaptionParams = {
+  // 图片 data URL（PNG / JPG / WebP，建议先压到最长边 768 左右）
+  image: string
+  // 补充说明（可选），如「给老板用」
+  hint?: string
+  // 指定服务商（可选）；不传由服务端自动挑选可用的配文模型
+  provider?: string
+}
+
+export async function captionAiImage(
+  session: CloudSession,
+  params: AiCaptionParams,
+  signal?: AbortSignal
+): Promise<AiCaptionResponse> {
+  let response: Response
+  try {
+    response = await fetch(`${session.server}/api/ai/caption`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${session.token}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify(params),
+      signal
+    })
+  } catch (error) {
+    if (signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) {
+      throw new Error('已取消配文')
+    }
+    throw new CloudError('连不上服务器，请确认后端已启动、地址和网络正确')
+  }
+
+  const text = await response.text()
+  type CaptionPayload = Partial<AiCaptionResponse> & { ok?: boolean; error?: string }
+  let payload: CaptionPayload | null = null
+  try {
+    payload = text ? (JSON.parse(text) as CaptionPayload) : null
+  } catch {
+    payload = null
+  }
+  if (!response.ok || !payload || payload.ok === false) {
+    throw new CloudError(payload?.error ?? `请求失败（HTTP ${response.status}）`, response.status)
+  }
+  return {
+    provider: payload.provider ?? '',
+    label: payload.label ?? '',
+    model: payload.model ?? '',
+    durationMs: Number(payload.durationMs) || 0,
+    title: typeof payload.title === 'string' ? payload.title : '',
+    description: typeof payload.description === 'string' ? payload.description : '',
+    meme: typeof payload.meme === 'string' ? payload.meme : '',
+    captions: Array.isArray(payload.captions) ? payload.captions : [],
+    tags: Array.isArray(payload.tags) ? payload.tags : []
+  }
 }
 
 // 用户自带 AI API Key（只返回尾号提示，明文只在保存时发给服务端一次）

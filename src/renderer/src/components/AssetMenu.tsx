@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Copy, Layers, Pencil, RotateCcw, Save, Share2, Star, Trash2 } from 'lucide-react'
+import { Copy, Layers, Pencil, RotateCcw, Save, Share2, Sparkles, Star, Trash2 } from 'lucide-react'
 import { useLibrary } from '../lib/library'
 import type { Asset } from '../lib/types'
 import {
@@ -19,6 +19,7 @@ type Props = {
   inTrash: boolean
   onClose: () => void
   onEdit: (id: string) => void
+  onSendToAi?: (id: string) => void
   onDelete: (id: string) => void
   onRestore: (id: string) => void
   onMultiSelect?: (id: string) => void
@@ -31,6 +32,7 @@ export default function AssetMenu({
   inTrash,
   onClose,
   onEdit,
+  onSendToAi,
   onDelete,
   onRestore,
   onMultiSelect
@@ -122,6 +124,19 @@ export default function AssetMenu({
         <button type="button" role="menuitem" onClick={() => { onClose(); onEdit(asset.id) }}>
           <Pencil size={13} />
           编辑
+        </button>
+      )}
+      {!inTrash && onSendToAi && (
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            onClose()
+            onSendToAi(asset.id)
+          }}
+        >
+          <Sparkles size={13} />
+          用作 AI 参考图
         </button>
       )}
       {platform.capabilities.clipboardImage && (

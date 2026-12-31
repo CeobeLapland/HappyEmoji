@@ -93,6 +93,10 @@ import { matchesSearchFilters, matchesSearchTokens, parseSearchQuery } from './l
 import { buildCollectionTree, collectionSubtreeIds } from './lib/collectionTree'
 import { DUPLICATE_DISTANCE, groupSimilarAssets } from './lib/similar'
 import { tagCandidates } from './lib/ocr'
+import { blobToReferenceDataUrl, captionAiImage, editAiImages, fetchAiStatus, type AiCaptionResponse } from './lib/ai'
+import { AI_DEFAULT_NEGATIVE, AI_SWAP_TEXT_PROMPT } from './lib/aiPresets'
+import { readAiModelPreference, readAiProviderPreference } from './lib/aiSettings'
+import { readCloudSession } from './lib/cloud'
 import {
   copyImageToClipboard,
   dragIconFromAsset,
@@ -243,6 +247,8 @@ type DetailPanelProps = {
   onClose: () => void
   onQuickPreview: () => void
   onEdit: (id: string) => void
+  onEditWithText: (id: string, text: string) => void
+  onSendToAi: (id: string) => void
   onPixelEdit: (id: string, quick?: boolean, animated?: boolean) => void
   onDelete: (id: string) => void
   onRestore: (id: string) => void
@@ -259,6 +265,8 @@ function DetailPanel({
   onClose,
   onQuickPreview,
   onEdit,
+  onEditWithText,
+  onSendToAi,
   onPixelEdit,
   onDelete,
   onRestore,
@@ -266,6 +274,7 @@ function DetailPanel({
 }: DetailPanelProps) {
   const toggleFavorite = useLibrary((state) => state.toggleFavorite)
   const updateAsset = useLibrary((state) => state.updateAsset)
+  const saveExport = useLibrary((state) => state.saveExport)
   const recordUsage = useLibrary((state) => state.recordUsage)
   const renameAsset = useLibrary((state) => state.renameAsset)
   const deleteAssets = useLibrary((state) => state.deleteAssets)
@@ -288,6 +297,30 @@ function DetailPanel({
   const [confirmPurge, setConfirmPurge] = useState(false)
   const [sendBusy, setSendBusy] = useState<'copy' | 'save' | 'share' | null>(null)
   const [ocrDialogOpen, setOcrDialogOpen] = useState(false)
+  const cloudSession = useMemo(() => readCloudSession(), [asset.id])
+  const [captionHint, setCaptionHint] = useState('')
+  const [captionBusy, setCaptionBusy] = useState(false)
+  const [captionError, setCaptionError] = useState('')
+  const [captionResult, setCaptionResult] = useState<AiCaptionResponse | null>(null)
+  const captionTicketRef = useRef(0)
+  const [swapText, setSwapText] = useState('')
+  const [swapBusy, setSwapBusy] = useState(false)
+  const [swapError, setSwapError] = useState('')
+  const [swapResult, setSwapResult] = useState<{
+    blob: Blob
+    url: string
+    model: string
+    durationMs: number
+  } | null>(null)
+  const [swapSaving, setSwapSaving] = useState(false)
+  const swapTicketRef = useRef(0)
+  const swapAbortRef = useRef<AbortController | null>(null)
+  const swapResultRef = useRef<{
+    blob: Blob
+    url: string
+    model: string
+    durationMs: number
+  } | null>(null)
   const previewUrl = useOriginalUrl(asset.id)
   const tags = asset.tags ?? []
   const ocrText = asset.ocrText
@@ -310,6 +343,21 @@ function DetailPanel({
     setConfirmPurge(false)
     setSendBusy(null)
     setOcrDialogOpen(false)
+    captionTicketRef.current += 1
+    setCaptionHint('')
+    setCaptionBusy(false)
+    setCaptionError('')
+    setCaptionResult(null)
+    swapTicketRef.current += 1
+    swapAbortRef.current?.abort()
+    swapAbortRef.current = null
+    if (swapResultRef.current) URL.revokeObjectURL(swapResultRef.current.url)
+    swapResultRef.current = null
+    setSwapText('')
+    setSwapBusy(false)
+    setSwapError('')
+    setSwapResult(null)
+    setSwapSaving(false)
     dragPathRef.current = null
     dragPayloadRef.current = null
     dragIconRef.current = null
@@ -335,6 +383,19 @@ function DetailPanel({
     const timer = window.setTimeout(() => setConfirmPurge(false), 3000)
     return () => window.clearTimeout(timer)
   }, [confirmPurge])
+
+  useEffect(() => {
+    swapResultRef.current = swapResult
+  }, [swapResult])
+
+  // 详情面板卸载（切换视图 / 关闭）时中止抹字请求并释放预览 URL
+  useEffect(() => {
+    return () => {
+      swapAbortRef.current?.abort()
+      if (swapResultRef.current) URL.revokeObjectURL(swapResultRef.current.url)
+      swapResultRef.current = null
+    }
+  }, [])
 
   function commitName() {
     if (cancelNameRef.current) {
@@ -459,6 +520,206 @@ function DetailPanel({
   function handleClearOcr() {
     void updateAsset(asset.id, { ocrText: '' })
     notify('已清除识别文字')
+  }
+
+  async function handleCaption() {
+    if (captionBusy) return
+    const session = readCloudSession()
+    if (!session) {
+      setCaptionError('请先登录云端账号后再使用 AI 配文')
+      return
+    }
+    const ticket = ++captionTicketRef.current
+    setCaptionBusy(true)
+    setCaptionError('')
+    try {
+      const blob = await getOriginal(asset.id)
+      if (!blob) throw new Error('原图读取失败')
+      const image = await blobToReferenceDataUrl(blob, 768)
+      const result = await captionAiImage(session, {
+        image,
+        hint: captionHint.trim() || undefined
+      })
+      if (ticket !== captionTicketRef.current) return
+      setCaptionResult(result)
+      if (result.title || result.captions.length > 0 || result.tags.length > 0) {
+        const seconds = result.durationMs ? ` · ${(result.durationMs / 1000).toFixed(1)}s` : ''
+        notify(`AI 配文完成（${result.label || result.provider}${seconds}）`)
+      } else {
+        setCaptionError('AI 没有返回可用内容，请换个补充说明再试')
+      }
+    } catch (error) {
+      if (ticket !== captionTicketRef.current) return
+      setCaptionError(error instanceof Error ? error.message : 'AI 配文失败，请稍后重试')
+    } finally {
+      if (ticket === captionTicketRef.current) setCaptionBusy(false)
+    }
+  }
+
+  function handleUseCaptionTitle() {
+    const title = captionResult?.title?.trim()
+    if (!title) return
+    if (title !== asset.name) void renameAsset(asset.id, title)
+    setName(title)
+    notify(`已采用标题「${title}」`)
+  }
+
+  function handleUseCaptionNote(text: string) {
+    if (!text) return
+    setNote(text)
+    if ((asset.note ?? '') !== text) void updateAsset(asset.id, { note: text })
+    notify('已采用配文到备注')
+  }
+
+  function handleUseCaptionTag(tag: string) {
+    const value = tag.trim()
+    if (!value || tags.includes(value)) return
+    void addTag(asset.id, value)
+    notify(`已加入标签 #${value}`)
+  }
+
+  function handleUseAllCaptionTags() {
+    if (!captionResult) return
+    const next = Array.from(
+      new Set([...tags, ...captionResult.tags.map((tag) => tag.trim()).filter(Boolean)])
+    )
+    const added = next.length - tags.length
+    if (added <= 0) {
+      notify('建议标签都已在标签里了')
+      return
+    }
+    void updateAsset(asset.id, { tags: next })
+    notify(`已加入 ${added} 个标签`)
+  }
+
+  // 一键采用：标题 → 名称；标签 → 标签；备注为空时把第一条配文写入备注（已有备注保留）
+  function handleUseCaptionAll() {
+    if (!captionResult) return
+    const newTags = captionResult.tags.filter((tag) => tag && !tags.includes(tag))
+    const title = captionResult.title.trim()
+    const firstCaption = captionResult.captions[0]?.text ?? ''
+    const patch: { name?: string; tags?: string[]; note?: string } = {}
+    if (title && title !== asset.name) patch.name = title
+    if (newTags.length > 0) patch.tags = [...tags, ...newTags]
+    if (firstCaption && !note.trim()) patch.note = firstCaption
+    if (!patch.name && !patch.tags && !patch.note) {
+      notify(note.trim() ? '标题和标签都已采用（备注保留原内容）' : '已经全部采用了')
+      return
+    }
+    void updateAsset(asset.id, patch)
+    if (patch.name) setName(patch.name)
+    if (patch.note) setNote(patch.note)
+    const parts = [
+      patch.name ? '标题' : '',
+      patch.tags ? `${newTags.length} 个标签` : '',
+      patch.note ? '第一条配文写入备注' : ''
+    ].filter(Boolean)
+    const keptNote = firstCaption && !patch.note && note.trim() ? '；备注已保留原内容' : ''
+    notify(`已采用：${parts.join('、')}${keptNote}`)
+  }
+
+  async function handleCopyCaptionDescription() {
+    const text = captionResult?.description ?? ''
+    if (!text) return
+    try {
+      await navigator.clipboard.writeText(text)
+      notify('已复制图片描述')
+    } catch {
+      notify('复制失败，请手动选择文字复制')
+    }
+  }
+
+  // AI 换字第一步：让 AI 抹掉图上所有文字（保留原背景与画风，不做去白底 / 描边）
+  async function handleEraseText() {
+    if (swapBusy || swapSaving) return
+    const session = readCloudSession()
+    if (!session) {
+      setSwapError('请先登录云端账号后再使用 AI 换字')
+      return
+    }
+    const ticket = ++swapTicketRef.current
+    swapAbortRef.current?.abort()
+    const controller = new AbortController()
+    swapAbortRef.current = controller
+    setSwapBusy(true)
+    setSwapError('')
+    try {
+      const blob = await getOriginal(asset.id)
+      if (!blob) throw new Error('原图读取失败')
+      const image = await blobToReferenceDataUrl(blob, 1024)
+      // 跟随 AI 工坊里选的 AI 服务商 / 模型（本机偏好），没选就用服务端默认
+      const providerPref = readAiProviderPreference()
+      const modelPref = providerPref ? readAiModelPreference(providerPref) : ''
+      const status = await fetchAiStatus(
+        session,
+        providerPref || undefined,
+        modelPref || undefined
+      )
+      if (ticket !== swapTicketRef.current) return
+      if (!status.capabilities.edit) {
+        throw new Error(
+          '当前 AI 工坊的服务商不支持参考图编辑，请在 AI 工坊切到火山方舟 / 硅基流动等支持改图的服务商'
+        )
+      }
+      const model = status.models && status.models.length > 0 ? status.model : undefined
+      const result = await editAiImages(
+        session,
+        {
+          prompt: AI_SWAP_TEXT_PROMPT,
+          negative: AI_DEFAULT_NEGATIVE,
+          count: 1,
+          provider: status.provider,
+          model,
+          images: [image]
+        },
+        controller.signal
+      )
+      if (ticket !== swapTicketRef.current) return
+      const raw = result.blobs[0]
+      if (!raw) throw new Error('AI 没有返回图片')
+      const url = URL.createObjectURL(raw)
+      if (swapResultRef.current) URL.revokeObjectURL(swapResultRef.current.url)
+      const entry = {
+        blob: raw,
+        url,
+        model: result.model,
+        durationMs: result.durationMs
+      }
+      swapResultRef.current = entry
+      setSwapResult(entry)
+      notify(
+        `抹字完成（${status.label || result.provider}${result.durationMs ? ` · ${(result.durationMs / 1000).toFixed(1)}s` : ''}）`
+      )
+    } catch (error) {
+      if (ticket !== swapTicketRef.current) return
+      const message = error instanceof Error ? error.message : 'AI 抹字失败，请稍后重试'
+      if (message === '已取消生成') return
+      setSwapError(message)
+    } finally {
+      if (ticket === swapTicketRef.current) setSwapBusy(false)
+    }
+  }
+
+  // AI 换字第二步：把抹字底图存进图库（打 AI / AI抹字 标签），再用编辑器打开；填了新文字就直接预置文字图层
+  async function handleSwapToEditor() {
+    if (!swapResult || swapSaving) return
+    setSwapSaving(true)
+    setSwapError('')
+    try {
+      const baseName =
+        asset.name.replace(/[\\/:*?"<>|\s]+/g, '').slice(0, 12) || '换字'
+      const id = await saveExport(swapResult.blob, `${baseName}_抹字底图.png`)
+      await addTag(id, 'AI')
+      await addTag(id, 'AI抹字')
+      const text = swapText.trim()
+      if (text) onEditWithText(id, text)
+      else onEdit(id)
+      notify('抹字底图已存入图库，去编辑器配新字吧')
+    } catch (error) {
+      setSwapError(error instanceof Error ? error.message : '保存抹字底图失败')
+    } finally {
+      setSwapSaving(false)
+    }
   }
 
   return (
@@ -732,6 +993,224 @@ function DetailPanel({
         />
       </section>
 
+      {!inTrash && cloudSession && (
+        <section className="detail-section ai-caption-section">
+          <h5>AI 配文</h5>
+          <div className="ai-caption-bar">
+            <input
+              className="ai-caption-hint"
+              value={captionHint}
+              onChange={(event) => setCaptionHint(event.target.value)}
+              placeholder="补充说明（可选），如：给老板用"
+              maxLength={200}
+              disabled={captionBusy}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  void handleCaption()
+                }
+              }}
+            />
+            <button
+              className="action ai-caption-run"
+              type="button"
+              disabled={captionBusy}
+              onClick={() => void handleCaption()}
+              title="让 AI 看图写图片描述、标题、3 条不同语气的配文、梗名与标签"
+            >
+              <Sparkles size={14} />
+              {captionBusy ? '配文中…' : captionResult ? '重新配文' : 'AI 配文'}
+            </button>
+          </div>
+          {captionError && <p className="ai-caption-error">{captionError}</p>}
+          {captionResult && (
+            <div className="ai-caption-result">
+              {captionResult.description && (
+                <div className="ai-caption-block">
+                  <div className="ai-caption-row ai-caption-desc-head">
+                    <span className="ai-caption-label">图片描述</span>
+                    <button
+                      className="ai-caption-use"
+                      type="button"
+                      title="复制图片描述"
+                      onClick={() => void handleCopyCaptionDescription()}
+                    >
+                      <Copy size={11} />
+                      复制
+                    </button>
+                  </div>
+                  <p className="ai-caption-desc">{captionResult.description}</p>
+                </div>
+              )}
+
+              <div className="ai-caption-block">
+                <span className="ai-caption-label">标题</span>
+                <div className="ai-caption-row">
+                  <strong className="ai-caption-title">{captionResult.title || '（无）'}</strong>
+                  <button
+                    className="ai-caption-use"
+                    type="button"
+                    disabled={!captionResult.title || asset.name === captionResult.title}
+                    onClick={handleUseCaptionTitle}
+                  >
+                    {asset.name === captionResult.title ? '已采用' : '用作名称'}
+                  </button>
+                </div>
+              </div>
+
+              {captionResult.meme && (
+                <div className="ai-caption-block">
+                  <span className="ai-caption-label">梗名</span>
+                  <div className="ai-caption-row">
+                    <span className="ai-caption-meme">{captionResult.meme}</span>
+                    <button
+                      className="ai-caption-use"
+                      type="button"
+                      disabled={tags.includes(captionResult.meme)}
+                      onClick={() => handleUseCaptionTag(captionResult.meme)}
+                    >
+                      {tags.includes(captionResult.meme) ? '已加标签' : '加入标签'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {captionResult.captions.length > 0 && (
+                <div className="ai-caption-block">
+                  <span className="ai-caption-label">配文（采用后写入备注）</span>
+                  <ul className="ai-caption-list">
+                    {captionResult.captions.map((item, index) => (
+                      <li
+                        key={`${item.tone}-${index}`}
+                        className={note === item.text ? 'is-used' : ''}
+                      >
+                        <span className="ai-caption-tone">{item.tone}</span>
+                        <span className="ai-caption-text">{item.text}</span>
+                        <button
+                          className="ai-caption-use"
+                          type="button"
+                          onClick={() => handleUseCaptionNote(item.text)}
+                        >
+                          {note === item.text ? '已采用' : '采用'}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {captionResult.tags.length > 0 && (
+                <div className="ai-caption-block">
+                  <span className="ai-caption-label">建议标签</span>
+                  <div className="tag-list">
+                    {captionResult.tags
+                      .filter((tag) => !tags.includes(tag))
+                      .map((tag) => (
+                        <button
+                          className="tag-chip tag-chip-add"
+                          type="button"
+                          key={tag}
+                          onClick={() => handleUseCaptionTag(tag)}
+                        >
+                          {tag}
+                          <span>＋</span>
+                        </button>
+                      ))}
+                    {captionResult.tags.every((tag) => tags.includes(tag)) && (
+                      <span className="tag-empty">建议标签都已加入</span>
+                    )}
+                  </div>
+                  {captionResult.tags.some((tag) => !tags.includes(tag)) && (
+                    <button
+                      className="action ai-caption-all-tags"
+                      type="button"
+                      onClick={handleUseAllCaptionTags}
+                    >
+                      <Tag size={13} />
+                      全部加入标签
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <div className="ai-caption-foot">
+                <span className="ai-caption-meta">
+                  {captionResult.label || captionResult.provider}
+                  {captionResult.model ? ` · ${captionResult.model}` : ''}
+                  {captionResult.durationMs
+                    ? ` · ${(captionResult.durationMs / 1000).toFixed(1)}s`
+                    : ''}
+                </span>
+                <button
+                  className="action solid ai-caption-adopt-all"
+                  type="button"
+                  onClick={handleUseCaptionAll}
+                  title="采用标题与全部标签；备注为空时同时写入第一条配文"
+                >
+                  全部采用
+                </button>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
+      {!inTrash && cloudSession && (
+        <section className="detail-section ai-swap-section">
+          <h5>AI 换字</h5>
+          <p className="ai-swap-hint">
+            AI 抹掉图上原有文字（保留主体和背景，不去白底 / 不描边），再进编辑器配新字。
+          </p>
+          <input
+            className="ai-caption-hint ai-swap-input"
+            value={swapText}
+            onChange={(event) => setSwapText(event.target.value)}
+            placeholder="新文字（可选）：会直接带进编辑器"
+            maxLength={60}
+            disabled={swapBusy || swapSaving}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') {
+                event.preventDefault()
+                void handleEraseText()
+              }
+            }}
+          />
+          <div className="ai-swap-bar">
+            <button
+              className="action ai-swap-run"
+              type="button"
+              disabled={swapBusy || swapSaving}
+              title="让 AI 把图上的文字抹掉，得到干净的底图"
+              onClick={() => void handleEraseText()}
+            >
+              <Sparkles size={14} />
+              {swapBusy ? '抹字中…' : swapResult ? '重新抹字' : 'AI 抹字'}
+            </button>
+          </div>
+          {swapError && <p className="ai-caption-error">{swapError}</p>}
+          {swapResult && (
+            <div className="ai-swap-result">
+              <img className="ai-swap-preview" src={swapResult.url} alt="抹字底图预览" />
+              <div className="ai-swap-meta">
+                {swapResult.model}
+                {swapResult.durationMs ? ` · ${(swapResult.durationMs / 1000).toFixed(1)}s` : ''}
+                {' · 未去白底'}
+              </div>
+              <button
+                className="action solid ai-swap-apply"
+                type="button"
+                disabled={swapSaving || swapBusy}
+                onClick={() => void handleSwapToEditor()}
+                title="把抹字底图存入图库并在编辑器中打开；填了新文字会自动加上一段文字图层"
+              >
+                <Pencil size={14} />
+                {swapSaving ? '保存中…' : swapText.trim() ? '去编辑器配字' : '去编辑器加字'}
+              </button>
+            </div>
+          )}
+        </section>
+      )}
+
       {platform.capabilities.ocr && !inTrash && (
         <section className="detail-section">
           <h5>文字识别</h5>
@@ -818,6 +1297,15 @@ function DetailPanel({
           <button className="action" type="button" onClick={() => onEdit(asset.id)}>
             <Pencil size={14} />
             编辑
+          </button>
+          <button
+            className="action"
+            type="button"
+            title="把这张图作为参考图送进 AI 工坊（切到参考图改图）"
+            onClick={() => onSendToAi(asset.id)}
+          >
+            <Sparkles size={14} />
+            AI 改图
           </button>
           {platform.runtime !== 'android' && asset.type !== 'animated' && (
             <button className="action" type="button" onClick={() => onPixelEdit(asset.id)}>
@@ -939,6 +1427,8 @@ export default function App() {
   const phashProgress = useLibrary((state) => state.phashProgress)
 
   const [view, setView] = useState<AppView>('library')
+  // 图库快捷入口：带到 AI 工坊的参考图资产 id（一次最多 2 张，AI Studio 消费后清空）
+  const [aiInitialRefIds, setAiInitialRefIds] = useState<string[] | null>(null)
   const [wikiLaunch, setWikiLaunch] = useState<WikiLaunch | null>(null)
   const [communityOpenPostId, setCommunityOpenPostId] = useState<string | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -962,6 +1452,8 @@ export default function App() {
   )
   const [dragging, setDragging] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
+  // AI 换字：抹字底图打开编辑器时预置的新文字（普通进编辑器时为空）
+  const [editorInitialText, setEditorInitialText] = useState('')
   const [pixelEditingId, setPixelEditingId] = useState<string | null>(null)
   const [pickerMode, setPickerMode] = useState<'pixel' | null>(null)
   const [pixelQuick, setPixelQuick] = useState(false)
@@ -1825,7 +2317,18 @@ export default function App() {
     }
     setSwapSourceId(null)
     setPickerMode(null)
+    // 普通打开 AI 工坊不带参考图；快捷入口会紧接着把 ids 设进来
+    if (next === 'ai') setAiInitialRefIds(null)
     setView(next)
+  }
+
+  // 图库快捷入口：把 1–2 张图库图片作为参考图送进 AI 工坊的「参考图改图」
+  function sendToAiStudio(ids: string[]): void {
+    const list = Array.from(new Set(ids.filter(Boolean))).slice(0, 2)
+    if (list.length === 0) return
+    openPage('ai')
+    setAiInitialRefIds(list)
+    setMenu(null)
   }
 
   function closePage(): void {
@@ -2065,6 +2568,13 @@ export default function App() {
   function handleEdit(id: string) {
     const asset = assets.find((item) => item.id === id)
     if (!asset) return
+    setEditorInitialText('')
+    setEditingId(id)
+  }
+
+  // AI 换字：带着新文字打开编辑器（预置一段文字图层）
+  function handleEditWithText(id: string, text: string) {
+    setEditorInitialText(text)
     setEditingId(id)
   }
 
@@ -2483,6 +2993,7 @@ export default function App() {
 
   function handleSaved(id: string) {
     setEditingId(null)
+    setEditorInitialText('')
     setView('library')
     setSelectedId(id)
     setQuery('')
@@ -3089,8 +3600,11 @@ export default function App() {
                   setCollectionFilter(null)
                   setSmartView(null)
                   setSelectedId(id)
+                  setEditorInitialText('')
                   setEditingId(id)
                 }}
+                initialRefAssetIds={aiInitialRefIds ?? undefined}
+                onInitialRefsConsumed={() => setAiInitialRefIds(null)}
               />
             ) : view === 'health' ? (
               <HealthPanel embedded onClose={closePage} />
@@ -3143,6 +3657,7 @@ export default function App() {
                   filteredIds={filtered.map((asset) => asset.id)}
                   allFavorite={allSelectedFavorite}
                   inTrash={view === 'trash'}
+                  onSendToAi={sendToAiStudio}
                   onSelectAll={() => {
                     const ids = filtered.map((asset) => asset.id)
                     setSelectedIds(selectedIds.length === ids.length ? [] : ids)
@@ -3659,6 +4174,8 @@ export default function App() {
           onClose={() => setSelectedId(null)}
           onQuickPreview={() => setQuickPreviewOpen(true)}
           onEdit={handleEdit}
+          onEditWithText={handleEditWithText}
+          onSendToAi={(id) => sendToAiStudio([id])}
           onPixelEdit={handlePixelEdit}
           onDelete={handleDelete}
           onRestore={handleRestore}
@@ -3685,6 +4202,7 @@ export default function App() {
           inTrash={menu.inTrash}
           onClose={() => setMenu(null)}
           onEdit={handleEdit}
+          onSendToAi={(id) => sendToAiStudio([id])}
           onDelete={handleDelete}
           onRestore={handleRestore}
           onMultiSelect={(id) => {
@@ -3780,7 +4298,11 @@ export default function App() {
       {editingAsset && (
         <Editor
           asset={editingAsset}
-          onClose={() => setEditingId(null)}
+          initialText={editorInitialText}
+          onClose={() => {
+            setEditingId(null)
+            setEditorInitialText('')
+          }}
           onSaved={handleSaved}
         />
       )}
@@ -3799,6 +4321,7 @@ export default function App() {
             setCollectionFilter(null)
             setSmartView(null)
             setSelectedId(id)
+            setEditorInitialText('')
             setEditingId(id)
           }}
         />

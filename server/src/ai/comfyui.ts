@@ -332,7 +332,8 @@ export class ComfyUiProvider implements AiProvider {
   get capabilities() {
     return {
       generate: true,
-      edit: Boolean(this.options.editWorkflowPath ?? config.comfyUiEditWorkflow)
+      edit: Boolean(this.options.editWorkflowPath ?? config.comfyUiEditWorkflow),
+      caption: false
     }
   }
 

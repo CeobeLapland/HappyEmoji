@@ -520,6 +520,19 @@ db.exec(`
     updated_at INTEGER NOT NULL,
     PRIMARY KEY (user_id, provider)
   );
+  -- AI 工坊角色卡（image 为压缩后的 data URL；deleted_at 非空表示删除墓碑，用于多端同步）
+  CREATE TABLE IF NOT EXISTS user_ai_cards (
+    user_id TEXT NOT NULL,
+    id TEXT NOT NULL,
+    name TEXT NOT NULL DEFAULT '',
+    image TEXT NOT NULL DEFAULT '',
+    prompt TEXT NOT NULL DEFAULT '',
+    seed TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL DEFAULT 0,
+    deleted_at INTEGER,
+    PRIMARY KEY (user_id, id)
+  );
 `)
 
 const followColumns = db.prepare('PRAGMA table_info(user_follows)').all() as { name: string }[]

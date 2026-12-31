@@ -1,6 +1,8 @@
 import { encodePng } from './png.js'
 import {
   randomSeed,
+  type AiCaptionRequest,
+  type AiCaptionResult,
   type AiEditRequest,
   type AiGenerateRequest,
   type AiGenerateResult,
@@ -196,7 +198,8 @@ export class MockProvider implements AiProvider {
   id = 'mock'
   label = '演示模式（Mock）'
   model = 'mock-sticker-v1'
-  capabilities = { generate: true, edit: true }
+  captionModel = 'mock-caption-v1'
+  capabilities = { generate: true, edit: true, caption: true }
 
   async generate(request: AiGenerateRequest): Promise<AiGenerateResult> {
     const requested = request.size ?? 512
@@ -219,5 +222,53 @@ export class MockProvider implements AiProvider {
       size: request.size ?? 512,
       seed: request.seed
     })
+  }
+
+  // 演示配文：固定返回一组结构完整的示例，方便离线演示与测试（不真正读图）
+  async caption(request: AiCaptionRequest): Promise<AiCaptionResult> {
+    const hint = (request.hint ?? '').trim()
+    const variant = hashString(hint || 'mock') % 3
+    const examples = [
+      {
+        title: '摸鱼小猫',
+        description: '一只圆滚滚的卡通橘猫趴在桌边，眯着眼睛嘴角带笑，旁边放着一条小鱼干，整体是暖黄色调。',
+        meme: '摸鱼',
+        captions: [
+          { tone: '可爱', text: '今天也要元气满满地摸鱼喵～' },
+          { tone: '吐槽', text: '活是干不完的，鱼是摸不完的。' },
+          { tone: '阴阳', text: '收到，马上处理（指先摸十分钟鱼）。' }
+        ],
+        tags: ['摸鱼', '打工人', '猫猫', '可爱']
+      },
+      {
+        title: '无语望天',
+        description: '一个卡通小人翻着白眼、嘴巴抿成一条直线，头顶飘着几道黑色短线，背景是浅灰色。',
+        meme: '我真的会谢',
+        captions: [
+          { tone: '可爱', text: '人家只是有一点点无语啦～' },
+          { tone: '吐槽', text: '行吧，你开心就好，我先沉默了。' },
+          { tone: '阴阳', text: '哇，好厉害哦，真是让我大开眼界呢。' }
+        ],
+        tags: ['无语', '翻白眼', '阴阳怪气', '日常']
+      },
+      {
+        title: '元气点赞',
+        description: '一只卡通小动物竖起大拇指，眼睛弯成月牙，周围点缀着几颗闪光符号，画面色调明亮。',
+        meme: '泰裤辣',
+        captions: [
+          { tone: '可爱', text: '好耶！给你比一个大大的心～' },
+          { tone: '吐槽', text: '可以可以，这波我勉强认可。' },
+          { tone: '阴阳', text: '不错不错，继续保持，别骄傲。' }
+        ],
+        tags: ['点赞', '开心', '加油', '鼓励']
+      }
+    ]
+    const picked = examples[variant]
+    return {
+      ...picked,
+      captions: picked.captions.map((item) => ({ ...item })),
+      tags: [...picked.tags],
+      model: this.captionModel
+    }
   }
 }

@@ -78,6 +78,21 @@ export function aiModelOptions(name: string): string[] {
   return []
 }
 
+// 支持 AI 配文的 Provider（看图的视觉模型）：comfyui / openai 暂不支持
+const CAPTION_PROVIDERS = ['siliconflow', 'ark', 'mock']
+
+// 自动挑选配文服务商：服务端默认是 mock（演示模式）时用 mock；
+// 否则按「默认 → siliconflow → ark」找第一个已配置的，都没有返回空（路由层提示去配置 Key，不静默用 mock）
+export function resolveCaptionProviderId(userKeyProviders?: ReadonlySet<string>): string {
+  const def = defaultProviderId()
+  if (def === 'mock') return 'mock'
+  for (const id of [def, 'siliconflow', 'ark']) {
+    if (!CAPTION_PROVIDERS.includes(id)) continue
+    if (isAiProviderConfigured(id, userKeyProviders)) return id
+  }
+  return ''
+}
+
 // model：模型覆盖（仅对支持模型列表的 provider 生效；方舟文生 / 改图共用所选模型）
 // options.apiKey：用户自带的 API Key（覆盖服务端 .env 的 Key；目前支持 siliconflow / ark）
 export function createAiProvider(

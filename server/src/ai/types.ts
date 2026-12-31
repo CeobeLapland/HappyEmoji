@@ -37,9 +37,32 @@ export type AiEditRequest = {
   images: AiReferenceImage[]
 }
 
+// AI 配文 / 自动打标：看一张图，写标题、梗名、3 条不同语气的配文与标签
+export type AiCaptionRequest = {
+  image: AiReferenceImage
+  // 用户补充说明（可选，如「这是对老板用的」）
+  hint?: string
+}
+
+export type AiCaptionTone = {
+  tone: string
+  text: string
+}
+
+export type AiCaptionResult = {
+  title: string
+  // 客观描述图里有什么（角色 / 表情动作 / 画面文字 / 背景配色），不玩梗
+  description: string
+  meme: string
+  captions: AiCaptionTone[]
+  tags: string[]
+  model: string
+}
+
 export type AiCapabilities = {
   generate: boolean
   edit: boolean
+  caption: boolean
 }
 
 // 给客户端决定参数面板与提示的能力元信息（缺省值见 routes/ai.ts）
@@ -73,6 +96,9 @@ export type AiProvider = {
   // signal：客户端断开（取消）时中止上游请求，避免云端继续跑并计费
   generate: (request: AiGenerateRequest, signal?: AbortSignal) => Promise<AiGenerateResult>
   edit?: (request: AiEditRequest, signal?: AbortSignal) => Promise<AiGenerateResult>
+  // AI 配文 / 自动打标使用的视觉模型（仅支持配文的 Provider 有值）
+  captionModel?: string
+  caption?: (request: AiCaptionRequest, signal?: AbortSignal) => Promise<AiCaptionResult>
 }
 
 export class AiError extends Error {
