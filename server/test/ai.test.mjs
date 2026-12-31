@@ -18,6 +18,7 @@ const { encodePng } = await import('../dist/ai/png.js')
 const { MockProvider } = await import('../dist/ai/mock.js')
 const { ComfyUiProvider, applyWorkflow, applyEditWorkflow } = await import('../dist/ai/comfyui.js')
 const { OpenAiCompatProvider } = await import('../dist/ai/openai.js')
+const { SiliconFlowProvider } = await import('../dist/ai/siliconflow.js')
 const { AiError } = await import('../dist/ai/types.js')
 
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
@@ -682,6 +683,198 @@ test('OpenAI 兼容 Provider：参考图编辑调用 images/edits（multipart）
     assert.ok(captured[1].body.includes('name="image"'))
     assert.equal(captured[1].body.includes('name="image[]"'), false)
   } finally {
+    await closeServer(server)
+  }
+})
+
+test('硅基流动 Provider：文生请求 images/generations 并下载结果', async () => {
+  const png = makePng()
+  const captured = []
+  const { server, url } = await startServer(async (request, response) => {
+    if (request.method === 'GET') {
+      // 对象存储实际会返回 application/octet-stream，服务端需按文件头嗅探
+      response.setHeader('Content-Type', 'application/octet-stream')
+      response.end(png)
+      return
+    }
+    captured.push({
+      auth: request.headers.authorization ?? '',
+      watermark: request.headers['x-enable-watermark'] ?? '',
+      body: JSON.parse(await readBody(request))
+    })
+    response.setHeader('Content-Type', 'application/json')
+    response.end(
+      JSON.stringify({ images: [{ url: `http://${request.headers.host}/file/1.png` }] })
+    )
+  })
+  try {
+    const provider = new SiliconFlowProvider({
+      baseUrl: url,
+      apiKey: 'test-key',
+      model: 'Kwai-Kolors/Kolors',
+      editModel: '',
+      timeoutMs: 5000
+    })
+    const result = await provider.generate({
+      prompt: '一只摸鱼的猫',
+      negative: '文字',
+      count: 2,
+      size: 512,
+      seed: 100
+    })
+    assert.equal(result.images.length, 2)
+    assert.equal(result.model, 'Kwai-Kolors/Kolors')
+    assert.equal(result.seed, 100)
+    assert.equal(result.images[0].mime, 'image/png')
+    assert.deepEqual([...result.images[0].data.subarray(0, 8)], PNG_SIGNATURE)
+    assert.equal(captured.length, 2)
+    const seeds = captured.map((item) => item.body.seed).sort((a, b) => a - b)
+    assert.deepEqual(seeds, [100, 101])
+    assert.equal(captured[0].auth, 'Bearer test-key')
+    assert.equal(captured[0].watermark, '0')
+    assert.equal(captured[0].body.model, 'Kwai-Kolors/Kolors')
+    assert.equal(captured[0].body.prompt, '一只摸鱼的猫')
+    assert.equal(captured[0].body.negative_prompt, '文字')
+    assert.equal(captured[0].body.image_size, '1024x1024')
+  } finally {
+    await closeServer(server)
+  }
+
+  const unconfigured = new SiliconFlowProvider({
+    baseUrl: 'http://127.0.0.1:1',
+    apiKey: '',
+    model: '',
+    editModel: ''
+  })
+  assert.equal(unconfigured.capabilities.edit, false)
+  await assert.rejects(
+    () => unconfigured.generate({ prompt: 'cat', negative: '', count: 1 }),
+    (error) => error instanceof AiError && error.code === 'AI_NOT_CONFIGURED'
+  )
+  await assert.rejects(
+    () =>
+      unconfigured.edit({
+        prompt: 'cat',
+        negative: '',
+        count: 1,
+        images: [{ data: png, mime: 'image/png' }]
+      }),
+    (error) => error instanceof AiError && error.code === 'AI_NOT_CONFIGURED'
+  )
+})
+
+test('硅基流动 Provider：改图走同一接口的 images 数组且不传 image_size', async () => {
+  const png = makePng()
+  const captured = []
+  const { server, url } = await startServer(async (request, response) => {
+    if (request.method === 'GET') {
+      response.setHeader('Content-Type', 'image/png')
+      response.end(png)
+      return
+    }
+    captured.push(JSON.parse(await readBody(request)))
+    response.setHeader('Content-Type', 'application/json')
+    response.end(JSON.stringify({ images: [{ url: `http://${request.headers.host}/out.png` }] }))
+  })
+  try {
+    const provider = new SiliconFlowProvider({
+      baseUrl: url,
+      apiKey: 'test-key',
+      model: 'Kwai-Kolors/Kolors',
+      editModel: 'Qwen/Qwen-Image-Edit-2509',
+      timeoutMs: 5000
+    })
+    assert.equal(provider.capabilities.edit, true)
+    assert.equal(provider.model, 'Kwai-Kolors/Kolors')
+    const result = await provider.edit({
+      prompt: '把表情改成震惊',
+      negative: '',
+      count: 1,
+      size: 512,
+      seed: 77,
+      images: [
+        { data: png, mime: 'image/png' },
+        { data: png, mime: 'image/jpeg' }
+      ]
+    })
+    assert.equal(result.images.length, 1)
+    assert.equal(result.model, 'Qwen/Qwen-Image-Edit-2509')
+    assert.equal(captured[0].model, 'Qwen/Qwen-Image-Edit-2509')
+    assert.equal(captured[0].seed, 77)
+    assert.equal('image_size' in captured[0], false)
+    assert.equal(captured[0].images.length, 2)
+    assert.ok(captured[0].images[0].url.startsWith('data:image/png;base64,'))
+    assert.ok(captured[0].images[1].url.startsWith('data:image/jpeg;base64,'))
+    assert.deepEqual([...result.images[0].data.subarray(0, 8)], PNG_SIGNATURE)
+
+    // 旧版 Qwen/Qwen-Image-Edit 只允许 1 张参考图
+    const single = new SiliconFlowProvider({
+      baseUrl: url,
+      apiKey: 'test-key',
+      model: 'Kwai-Kolors/Kolors',
+      editModel: 'Qwen/Qwen-Image-Edit',
+      timeoutMs: 5000
+    })
+    await assert.rejects(
+      () =>
+        single.edit({
+          prompt: 'x',
+          negative: '',
+          count: 1,
+          images: [
+            { data: png, mime: 'image/png' },
+            { data: png, mime: 'image/png' }
+          ]
+        }),
+      (error) => error instanceof AiError && error.code === 'AI_EDIT_TOO_MANY_IMAGES'
+    )
+  } finally {
+    await closeServer(server)
+  }
+})
+
+test('硅基流动 Provider：客户端取消信号中止上游请求，features 按模型给出', async () => {
+  let abortedOnServer = false
+  const { server, url } = await startServer((request, response) => {
+    // 模拟慢生成：不返回响应，只在连接断开时记录
+    response.on('close', () => {
+      if (!response.writableEnded) abortedOnServer = true
+    })
+  })
+  try {
+    const provider = new SiliconFlowProvider({
+      baseUrl: url,
+      apiKey: 'test-key',
+      model: 'Kwai-Kolors/Kolors',
+      editModel: 'Qwen/Qwen-Image-Edit-2509',
+      timeoutMs: 60000
+    })
+    assert.equal(provider.features.maxRefImages, 3)
+    assert.equal(provider.features.supportsSize, false)
+    assert.equal(provider.features.supportsNegative, true)
+    assert.equal(provider.features.editSlow, true)
+
+    const oldEdit = new SiliconFlowProvider({
+      baseUrl: url,
+      apiKey: 'test-key',
+      model: 'Kwai-Kolors/Kolors',
+      editModel: 'Qwen/Qwen-Image-Edit',
+      timeoutMs: 60000
+    })
+    assert.equal(oldEdit.features.maxRefImages, 1)
+
+    const controller = new AbortController()
+    setTimeout(() => controller.abort(), 80)
+    await assert.rejects(
+      () => provider.generate({ prompt: '慢图', negative: '', count: 1 }, controller.signal),
+      (error) => error instanceof AiError && error.code === 'AI_CANCELLED'
+    )
+    for (let index = 0; index < 25 && !abortedOnServer; index += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+    assert.equal(abortedOnServer, true)
+  } finally {
+    server.closeAllConnections?.()
     await closeServer(server)
   }
 })

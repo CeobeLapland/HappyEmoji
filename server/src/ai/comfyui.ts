@@ -336,6 +336,8 @@ export class ComfyUiProvider implements AiProvider {
     }
   }
 
+  features = { maxRefImages: 2, supportsSize: true, supportsNegative: true, editSlow: true }
+
   get model(): string {
     const workflowPath = this.options.workflowPath ?? config.comfyUiWorkflow
     if (workflowPath) return workflowPath.split(/[\\/]/).pop() || '自定义工作流'

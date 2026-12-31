@@ -61,7 +61,7 @@ async function api(pathname, options = {}) {
   } catch {
     payload = text
   }
-  return { status: response.status, body: payload }
+  return { status: response.status, body: payload, headers: response.headers }
 }
 
 function sha256(data) {
@@ -829,6 +829,16 @@ test('AI 表情工坊接口（Mock Provider）', async () => {
   assert.equal(status.body.capabilities.edit, true)
   assert.equal(status.body.limits.rateLimitPerHour, 6)
   assert.equal(status.body.online, null)
+  // 能力特征与剩余额度（mock 默认：2 张参考图、尺寸/负面词可用、改图不慢；尚未用过）
+  assert.deepEqual(status.body.features, {
+    maxRefImages: 2,
+    supportsSize: true,
+    supportsNegative: true,
+    editSlow: false
+  })
+  assert.equal(status.body.usage.used, 0)
+  assert.equal(status.body.usage.remaining, 6)
+  assert.ok(status.body.usage.resetAt > 0)
 
   const invalid = await api('/api/ai/generate', {
     method: 'POST',
@@ -875,6 +885,13 @@ test('AI 表情工坊接口（Mock Provider）', async () => {
   })
   assert.equal(limited.status, 429)
   assert.equal(limited.body.code, 'RATE_LIMITED')
+  assert.ok(Number(limited.headers.get('retry-after')) >= 1)
+  assert.ok(limited.body.error.includes('分钟'))
+
+  // 额度用完后状态接口同步反映
+  const exhausted = await api('/api/ai/status', { token: state.alice.token })
+  assert.equal(exhausted.body.usage.used, 6)
+  assert.equal(exhausted.body.usage.remaining, 0)
 
   // 参考图改图（用 bob 的配额，避免和 alice 的限流桶冲突）
   const tinyPng = `data:image/png;base64,${Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]).toString('base64')}`

@@ -9,7 +9,8 @@ export type AiCharacterCard = {
 }
 
 const CARDS_KEY = 'happyemoji:ai-character-cards'
-const MAX_CARDS = 12
+// 用户可在「设置 → AI 工坊」调上限（默认 30，见 lib/aiSettings.ts）；这里只留一个硬上限防极端写爆 localStorage
+export const AI_CARDS_HARD_MAX = 500
 
 export function readAiCards(): AiCharacterCard[] {
   try {
@@ -35,7 +36,7 @@ export function readAiCards(): AiCharacterCard[] {
         seed: typeof item.seed === 'string' ? item.seed : '',
         createdAt: Number(item.createdAt) || 0
       }))
-      .slice(0, MAX_CARDS)
+      .slice(0, AI_CARDS_HARD_MAX)
   } catch {
     return []
   }
@@ -43,7 +44,7 @@ export function readAiCards(): AiCharacterCard[] {
 
 function writeAiCards(cards: AiCharacterCard[]): void {
   try {
-    window.localStorage.setItem(CARDS_KEY, JSON.stringify(cards.slice(0, MAX_CARDS)))
+    window.localStorage.setItem(CARDS_KEY, JSON.stringify(cards.slice(0, AI_CARDS_HARD_MAX)))
   } catch {
     // localStorage 配额不足时忽略，卡片仍保留在当前会话
   }
@@ -60,13 +61,22 @@ export function addAiCard(input: {
     id: crypto.randomUUID(),
     createdAt: Date.now()
   }
-  const next = [card, ...readAiCards()].slice(0, MAX_CARDS)
+  const next = [card, ...readAiCards()].slice(0, AI_CARDS_HARD_MAX)
   writeAiCards(next)
   return next
 }
 
 export function removeAiCard(id: string): AiCharacterCard[] {
   const next = readAiCards().filter((card) => card.id !== id)
+  writeAiCards(next)
+  return next
+}
+
+export function renameAiCard(id: string, name: string): AiCharacterCard[] {
+  const clean = name.trim().slice(0, 24)
+  const next = readAiCards().map((card) =>
+    card.id === id ? { ...card, name: clean || card.name } : card
+  )
   writeAiCards(next)
   return next
 }

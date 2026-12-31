@@ -1,0 +1,48 @@
+// AI 工坊的本机偏好：角色卡上限与历史生成上限（0 = 不限制）
+// 放在 localStorage，和设置里的其它本机偏好一样；调低不会删已有数据，只影响之后的保存 / 归档。
+export type AiLimits = {
+  cardsLimit: number
+  historyLimit: number
+}
+
+export const AI_LIMITS_DEFAULT: AiLimits = { cardsLimit: 30, historyLimit: 50 }
+export const AI_LIMITS_MAX = 500
+
+const AI_LIMITS_KEY = 'happyemoji:ai-limits'
+
+function clampLimit(value: unknown, fallback: number): number {
+  const num = Number(value)
+  if (!Number.isFinite(num)) return fallback
+  return Math.min(AI_LIMITS_MAX, Math.max(0, Math.floor(num)))
+}
+
+export function readAiLimits(): AiLimits {
+  try {
+    if (typeof window === 'undefined') return { ...AI_LIMITS_DEFAULT }
+    const raw = window.localStorage.getItem(AI_LIMITS_KEY)
+    if (!raw) return { ...AI_LIMITS_DEFAULT }
+    const parsed = JSON.parse(raw) as Partial<AiLimits>
+    return {
+      cardsLimit: clampLimit(parsed.cardsLimit, AI_LIMITS_DEFAULT.cardsLimit),
+      historyLimit: clampLimit(parsed.historyLimit, AI_LIMITS_DEFAULT.historyLimit)
+    }
+  } catch {
+    return { ...AI_LIMITS_DEFAULT }
+  }
+}
+
+export function saveAiLimits(patch: Partial<AiLimits>): AiLimits {
+  const merged = { ...readAiLimits(), ...patch }
+  const next: AiLimits = {
+    cardsLimit: clampLimit(merged.cardsLimit, AI_LIMITS_DEFAULT.cardsLimit),
+    historyLimit: clampLimit(merged.historyLimit, AI_LIMITS_DEFAULT.historyLimit)
+  }
+  try {
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem(AI_LIMITS_KEY, JSON.stringify(next))
+    }
+  } catch {
+    // localStorage 不可用时忽略
+  }
+  return next
+}

@@ -60,6 +60,8 @@ export const config = {
   aiApiKey: (process.env.AI_API_KEY ?? '').trim(),
   aiBaseUrl: (process.env.AI_BASE_URL ?? '').trim().replace(/\/+$/, ''),
   aiModel: (process.env.AI_MODEL ?? '').trim(),
+  // 改图模型（硅基流动等：文生与编辑常常是不同模型，如 Kolors 文生 + Qwen-Image-Edit 改图）
+  aiModelEdit: (process.env.AI_MODEL_EDIT ?? '').trim(),
   aiRateLimit: numberFromEnv('AI_RATE_LIMIT', 30),
   aiTimeoutMs: numberFromEnv('AI_TIMEOUT_MS', 180000),
   // 定时发布调度轮询间隔（毫秒，测试可调小）

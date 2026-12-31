@@ -5,6 +5,7 @@ import type { ExportPreset } from '../lib/editor'
 import { useLibrary } from '../lib/library'
 import { platform } from '../platform'
 import { runAutoBackup } from '../lib/autoBackup'
+import { AI_LIMITS_MAX, readAiLimits, saveAiLimits } from '../lib/aiSettings'
 import {
   ACCENT_PRESETS,
   applyAppearance,
@@ -120,6 +121,8 @@ export default function SettingsPanel({
   )
   const [defaultPreset, setDefaultPreset] = useState<ExportPreset>(readDefaultExportPreset)
   const [autoDraft, setAutoDraft] = useState(readAutoDraft)
+  const [aiCardsLimitInput, setAiCardsLimitInput] = useState(() => String(readAiLimits().cardsLimit))
+  const [aiHistoryLimitInput, setAiHistoryLimitInput] = useState(() => String(readAiLimits().historyLimit))
   const [theme, setTheme] = useState<ThemeMode>(readThemeMode)
   const [accent, setAccent] = useState(readAccentColor)
   const [fontScale, setFontScale] = useState<FontScale>(readFontScale)
@@ -132,6 +135,18 @@ export default function SettingsPanel({
   const [lanPin, setLanPin] = useState(readLanPin)
   const [lanSending, setLanSending] = useState(false)
   const [lanReceiving, setLanReceiving] = useState(false)
+
+  function commitAiLimit(kind: 'cardsLimit' | 'historyLimit', raw: string): void {
+    const num = Number(raw)
+    const fallback = readAiLimits()[kind]
+    const value =
+      raw.trim() !== '' && Number.isFinite(num)
+        ? Math.min(AI_LIMITS_MAX, Math.max(0, Math.floor(num)))
+        : fallback
+    const saved = saveAiLimits({ [kind]: value })
+    if (kind === 'cardsLimit') setAiCardsLimitInput(String(saved.cardsLimit))
+    else setAiHistoryLimitInput(String(saved.historyLimit))
+  }
 
   const libraryBytes = assets.reduce((total, asset) => total + asset.bytes, 0)
   const trashBytes = trash.reduce((total, asset) => total + asset.bytes, 0)
@@ -888,6 +903,54 @@ export default function SettingsPanel({
             >
               {autoDraft ? '已开启' : '已关闭'}
             </button>
+          </div>
+        </section>
+
+        <section className="settings-section">
+          <h5>AI 工坊</h5>
+          <div className="settings-row">
+            <div>
+              <strong>角色卡上限</strong>
+              <p>
+                最多保存多少张角色卡（只存在本机 localStorage，默认 30；0 表示不限制，最大 {AI_LIMITS_MAX}）。调低不会删除已有角色卡，只是达到上限后不能再存新卡。
+              </p>
+            </div>
+            <input
+              className="settings-number"
+              type="number"
+              min={0}
+              max={AI_LIMITS_MAX}
+              step={1}
+              value={aiCardsLimitInput}
+              aria-label="角色卡上限"
+              onChange={(event) => setAiCardsLimitInput(event.target.value)}
+              onBlur={(event) => commitAiLimit('cardsLimit', event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') event.currentTarget.blur()
+              }}
+            />
+          </div>
+          <div className="settings-row">
+            <div>
+              <strong>历史生成上限</strong>
+              <p>
+                「历史生成」里最多保留多少组（存本机 IndexedDB，含整组原图，默认 50；0 表示不限制，最大 {AI_LIMITS_MAX}）。超出上限时每次新生成会自动丢掉最旧的记录，现有记录可在「历史生成」页签里手动删除。
+              </p>
+            </div>
+            <input
+              className="settings-number"
+              type="number"
+              min={0}
+              max={AI_LIMITS_MAX}
+              step={1}
+              value={aiHistoryLimitInput}
+              aria-label="历史生成上限"
+              onChange={(event) => setAiHistoryLimitInput(event.target.value)}
+              onBlur={(event) => commitAiLimit('historyLimit', event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') event.currentTarget.blur()
+              }}
+            />
           </div>
         </section>
 

@@ -36,6 +36,18 @@ export type AiCapabilities = {
   edit: boolean
 }
 
+// 给客户端决定参数面板与提示的能力元信息（缺省值见 routes/ai.ts）
+export type AiFeatures = {
+  // 参考图改图最多支持几张参考图
+  maxRefImages: number
+  // 生成尺寸参数是否生效（硅基流动等按模型固定推荐尺寸时为 false）
+  supportsSize: boolean
+  // 负面词是否生效
+  supportsNegative: boolean
+  // 改图单张很慢（分钟级），界面提示少张并弱化批量
+  editSlow: boolean
+}
+
 export type AiProbe = {
   online: boolean
   detail?: string
@@ -46,9 +58,11 @@ export type AiProvider = {
   label: string
   model: string
   capabilities: AiCapabilities
+  features?: Partial<AiFeatures>
   probe?: () => Promise<AiProbe>
-  generate: (request: AiGenerateRequest) => Promise<AiGenerateResult>
-  edit?: (request: AiEditRequest) => Promise<AiGenerateResult>
+  // signal：客户端断开（取消）时中止上游请求，避免云端继续跑并计费
+  generate: (request: AiGenerateRequest, signal?: AbortSignal) => Promise<AiGenerateResult>
+  edit?: (request: AiEditRequest, signal?: AbortSignal) => Promise<AiGenerateResult>
 }
 
 export class AiError extends Error {

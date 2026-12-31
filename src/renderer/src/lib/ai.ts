@@ -1,14 +1,29 @@
 import { CloudError, requestJson, type CloudSession } from './cloud'
 
+export type AiFeatures = {
+  maxRefImages: number
+  supportsSize: boolean
+  supportsNegative: boolean
+  editSlow: boolean
+}
+
+export type AiUsage = {
+  used: number
+  remaining: number
+  resetAt: number
+}
+
 export type AiStatus = {
   enabled: boolean
   provider: string
   label: string
   model: string
   capabilities: { generate: boolean; edit: boolean }
+  features?: AiFeatures
   online: boolean | null
   detail: string
   limits: { rateLimitPerHour: number; maxCount: number; maxPrompt: number }
+  usage?: AiUsage
 }
 
 export type AiGenerateParams = {

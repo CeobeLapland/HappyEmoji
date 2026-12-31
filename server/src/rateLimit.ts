@@ -18,6 +18,26 @@ export function allowRequest(key: string, max: number, windowMs: number): boolea
   return true
 }
 
+export type RateLimitInfo = {
+  used: number
+  remaining: number
+  // 下一次额度恢复（最早一次请求滑出窗口）的时间戳；没有记录时为当前时间
+  resetAt: number
+}
+
+// 只读查询，不占用额度：给状态接口显示剩余次数
+export function getRateLimitInfo(key: string, max: number, windowMs: number): RateLimitInfo {
+  const now = Date.now()
+  const recent = (buckets.get(key) ?? []).filter((time) => now - time < windowMs)
+  const used = recent.length
+  const oldest = used > 0 ? Math.min(...recent) : now
+  return {
+    used,
+    remaining: Math.max(0, max - used),
+    resetAt: used > 0 ? oldest + windowMs : now
+  }
+}
+
 export function resetLimit(key: string): void {
   buckets.delete(key)
 }

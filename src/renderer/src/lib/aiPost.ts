@@ -147,7 +147,40 @@ function canvasToPngBlob(canvas: HTMLCanvasElement): Promise<Blob> {
   })
 }
 
-export async function processAiImage(source: Blob, options: AiPostOptions): Promise<Blob> {
+// 给「历史生成」列表做小缩略图（data URL，WebP 优先，不支持时退回 PNG）
+export async function makeThumbDataUrl(source: Blob, maxSide = 160): Promise<string> {
+  try {
+    const bitmap = await createImageBitmap(source)
+    try {
+      const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height))
+      const canvas = createCanvas(
+        Math.max(1, Math.round(bitmap.width * scale)),
+        Math.max(1, Math.round(bitmap.height * scale))
+      )
+      const ctx = canvas.getContext('2d')
+      if (!ctx) return ''
+      ctx.imageSmoothingQuality = 'high'
+      ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
+      const webp = canvas.toDataURL('image/webp', 0.78)
+      return webp.startsWith('data:image/webp') ? webp : canvas.toDataURL('image/png')
+    } finally {
+      bitmap.close()
+    }
+  } catch {
+    return ''
+  }
+}
+
+export type AiProcessedImage = {
+  blob: Blob
+  // 去白底是否真的生效（没识别到纯色背景 / 已经是透明底时为 false，界面要提示）
+  backgroundRemoved: boolean
+}
+
+export async function processAiImage(
+  source: Blob,
+  options: AiPostOptions
+): Promise<AiProcessedImage> {
   const bitmap = await createImageBitmap(source)
   const canvas = createCanvas(bitmap.width, bitmap.height)
   const ctx = canvas.getContext('2d')
@@ -159,10 +192,12 @@ export async function processAiImage(source: Blob, options: AiPostOptions): Prom
   bitmap.close()
 
   let work = canvas
+  let backgroundRemoved = false
   if (options.removeBackground) {
     const image = ctx.getImageData(0, 0, canvas.width, canvas.height)
     const removed = removeBorderBackground(image.data, canvas.width, canvas.height, BG_TOLERANCE)
     if (removed > 0) {
+      backgroundRemoved = true
       ctx.putImageData(image, 0, 0)
       const alpha = new Uint8Array(canvas.width * canvas.height)
       for (let index = 0; index < alpha.length; index += 1) {
@@ -212,5 +247,5 @@ export async function processAiImage(source: Blob, options: AiPostOptions): Prom
     drawWidth,
     drawHeight
   )
-  return canvasToPngBlob(output)
+  return { blob: await canvasToPngBlob(output), backgroundRemoved }
 }
