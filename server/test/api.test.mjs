@@ -13,7 +13,8 @@ process.env.MAX_BLOB_BYTES = '2097152'
 process.env.AI_PROVIDER = 'mock'
 process.env.AI_RATE_LIMIT = '6'
 process.env.ARK_API_KEY = ''
-process.env.ARK_MODEL = ''
+process.env.ARK_MODEL = 'doubao-seedream-5-0-flash-260915'
+process.env.ARK_MODEL_OPTIONS = 'doubao-seedream-5-0-flash-260915,doubao-seedream-5-5-261028'
 process.env.ARK_MODEL_EDIT = ''
 process.env.SCHEDULER_INTERVAL_MS = '200'
 
@@ -838,7 +839,8 @@ test('AI 表情工坊接口（Mock Provider）', async () => {
     supportsSize: true,
     supportsNegative: true,
     editSlow: false,
-    supportsAspect: false
+    supportsAspect: false,
+    supportsTransparent: false
   })
   assert.equal(status.body.usage.used, 0)
   assert.equal(status.body.usage.remaining, 6)
@@ -857,12 +859,22 @@ test('AI 表情工坊接口（Mock Provider）', async () => {
   assert.equal(arkOption.configured, false)
   assert.equal(status.body.requestedProvider, undefined)
   assert.equal(status.body.notice, undefined)
+  // mock 没有可选模型列表
+  assert.deepEqual(status.body.models, [])
 
   const explicitStatus = await api('/api/ai/status?provider=mock', { token: state.alice.token })
   assert.equal(explicitStatus.status, 200)
   assert.equal(explicitStatus.body.provider, 'mock')
   assert.equal(explicitStatus.body.requestedProvider, 'mock')
   assert.equal(explicitStatus.body.notice, undefined)
+
+  // 传了当前服务商不支持的模型：状态接口回退默认模型并提示
+  const modelFallbackStatus = await api('/api/ai/status?provider=mock&model=nope', {
+    token: state.alice.token
+  })
+  assert.equal(modelFallbackStatus.status, 200)
+  assert.equal(modelFallbackStatus.body.model, 'mock-sticker-v1')
+  assert.ok(modelFallbackStatus.body.notice.includes('模型'))
 
   const unavailableStatus = await api('/api/ai/status?provider=ark', { token: state.alice.token })
   assert.equal(unavailableStatus.status, 200)
@@ -906,6 +918,15 @@ test('AI 表情工坊接口（Mock Provider）', async () => {
   assert.equal(unconfiguredProvider.status, 503)
   assert.equal(unconfiguredProvider.body.code, 'AI_PROVIDER_NOT_CONFIGURED')
 
+  // 不支持模型选择的 provider 传 model → 400（也不消耗额度）
+  const unsupportedModel = await api('/api/ai/generate', {
+    method: 'POST',
+    token: state.alice.token,
+    json: { prompt: '测试', provider: 'mock', model: 'whatever' }
+  })
+  assert.equal(unsupportedModel.status, 400)
+  assert.equal(unsupportedModel.body.code, 'AI_MODEL_UNSUPPORTED')
+
   // 显式指定已配置的 mock 可以生成
   const generated = await api('/api/ai/generate', {
     method: 'POST',
@@ -916,7 +937,8 @@ test('AI 表情工坊接口（Mock Provider）', async () => {
       size: 256,
       seed: 42,
       provider: 'mock',
-      aspect: '3:4'
+      aspect: '3:4',
+      transparent: true
     }
   })
   assert.equal(generated.status, 200)
@@ -1004,6 +1026,105 @@ test('AI 表情工坊接口（Mock Provider）', async () => {
   assert.ok(spec.body.paths['/api/ai/generate'])
   assert.ok(spec.body.paths['/api/ai/status'])
   assert.ok(spec.body.paths['/api/ai/edit'])
+  assert.ok(spec.body.paths['/api/ai/keys'])
+})
+
+test('AI 用户自带 Key：加密保存、只回尾号、按用户隔离并影响可用状态', async () => {
+  const anonymous = await api('/api/ai/keys')
+  assert.equal(anonymous.status, 401)
+
+  const empty = await api('/api/ai/keys', { token: state.alice.token })
+  assert.equal(empty.status, 200)
+  assert.deepEqual(empty.body.supported, ['siliconflow', 'ark'])
+  assert.deepEqual(empty.body.keys, [])
+
+  // 不支持的服务商 / 不合法 Key
+  const badProvider = await api('/api/ai/keys/comfyui', {
+    method: 'PUT',
+    token: state.alice.token,
+    json: { apiKey: 'sk-test-12345678' }
+  })
+  assert.equal(badProvider.status, 400)
+  assert.equal(badProvider.body.code, 'AI_PROVIDER_UNSUPPORTED')
+  const badKey = await api('/api/ai/keys/ark', {
+    method: 'PUT',
+    token: state.alice.token,
+    json: { apiKey: 'short' }
+  })
+  assert.equal(badKey.status, 400)
+  const spaceKey = await api('/api/ai/keys/ark', {
+    method: 'PUT',
+    token: state.alice.token,
+    json: { apiKey: 'ark key with spaces' }
+  })
+  assert.equal(spaceKey.status, 400)
+
+  // 保存：响应与列表只回尾号，不出现明文
+  const plain = 'ark-user-key-abcd1234'
+  const saved = await api('/api/ai/keys/ark', {
+    method: 'PUT',
+    token: state.alice.token,
+    json: { apiKey: plain }
+  })
+  assert.equal(saved.status, 200)
+  assert.equal(saved.body.key.provider, 'ark')
+  assert.equal(saved.body.key.hint, '••••1234')
+  assert.equal(JSON.stringify(saved.body).includes(plain), false)
+
+  const listed = await api('/api/ai/keys', { token: state.alice.token })
+  assert.equal(listed.body.keys.length, 1)
+  assert.equal(listed.body.keys[0].hint, '••••1234')
+  assert.equal(JSON.stringify(listed.body).includes(plain), false)
+
+  // 数据库里存的也是密文，不是明文
+  const { DatabaseSync } = await import('node:sqlite')
+  const checkDb = new DatabaseSync(path.join(dataDir, 'happyemoji.db'), { readOnly: true })
+  try {
+    const row = checkDb
+      .prepare('SELECT key_cipher, key_hint FROM user_ai_keys WHERE provider = ?')
+      .get('ark')
+    assert.ok(row)
+    assert.equal(String(row.key_cipher).includes(plain), false)
+    assert.equal(row.key_hint, '••••1234')
+  } finally {
+    checkDb.close()
+  }
+
+  // 状态：alice 的 ark 变为可用且使用自有 Key；bob 仍未配置、回退默认
+  const aliceStatus = await api('/api/ai/status?provider=ark', { token: state.alice.token })
+  assert.equal(aliceStatus.status, 200)
+  assert.equal(aliceStatus.body.provider, 'ark')
+  assert.equal(aliceStatus.body.model, 'doubao-seedream-5-0-flash-260915')
+  assert.equal(aliceStatus.body.keySource, 'user')
+  assert.equal(aliceStatus.body.providers.find((item) => item.id === 'ark').configured, true)
+
+  const bobStatus = await api('/api/ai/status?provider=ark', { token: state.bob.token })
+  assert.equal(bobStatus.body.provider, 'mock')
+  assert.equal(bobStatus.body.providers.find((item) => item.id === 'ark').configured, false)
+
+  // 覆盖更新（尾号变化）
+  const updated = await api('/api/ai/keys/ark', {
+    method: 'PUT',
+    token: state.alice.token,
+    json: { apiKey: 'ark-user-key-9876' }
+  })
+  assert.equal(updated.status, 200)
+  assert.equal(updated.body.key.hint, '••••9876')
+  const listedAgain = await api('/api/ai/keys', { token: state.alice.token })
+  assert.equal(listedAgain.body.keys.length, 1)
+  assert.equal(listedAgain.body.keys[0].hint, '••••9876')
+
+  // 删除后恢复：ark 回到未配置、status 回退 mock、keySource 为 none
+  const removed = await api('/api/ai/keys/ark', {
+    method: 'DELETE',
+    token: state.alice.token
+  })
+  assert.equal(removed.status, 200)
+  assert.equal(removed.body.removed, true)
+  const after = await api('/api/ai/status?provider=ark', { token: state.alice.token })
+  assert.equal(after.body.provider, 'mock')
+  assert.equal(after.body.keySource, 'none')
+  assert.equal(after.body.providers.find((item) => item.id === 'ark').configured, false)
 })
 
 test('blob 上传校验：文件头、hash、去重、大小上限与用户配额', async () => {

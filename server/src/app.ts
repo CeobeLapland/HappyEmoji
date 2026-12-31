@@ -9,6 +9,7 @@ import { registerCommunityRoutes } from './routes/community.js'
 import { registerWikiRoutes } from './routes/wiki.js'
 import { registerNotificationRoutes } from './routes/notifications.js'
 import { registerAiRoutes } from './routes/ai.js'
+import { registerAiKeyRoutes } from './routes/aiKeys.js'
 import { registerAdminRoutes } from './routes/admin.js'
 import { registerShareRoutes } from './routes/share.js'
 import { registerEventRoutes } from './routes/events.js'
@@ -53,6 +54,7 @@ export async function buildApp(
   registerWikiRoutes(app)
   registerNotificationRoutes(app)
   registerAiRoutes(app)
+  registerAiKeyRoutes(app)
   registerAdminRoutes(app)
   registerShareRoutes(app)
   registerEventRoutes(app)

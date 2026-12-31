@@ -46,7 +46,9 @@ import {
 } from '../lib/aiCards'
 import {
   readAiLimits,
+  readAiModelPreference,
   readAiProviderPreference,
+  saveAiModelPreference,
   saveAiProviderPreference,
   type AiLimits
 } from '../lib/aiSettings'
@@ -173,6 +175,10 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
   const [statusError, setStatusError] = useState('')
   // 本机选择的 AI 服务商（空 = 跟随服务端默认 AI_PROVIDER）
   const [providerPref, setProviderPref] = useState(() => readAiProviderPreference())
+  const [modelPref, setModelPref] = useState(() => {
+    const provider = readAiProviderPreference()
+    return provider ? readAiModelPreference(provider) : ''
+  })
 
   // 按 provider 能力显隐参数（旧版服务端没有 features 时用默认值）
   const maxRefImages = status?.features?.maxRefImages ?? MAX_REF_IMAGES
@@ -180,6 +186,8 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
   const supportsNegative = status?.features?.supportsNegative ?? true
   const editSlow = status?.features?.editSlow ?? false
   const supportsAspect = status?.features?.supportsAspect ?? false
+  const supportsTransparent = status?.features?.supportsTransparent ?? false
+  const activeModel = status?.models && status.models.length > 0 ? status.model : undefined
 
   const [mode, setMode] = useState<Mode>('t2i')
   const [prompt, setPrompt] = useState('')
@@ -196,6 +204,7 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
   const [customWidthInput, setCustomWidthInput] = useState('512')
   const [customHeightInput, setCustomHeightInput] = useState('512')
   const [aspectChoice, setAspectChoice] = useState('auto')
+  const [transparentBackground, setTransparentBackground] = useState(false)
 
   const [refImages, setRefImages] = useState<RefImage[]>([])
   const [cards, setCards] = useState<AiCharacterCard[]>(() => readAiCards())
@@ -262,7 +271,11 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
   const batchItemsRef = useRef<BatchItem[]>([])
   const batchCollectionRef = useRef<string | null>(null)
 
-  async function loadStatus(silent = false, providerOverride?: string): Promise<void> {
+  async function loadStatus(
+    silent = false,
+    providerOverride?: string,
+    modelOverride?: string
+  ): Promise<void> {
     if (!session) return
     if (!silent) {
       setStatusLoading(true)
@@ -270,7 +283,10 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
     }
     try {
       const requested = providerOverride ?? providerPref
-      setStatus(await fetchAiStatus(session, requested || undefined))
+      const requestedModel = modelOverride ?? modelPref
+      setStatus(
+        await fetchAiStatus(session, requested || undefined, requestedModel || undefined)
+      )
     } catch (loadError) {
       if (!silent) {
         setStatusError(loadError instanceof Error ? loadError.message : '读取 AI 服务状态失败')
@@ -284,12 +300,22 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
     if (busy || batchRunning) return
     const next = saveAiProviderPreference(nextValue)
     setProviderPref(next)
+    const savedModel = next ? readAiModelPreference(next) : ''
+    setModelPref(savedModel)
     const label = next
       ? status?.providers?.find((item) => item.id === next)?.label ?? next
       : '跟随服务端默认'
     setStatusError('')
     notify(`AI 服务商：${label}`)
-    void loadStatus(false, next)
+    void loadStatus(false, next, savedModel || undefined)
+  }
+
+  function handleModelChange(nextModel: string): void {
+    if (busy || batchRunning || !status) return
+    setModelPref(saveAiModelPreference(status.provider, nextModel))
+    setStatusError('')
+    notify(`模型：${nextModel}`)
+    void loadStatus(false, providerPref, nextModel)
   }
 
   useEffect(() => {
@@ -344,6 +370,7 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
         if (typeof saved.aspectChoice === 'string' && AI_ASPECT_CHOICES.includes(saved.aspectChoice)) {
           setAspectChoice(saved.aspectChoice)
         }
+        setTransparentBackground(saved.transparentBackground === true)
         setSaveCollectionId(typeof saved.saveCollectionId === 'string' ? saved.saveCollectionId : '')
         setNamePrefix(
           typeof saved.namePrefix === 'string' && saved.namePrefix ? saved.namePrefix : 'AI'
@@ -425,6 +452,7 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
       customWidth: Number(customWidthInput) || 512,
       customHeight: Number(customHeightInput) || 512,
       aspectChoice,
+      transparentBackground,
       resultMeta: meta,
       savedIds,
       hasResult: rawBlobs.length > 0,
@@ -462,6 +490,7 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
     customWidthInput,
     customHeightInput,
     aspectChoice,
+    transparentBackground,
     meta,
     savedIds,
     rawBlobs.length,
@@ -887,6 +916,7 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
     setCustomWidthInput('512')
     setCustomHeightInput('512')
     setAspectChoice('auto')
+    setTransparentBackground(false)
     setSaveCollectionId('')
     setNamePrefix('AI')
     setExtraTags('')
@@ -1075,6 +1105,8 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
                 seed: seedValue,
                 provider: status?.provider,
                 aspect: aspectChoice === 'auto' ? undefined : aspectChoice,
+                transparent: supportsTransparent && transparentBackground ? true : undefined,
+                model: activeModel,
                 images: await Promise.all(
                   refImages.map((item) => blobToReferenceDataUrl(item.blob))
                 )
@@ -1090,7 +1122,9 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
                 size: sizeChoice === 'auto' ? undefined : Number(sizeChoice),
                 seed: seedValue,
                 provider: status?.provider,
-                aspect: aspectChoice === 'auto' ? undefined : aspectChoice
+                aspect: aspectChoice === 'auto' ? undefined : aspectChoice,
+                transparent: supportsTransparent && transparentBackground ? true : undefined,
+                model: activeModel
               },
               controller.signal
             )
@@ -1358,6 +1392,8 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
                     seed: baseSeed === undefined ? undefined : baseSeed + index,
                     provider: status.provider,
                     aspect: aspectChoice === 'auto' ? undefined : aspectChoice,
+                    transparent: supportsTransparent && transparentBackground ? true : undefined,
+                    model: activeModel,
                     images: editRefs
                   },
                   controller.signal
@@ -1371,7 +1407,9 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
                     size: sizeChoice === 'auto' ? undefined : Number(sizeChoice),
                     seed: baseSeed === undefined ? undefined : baseSeed + index,
                     provider: status.provider,
-                    aspect: aspectChoice === 'auto' ? undefined : aspectChoice
+                    aspect: aspectChoice === 'auto' ? undefined : aspectChoice,
+                    transparent: supportsTransparent && transparentBackground ? true : undefined,
+                    model: activeModel
                   },
                   controller.signal
                 )
@@ -1761,6 +1799,8 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
               size: sizeChoice === 'auto' ? undefined : Number(sizeChoice),
               provider: status.provider,
               aspect: aspectChoice === 'auto' ? undefined : aspectChoice,
+              transparent: supportsTransparent && transparentBackground ? true : undefined,
+              model: activeModel,
               images: await Promise.all(refImages.map((item) => blobToReferenceDataUrl(item.blob)))
             })
           : await generateAiImages(session, {
@@ -1769,7 +1809,9 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
               count: 1,
               size: sizeChoice === 'auto' ? undefined : Number(sizeChoice),
               provider: status.provider,
-              aspect: aspectChoice === 'auto' ? undefined : aspectChoice
+              aspect: aspectChoice === 'auto' ? undefined : aspectChoice,
+              transparent: supportsTransparent && transparentBackground ? true : undefined,
+              model: activeModel
             })
       const fresh = result.blobs[0]
       if (!fresh) throw new Error('AI 没有返回图片')
@@ -1975,7 +2017,32 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
                       {status.label}
                     </span>
                   )}
-                  <span className="ai-model">{status.model}</span>
+                  {status.models && status.models.length > 1 ? (
+                    <select
+                      className="ai-model-select"
+                      value={status.models.includes(status.model) ? status.model : status.models[0]}
+                      disabled={busy || batchRunning}
+                      aria-label="模型"
+                      title="选择当前服务商的模型（保存在本机；需要服务端已配置该模型，方舟还需账号已开通对应模型）"
+                      onChange={(event) => handleModelChange(event.target.value)}
+                    >
+                      {status.models.map((item) => (
+                        <option key={item} value={item}>
+                          {item}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <span className="ai-model">{status.model}</span>
+                  )}
+                  {status.keySource === 'user' && (
+                    <span
+                      className="ai-user-key"
+                      title="当前服务商使用的是你在「设置 → AI 工坊」里填写的 API Key"
+                    >
+                      自有 Key
+                    </span>
+                  )}
                   {status.notice && (
                     <span className="ai-notice" title={status.notice}>
                       {status.notice}
@@ -2511,7 +2578,7 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
                     </label>
                   </div>
                   <p className="ai-ref-hint">
-                    后处理沿用「生成与后处理」里的 输出规格 / 画面比例 / 自动去白底 / 描边；每一条等于一次单独调用（按张计费，改图慢时一张约 1–3 分钟，逐张串行），可随时取消，已完成的会保留并归档到「历史生成」。
+                    后处理沿用「生成与后处理」里的 输出规格 / 画面比例 / 透明背景直出 / 自动去白底 / 描边；每一条等于一次单独调用（按张计费，改图慢时一张约 1–3 分钟，逐张串行），可随时取消，已完成的会保留并归档到「历史生成」。
                   </p>
                 </section>
 
@@ -3130,14 +3197,35 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
                     </select>
                   </label>
                 )}
-                <label className="video-gif-check">
+                {supportsTransparent && (
+                  <label
+                    className="video-gif-check"
+                    title="让模型直接生成透明底 PNG（Seedream 5.5 的原生 RGBA 输出）；开启后「自动去白底」变成对透明底做裁边 / 描边，不再依赖洪泛抠图"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={transparentBackground}
+                      onChange={(event) => setTransparentBackground(event.target.checked)}
+                      disabled={busy}
+                    />
+                    透明背景直出
+                  </label>
+                )}
+                <label
+                  className="video-gif-check"
+                  title={
+                    transparentBackground && supportsTransparent
+                      ? '对透明底做裁边、居中排版与描边（关掉则把透明图按输出规格原样缩放）'
+                      : '自动去掉四边纯色背景（四边洪泛），方便做贴纸'
+                  }
+                >
                   <input
                     type="checkbox"
                     checked={removeBackground}
                     onChange={(event) => setRemoveBackground(event.target.checked)}
                     disabled={busy}
                   />
-                  自动去白底
+                  {transparentBackground && supportsTransparent ? '透明底裁边 / 描边' : '自动去白底'}
                 </label>
                 {removeBackground && (
                   <label className="batch-field">

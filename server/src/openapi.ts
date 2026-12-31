@@ -116,9 +116,12 @@ const ROUTES: RouteDoc[] = [
   { method: 'get', path: '/sitemap.xml', tag: 'share', summary: '公开分享页 sitemap（最多 5000 条公开帖，含 lastmod）', isPublic: true },
 
   // AI 表情工坊
-  { method: 'get', path: '/api/ai/status', tag: 'ai', summary: 'AI 工坊状态：Provider、模型、能力、在线状态与限流（不返回 Key）' },
+  { method: 'get', path: '/api/ai/status', tag: 'ai', summary: 'AI 工坊状态：Provider、模型、能力、在线状态、限流与 Key 来源（不返回 Key）', body: 'query: provider?, model?' },
   { method: 'post', path: '/api/ai/generate', tag: 'ai', summary: '文生表情：返回 data URL 图片数组（默认 4 张，按用户限流）', body: '{ prompt, negative?, count?, size?, seed? }' },
-  { method: 'post', path: '/api/ai/edit', tag: 'ai', summary: '参考图改图 / 图像编辑：images 传 1–3 张 data URL 参考图 + 指令', body: '{ prompt, images: [dataUrl], negative?, count?, size?, seed? }' },
+  { method: 'post', path: '/api/ai/edit', tag: 'ai', summary: '参考图改图 / 图像编辑：images 传 1–14 张 data URL 参考图（按服务商上限）+ 指令', body: '{ prompt, images: [dataUrl], negative?, count?, size?, seed?, provider?, model?, aspect?, transparent? }' },
+  { method: 'get', path: '/api/ai/keys', tag: 'ai', summary: '我的 AI API Key 列表（只回尾号提示，不返回明文）' },
+  { method: 'put', path: '/api/ai/keys/{provider}', tag: 'ai', summary: '保存 / 更新自己的 AI API Key（目前支持 siliconflow / ark，AES-256-GCM 加密存服务端）', body: '{ apiKey }' },
+  { method: 'delete', path: '/api/ai/keys/{provider}', tag: 'ai', summary: '删除自己的 AI API Key' },
 
   // 基础
   { method: 'get', path: '/api/events', tag: 'system', summary: 'SSE 实时事件流（notification / post / sync；支持 Authorization 或 ?token=）' },
@@ -132,7 +135,7 @@ const TAG_DESCRIPTIONS: Record<string, string> = {
   community: '帖子、Feed、互动、评论、作者主页',
   wiki: '梗百科：词条、搜索筛选、关联表情包、修订历史与审核回滚',
   notifications: '社区通知与未读数',
-  ai: 'AI 表情生成（mock / 本地 ComfyUI / OpenAI 兼容）',
+  ai: 'AI 表情生成（mock / 本地 ComfyUI / 硅基流动 / 火山方舟 / OpenAI 兼容）',
   admin: '管理后台：审核、举报、用户管理、审计日志',
   share: '公开分享页与匿名评论',
   system: '健康检查与 API 文档'

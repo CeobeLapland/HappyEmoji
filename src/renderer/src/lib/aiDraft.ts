@@ -41,6 +41,7 @@ export type AiDraftMeta = {
   customWidth?: number
   customHeight?: number
   aspectChoice?: string
+  transparentBackground?: boolean
   resultMeta: AiDraftResultMeta | null
   savedIds: Record<number, string>
   hasResult: boolean

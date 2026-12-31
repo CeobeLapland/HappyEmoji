@@ -77,6 +77,11 @@ export const config = {
   arkModelEdit: (process.env.ARK_MODEL_EDIT ?? '').trim(),
   // Seedream 尺寸档位（4.0 支持 1K/2K/4K，5.x 支持 1K/1.5K/2K），留空用 1K
   arkSize: (process.env.ARK_SIZE ?? '').trim(),
+  // 方舟可选模型列表（逗号分隔；界面模型下拉用，ARK_MODEL 默认模型会自动排在最前）
+  arkModelOptions: (process.env.ARK_MODEL_OPTIONS ?? '')
+    .split(',')
+    .map((value) => value.trim())
+    .filter(Boolean),
   comfyUiBaseUrl: (process.env.COMFYUI_BASE_URL ?? 'http://127.0.0.1:8188')
     .trim()
     .replace(/\/+$/, ''),

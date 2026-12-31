@@ -6,6 +6,8 @@ export type AiGenerateRequest = {
   seed?: number
   // 画面比例（'1:1' / '3:4' / '16:9' 等）；仅云端模型支持（见 features.supportsAspect）
   aspect?: string
+  // 透明背景直出（原生 RGBA）；仅支持的模型（见 features.supportsTransparent）
+  transparent?: boolean
 }
 
 export type AiImage = {
@@ -31,6 +33,7 @@ export type AiEditRequest = {
   size?: number
   seed?: number
   aspect?: string
+  transparent?: boolean
   images: AiReferenceImage[]
 }
 
@@ -51,6 +54,8 @@ export type AiFeatures = {
   editSlow: boolean
   // 是否支持按画面比例生成（如 3:4、16:9）；缺省 false
   supportsAspect?: boolean
+  // 是否支持透明背景直出（原生 RGBA）；缺省 false
+  supportsTransparent?: boolean
 }
 
 export type AiProbe = {

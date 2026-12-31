@@ -6,6 +6,8 @@ import { useLibrary } from '../lib/library'
 import { platform } from '../platform'
 import { runAutoBackup } from '../lib/autoBackup'
 import { AI_LIMITS_MAX, readAiLimits, saveAiLimits } from '../lib/aiSettings'
+import { readCloudSession } from '../lib/cloud'
+import { deleteAiKey, fetchAiKeys, saveAiKey, type AiUserKeyInfo } from '../lib/ai'
 import {
   ACCENT_PRESETS,
   applyAppearance,
@@ -56,6 +58,11 @@ type Props = {
   onGalleryScopeChange: (value: GalleryScope) => void
   onScanGallery: () => Promise<void>
 }
+
+const AI_KEY_PROVIDERS = [
+  { id: 'ark', label: '火山方舟', hint: '使用你自己的方舟 API Key（需先在方舟控制台开通对应模型）' },
+  { id: 'siliconflow', label: '硅基流动', hint: '使用你自己的硅基流动 API Key' }
+] as const
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
@@ -123,6 +130,11 @@ export default function SettingsPanel({
   const [autoDraft, setAutoDraft] = useState(readAutoDraft)
   const [aiCardsLimitInput, setAiCardsLimitInput] = useState(() => String(readAiLimits().cardsLimit))
   const [aiHistoryLimitInput, setAiHistoryLimitInput] = useState(() => String(readAiLimits().historyLimit))
+  const [session] = useState(() => readCloudSession())
+  const [aiKeyList, setAiKeyList] = useState<AiUserKeyInfo[]>([])
+  const [aiKeyInputs, setAiKeyInputs] = useState<Record<string, string>>({})
+  const [aiKeyBusy, setAiKeyBusy] = useState<string | null>(null)
+  const [aiKeyError, setAiKeyError] = useState('')
   const [theme, setTheme] = useState<ThemeMode>(readThemeMode)
   const [accent, setAccent] = useState(readAccentColor)
   const [fontScale, setFontScale] = useState<FontScale>(readFontScale)
@@ -135,6 +147,64 @@ export default function SettingsPanel({
   const [lanPin, setLanPin] = useState(readLanPin)
   const [lanSending, setLanSending] = useState(false)
   const [lanReceiving, setLanReceiving] = useState(false)
+
+  useEffect(() => {
+    if (!session) return
+    let alive = true
+    void (async () => {
+      try {
+        const keys = await fetchAiKeys(session)
+        if (alive) setAiKeyList(keys)
+      } catch {
+        // 读取失败不阻塞设置页，保存 / 清除时再提示
+      }
+    })()
+    return () => {
+      alive = false
+    }
+  }, [session])
+
+  async function handleSaveAiKey(provider: string): Promise<void> {
+    if (!session || aiKeyBusy) return
+    const apiKey = (aiKeyInputs[provider] ?? '').trim()
+    if (!apiKey) {
+      setAiKeyError('请先粘贴 API Key')
+      return
+    }
+    setAiKeyError('')
+    setAiKeyBusy(provider)
+    try {
+      const saved = await saveAiKey(session, provider, apiKey)
+      setAiKeyList((previous) => [
+        ...previous.filter((item) => item.provider !== provider),
+        saved
+      ])
+      setAiKeyInputs((previous) => ({ ...previous, [provider]: '' }))
+      const label = AI_KEY_PROVIDERS.find((item) => item.id === provider)?.label ?? provider
+      notify(`${label} 的 API Key 已保存，下次在 AI 工坊使用该服务商时生效`)
+    } catch (error) {
+      setAiKeyError(error instanceof Error ? error.message : '保存失败')
+    } finally {
+      setAiKeyBusy(null)
+    }
+  }
+
+  async function handleDeleteAiKey(provider: string): Promise<void> {
+    if (!session || aiKeyBusy) return
+    const label = AI_KEY_PROVIDERS.find((item) => item.id === provider)?.label ?? provider
+    if (!window.confirm(`清除自己的「${label}」API Key？清除后将改回服务端默认 Key。`)) return
+    setAiKeyError('')
+    setAiKeyBusy(provider)
+    try {
+      await deleteAiKey(session, provider)
+      setAiKeyList((previous) => previous.filter((item) => item.provider !== provider))
+      notify(`已清除「${label}」的自定义 API Key`)
+    } catch (error) {
+      setAiKeyError(error instanceof Error ? error.message : '清除失败')
+    } finally {
+      setAiKeyBusy(null)
+    }
+  }
 
   function commitAiLimit(kind: 'cardsLimit' | 'historyLimit', raw: string): void {
     const num = Number(raw)
@@ -952,6 +1022,73 @@ export default function SettingsPanel({
               }}
             />
           </div>
+          <div className="settings-row">
+            <div>
+              <strong>自定义 API Key</strong>
+              <p>
+                {session
+                  ? '填了自己的 Key 后，AI 工坊里使用对应服务商时优先用你的 Key（不消耗服务端额度）。Key 会加密保存在当前服务器，只用于调用该服务商，接口只返回尾号，随时可清除；服务端仍需配置该服务商的默认模型。'
+                  : '登录并连接服务器后，可以在这里填写自己的火山方舟 / 硅基流动 API Key，优先使用自己的 Key 调用。'}
+              </p>
+            </div>
+          </div>
+          {session &&
+            AI_KEY_PROVIDERS.map((provider) => {
+              const info = aiKeyList.find((item) => item.provider === provider.id)
+              return (
+                <div className="settings-row ai-key-row" key={provider.id}>
+                  <div>
+                    <strong>
+                      {provider.label}
+                      <span className={`ai-key-badge ${info ? '' : 'empty'}`}>
+                        {info ? `已设置 ${info.hint}` : '未设置'}
+                      </span>
+                    </strong>
+                    <p>{info ? provider.hint : `${provider.hint}；留空则使用服务端默认 Key`}</p>
+                  </div>
+                  <div className="ai-key-actions">
+                    <input
+                      className="ai-key-input"
+                      type="password"
+                      autoComplete="off"
+                      spellCheck={false}
+                      placeholder={info ? '粘贴新 Key 以覆盖' : '粘贴 API Key'}
+                      value={aiKeyInputs[provider.id] ?? ''}
+                      disabled={aiKeyBusy === provider.id}
+                      aria-label={`${provider.label} API Key`}
+                      onChange={(event) =>
+                        setAiKeyInputs((previous) => ({
+                          ...previous,
+                          [provider.id]: event.target.value
+                        }))
+                      }
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter') void handleSaveAiKey(provider.id)
+                      }}
+                    />
+                    <button
+                      className="settings-btn active"
+                      type="button"
+                      disabled={aiKeyBusy === provider.id || !(aiKeyInputs[provider.id] ?? '').trim()}
+                      onClick={() => void handleSaveAiKey(provider.id)}
+                    >
+                      {aiKeyBusy === provider.id ? '保存中…' : '保存'}
+                    </button>
+                    {info && (
+                      <button
+                        className="settings-btn"
+                        type="button"
+                        disabled={aiKeyBusy === provider.id}
+                        onClick={() => void handleDeleteAiKey(provider.id)}
+                      >
+                        清除
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )
+            })}
+          {aiKeyError && <p className="ai-key-error">{aiKeyError}</p>}
         </section>
 
         {platform.capabilities.lanServer && (

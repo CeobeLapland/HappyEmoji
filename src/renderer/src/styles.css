@@ -6173,6 +6173,19 @@ body {
 .ai-custom-size input { width: 62px; height: 30px; padding: 0 6px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); color: var(--ink); font: inherit; font-size: calc(12.5px * var(--font-scale)); text-align: center; }
 .ai-custom-size input:focus { outline: none; border-color: var(--accent); }
 .ai-model { color: var(--ink); }
+.ai-model-select { max-width: 300px; height: 26px; padding: 0 6px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); color: var(--ink); font: inherit; font-size: calc(12px * var(--font-scale)); cursor: pointer; }
+.ai-model-select:hover:not(:disabled) { border-color: var(--accent); }
+.ai-model-select:disabled { opacity: 0.6; cursor: not-allowed; }
+.ai-user-key { padding: 1px 6px; border: 1px solid var(--accent); border-radius: var(--radius-sm); background: var(--accent-soft); color: var(--accent); font-size: calc(11.5px * var(--font-scale)); font-weight: 600; }
+.ai-key-row { align-items: center; }
+.ai-key-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; flex-shrink: 0; }
+.ai-key-input { width: 210px; height: 34px; padding: 0 10px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); color: var(--ink); font: inherit; font-size: calc(13px * var(--font-scale)); }
+.ai-key-input:focus { outline: none; border-color: var(--accent); }
+.ai-key-badge { margin-left: 8px; padding: 1px 6px; border-radius: var(--radius-sm); background: var(--accent-soft); color: var(--accent); font-size: calc(11.5px * var(--font-scale)); font-weight: 500; vertical-align: 1px; }
+.ai-key-badge.empty { background: var(--surface-soft); color: var(--muted); }
+.ai-key-error { margin: 4px 0 0; color: #c45c4a; font-size: calc(12.5px * var(--font-scale)); }
+.app[data-mobile='true'] .ai-key-actions { width: 100%; justify-content: flex-start; }
+.app[data-mobile='true'] .ai-key-input { flex: 1; min-width: 0; width: auto; }
 .ai-online { color: #2f7d5b; }
 .ai-offline { display: inline-flex; align-items: center; gap: 6px; color: #c45c4a; }
 .ai-offline button { padding: 0; border: 0; background: none; color: var(--accent); font: inherit; cursor: pointer; text-decoration: underline; }

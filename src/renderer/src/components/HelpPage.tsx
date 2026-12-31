@@ -106,22 +106,37 @@ export default function HelpPage() {
           <article className="help-card">
             <h3>功能</h3>
             <ul>
-              <li>文生表情：写一句描述或点情绪快捷词，选风格与张数，自动去白底、裁透明边、加描边并入库（自动打 <code>AI</code> 标签）。</li>
-              <li>参考图改图：上传 1–2 张参考图 + 修改指令，改表情 / 换风格 / 去背景 / 模板换角色；可把图 1 存为角色卡复用。</li>
-              <li>
-                服务端可插拔 Provider：<code>mock</code>（离线演示）、<code>comfyui</code>（本地 ComfyUI）、<code>openai</code>（OpenAI 兼容 API，待真实 Key 验证）。Key 只放服务端。
-              </li>
+              <li>文生表情：写描述 / 点情绪快捷词 / 选风格或空状态示例，自动去白底（或透明底裁边）、加描边并入库（自动打 <code>AI</code> 标签）。</li>
+              <li>参考图改图：本地 / 拖入 / Ctrl+V / 图库选，上限按模型（方舟 Seedream 5.x 10 张，硅基 3 张）；「改图玩法」预设（改表情 / 换画风 / 模板换角色 / 双图融合…）会切换参考图标签并自动带上指令；候选支持继续改、重生成、丢弃、成品 / 原图对比与放大。</li>
+              <li>批量生成：条目自由增删或一键「9 表情预设」，支持「我的指令」收藏自定义指令与共同要求、完成后自动入库并新建合集；每次生成整组自动进「历史生成」（可直接保存 / 载入 / 删除）。</li>
+              <li>角色卡与历史生成独立页签；草稿自动保存；输出规格可选原始比例 · 长边 512 / 正方形 512 / 240 微信 / 自定义宽高，支持画面比例（3:4、16:9 等）与透明背景直出（仅 Seedream 5.5）。</li>
             </ul>
           </article>
           <article className="help-card">
-            <h3>本地 ComfyUI 配置</h3>
+            <h3>服务商、模型与自己的 Key（教程）</h3>
+            <ul>
+              <li>状态栏下拉切换服务商：跟随服务端默认 / 硅基流动 / 火山方舟 / 本地 ComfyUI / OpenAI 兼容 / 演示模式（Mock）；未配置的选项会标「未配置」不可选，切换后参考图上限、尺寸 / 画面比例 / 透明直出等能力自动跟着变。</li>
+              <li>
+                火山方舟下模型名会变成下拉（如 <code>doubao-seedream-5-0-flash-260915</code> / <code>5-0-pro-260628</code> / <code>5-5-261028</code>，来自服务端 <code>ARK_MODEL_OPTIONS</code>）；所选模型决定能力，例如选 5.5 才有「透明背景直出」。选择按设备记住。
+              </li>
+              <li>
+                <strong>用自己的 Key</strong>：设置 → AI 工坊 → 自定义 API Key，粘贴到火山方舟或硅基流动并保存。之后在 AI 工坊使用该服务商时优先用你的 Key（状态栏显示「自有 Key」），不消耗服务端额度；Key 会加密保存在当前服务器，接口只回显尾号，随时可「清除」改回服务端默认。
+              </li>
+              <li>
+                <strong>服务端 / 自部署</strong>：Key 一般放 <code>server/.env</code>（不提交 git）：火山方舟填 <code>ARK_API_KEY</code> + <code>ARK_MODEL</code>，硅基流动填 <code>AI_API_KEY</code> + <code>AI_MODEL</code> / <code>AI_MODEL_EDIT</code>；默认服务商用 <code>AI_PROVIDER</code>，不配 Key 时保持 <code>mock</code> 可离线演示。服务端仍需保留默认模型配置，用户自带 Key 也靠它选默认模型。
+              </li>
+              <li>本地 ComfyUI 指<strong>后端所在机器</strong>上的 ComfyUI（<code>COMFYUI_BASE_URL</code>，默认 <code>http://127.0.0.1:8188</code>）；后端跑在云服务器时请用云端服务商。暂不支持自定义服务商地址（中转站 / 任意 base URL）。</li>
+            </ul>
+          </article>
+          <article className="help-card">
+            <h3>火山方舟配置与排错</h3>
             <ul>
               <li>
-                在 <code>server/.env</code> 配置 <code>AI_PROVIDER=comfyui</code>、<code>COMFYUI_BASE_URL=http://127.0.0.1:8188</code>，需要时指定{' '}
-                <code>COMFYUI_WORKFLOW</code> / <code>COMFYUI_WORKFLOW_EDIT</code>。
+                API 的 <code>model</code> 必须填「模型列表」里的 Model ID（带六位日期版本，如 <code>doubao-seedream-5-0-flash-260915</code>）；控制台 / 开通管理显示的 <code>doubao-seedream-5.0-flash</code> 只是展示名，填了会报 model does not exist。
               </li>
-              <li>本机 8GB 显存建议 512–768 尺寸、一次 1–2 张；生成慢时先在 ComfyUI 里释放显存。</li>
-              <li>未登录、服务离线、限流或超时都会在工坊里给出提示；演示模式无需联网与 Key。</li>
+              <li>调用前要在方舟控制台「开通管理 → 视觉大模型」开通对应模型，否则会报 has not activated the model；Coding Plan / Agent Plan 的专用 Key 不支持图片生成 API，请用方舟「API Key 管理」的常规 Key。</li>
+              <li>透明背景直出只有 Seedream 5.5 支持（文生与多参考图）；5.0-pro / flash 只支持「输入 1 张透明 PNG」的图生图。使用时提示词写「透明背景」，不要写「纯白背景」。</li>
+              <li>硅基流动：文生 <code>Kwai-Kolors/Kolors</code>（免费），改图 <code>Qwen/Qwen-Image-Edit-2509</code>（付费，单张约 3 分钟）；超时把 <code>AI_TIMEOUT_MS</code> 调大。每小时生成次数有上限（默认 30 次），状态栏显示剩余次数；批量 / 改图逐张串行，可随时取消。</li>
             </ul>
           </article>
         </div>
@@ -236,6 +251,14 @@ export default function HelpPage() {
           <details className="help-faq">
             <summary>OCR / 相似图 / 搜索有什么边界？</summary>
             <p>OCR 内置中英离线模型，复杂排版 / 手写 / 小字有限，支持框选、旋转与自动裁背景；相似图基于本地 dHash，只找视觉近重复，不是语义搜索；搜索无错字纠正与近义词。</p>
+          </details>
+          <details className="help-faq">
+            <summary>AI 生成报「模型不存在 / 没有权限 / 未开通」怎么办？</summary>
+            <p>火山方舟的 model 要填带日期版本的 Model ID（如 doubao-seedream-5-0-flash-260915），并在方舟控制台「开通管理 → 视觉大模型」开通对应模型；第三方兼容网关则检查 Base URL、Key 与模型名。用自己的 Key 可在「设置 → AI 工坊 → 自定义 API Key」填写。</p>
+          </details>
+          <details className="help-faq">
+            <summary>怎么切换 AI 服务商或模型？用自己的 Key 会怎样？</summary>
+            <p>在 AI 工坊状态栏的服务商下拉里选（未配置的选项不可选），火山方舟下模型名会变成下拉；选择按设备记住，换设备默认跟随服务端 .env 的 AI_PROVIDER。设置 → AI 工坊 → 自定义 API Key 填自己的方舟 / 硅基流动 Key 后，用对应服务商时优先走你的 Key，状态栏会显示「自有 Key」。</p>
           </details>
         </div>
       </section>

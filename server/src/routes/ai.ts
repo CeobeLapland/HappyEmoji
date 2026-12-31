@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { config } from '../config.js'
 import { requireUser } from '../auth.js'
 import {
+  aiModelOptions,
   aiProviderLabel,
   getAiProvider,
   isAiProviderConfigured,
@@ -12,13 +13,18 @@ import {
 import { AiError, type AiGenerateResult, type AiProvider } from '../ai/types.js'
 import { allowRequest, getRateLimitInfo } from '../rateLimit.js'
 import { parseZod, sendError } from '../helpers.js'
+import { getUserAiKey, userAiKeyProviderSet } from '../userAiKeys.js'
 
 // 可选的 AI 服务商（客户端选择；不传则用服务端默认 AI_PROVIDER）
 const aiProviderSchema = z.string().trim().max(40, '服务商名称太长了').optional()
+// 模型覆盖（需在服务端该 provider 的可用模型列表内，如方舟的 ARK_MODEL_OPTIONS）
+const aiModelSchema = z.string().trim().max(120, '模型名称太长了').optional()
 // 画面比例（auto = 用模型默认档位）；仅部分云端模型支持
 const aiAspectSchema = z
   .enum(['auto', '1:1', '3:4', '4:3', '2:3', '3:2', '9:16', '16:9'])
   .optional()
+// 透明背景直出（原生 RGBA）；仅支持的模型生效（见 features.supportsTransparent）
+const aiTransparentSchema = z.boolean().optional()
 
 const aiGenerateSchema = z.object({
   prompt: z.string().trim().min(1, '请先输入表情描述').max(1000, '描述太长了（最多 1000 字）'),
@@ -27,7 +33,9 @@ const aiGenerateSchema = z.object({
   size: z.number().int().min(256, '尺寸最小 256').max(1280, '尺寸最大 1280').optional(),
   seed: z.number().int().min(0).max(2147483647).optional(),
   provider: aiProviderSchema,
-  aspect: aiAspectSchema
+  model: aiModelSchema,
+  aspect: aiAspectSchema,
+  transparent: aiTransparentSchema
 })
 
 const referenceImageSchema = z
@@ -45,7 +53,9 @@ const aiEditSchema = z.object({
   size: z.number().int().min(256, '尺寸最小 256').max(1280, '尺寸最大 1280').optional(),
   seed: z.number().int().min(0).max(2147483647).optional(),
   provider: aiProviderSchema,
+  model: aiModelSchema,
   aspect: aiAspectSchema,
+  transparent: aiTransparentSchema,
   images: z
     .array(referenceImageSchema)
     .min(1, '请先上传一张参考图')
@@ -64,38 +74,61 @@ function aiFeatures(provider: AiProvider): {
   supportsNegative: boolean
   editSlow: boolean
   supportsAspect: boolean
+  supportsTransparent: boolean
 } {
   return {
     maxRefImages: provider.features?.maxRefImages ?? 2,
     supportsSize: provider.features?.supportsSize ?? true,
     supportsNegative: provider.features?.supportsNegative ?? true,
     editSlow: provider.features?.editSlow ?? false,
-    supportsAspect: provider.features?.supportsAspect ?? false
+    supportsAspect: provider.features?.supportsAspect ?? false,
+    supportsTransparent: provider.features?.supportsTransparent ?? false
   }
 }
 
 // 路由层按请求里的 provider 选择服务商：未知返回 400、服务端未配置返回 503；不传用默认
+// 用户自带 API Key（此时优先于服务端 .env 的 Key）
 function resolveRequestedProvider(
   requested: string | undefined,
+  model: string | undefined,
+  uid: string,
   reply: FastifyReply
 ): AiProvider | null {
   const raw = (requested ?? '').trim().toLowerCase()
-  if (!raw) return getAiProvider()
-  const id = normalizeProviderId(raw)
-  if (!listAiProviders().some((item) => item.id === id)) {
-    sendError(reply, 400, 'AI_PROVIDER_UNKNOWN', `未知的 AI 服务商：${raw}`)
-    return null
+  const requestedModel = (model ?? '').trim()
+  const id = raw ? normalizeProviderId(raw) : ''
+  const userKeyProviders = userAiKeyProviderSet(uid)
+  const providers = listAiProviders(userKeyProviders)
+  if (raw) {
+    if (!providers.some((item) => item.id === id)) {
+      sendError(reply, 400, 'AI_PROVIDER_UNKNOWN', `未知的 AI 服务商：${raw}`)
+      return null
+    }
+    if (!isAiProviderConfigured(id, userKeyProviders)) {
+      sendError(
+        reply,
+        503,
+        'AI_PROVIDER_NOT_CONFIGURED',
+        `服务端还没有配置「${aiProviderLabel(id)}」（也没有填写自己的 API Key），请配置后重试，或换一个服务商`
+      )
+      return null
+    }
   }
-  if (!isAiProviderConfigured(id)) {
-    sendError(
-      reply,
-      503,
-      'AI_PROVIDER_NOT_CONFIGURED',
-      `服务端还没有配置「${aiProviderLabel(id)}」，请在 server/.env 中配置后重试，或换一个服务商`
-    )
-    return null
+  const effectiveId = id || providers.find((item) => item.default)?.id || 'mock'
+  if (requestedModel) {
+    const models = aiModelOptions(effectiveId)
+    if (!models.includes(requestedModel)) {
+      sendError(
+        reply,
+        400,
+        'AI_MODEL_UNSUPPORTED',
+        `当前 AI 服务商不支持模型「${requestedModel}」`
+      )
+      return null
+    }
   }
-  return getAiProvider(id)
+  const userKey = getUserAiKey(uid, effectiveId)
+  return getAiProvider(effectiveId, requestedModel || undefined, userKey ? { apiKey: userKey } : undefined)
 }
 
 function rateLimited(reply: FastifyReply, uid: string): undefined {
@@ -148,9 +181,11 @@ export function registerAiRoutes(app: FastifyInstance): void {
     const payload = requireUser(request, reply)
     if (!payload) return
 
-    const query = (request.query ?? {}) as { provider?: unknown }
+    const query = (request.query ?? {}) as { provider?: unknown; model?: unknown }
     const requestedRaw = typeof query.provider === 'string' ? query.provider.trim().toLowerCase() : ''
-    const providers = listAiProviders()
+    const requestedModelRaw = typeof query.model === 'string' ? query.model.trim() : ''
+    const userKeyProviders = userAiKeyProviderSet(payload.uid)
+    const providers = listAiProviders(userKeyProviders)
     const defaultOption = providers.find((item) => item.default)
     let effectiveId = defaultOption?.id ?? 'mock'
     let notice = ''
@@ -158,15 +193,35 @@ export function registerAiRoutes(app: FastifyInstance): void {
       const requestedId = normalizeProviderId(requestedRaw)
       if (!providers.some((item) => item.id === requestedId)) {
         notice = `未知的 AI 服务商「${requestedRaw}」，已使用默认「${aiProviderLabel(effectiveId)}」`
-      } else if (!isAiProviderConfigured(requestedId)) {
+      } else if (!isAiProviderConfigured(requestedId, userKeyProviders)) {
         notice = `服务端未配置「${aiProviderLabel(requestedId)}」，已使用默认「${aiProviderLabel(effectiveId)}」`
       } else {
         effectiveId = requestedId
       }
     }
 
-    const provider = getAiProvider(effectiveId)
+    const models = aiModelOptions(effectiveId)
+    let effectiveModel = ''
+    let modelNotice = ''
+    if (requestedModelRaw) {
+      if (models.includes(requestedModelRaw)) effectiveModel = requestedModelRaw
+      else modelNotice = `未知模型「${requestedModelRaw}」，已使用默认模型`
+    }
+    const userKey = getUserAiKey(payload.uid, effectiveId)
+    const provider = getAiProvider(
+      effectiveId,
+      effectiveModel || undefined,
+      userKey ? { apiKey: userKey } : undefined
+    )
     const probe = provider.probe ? await provider.probe() : undefined
+    const keySource =
+      effectiveId === 'siliconflow' || effectiveId === 'ark'
+        ? userKey
+          ? 'user'
+          : (effectiveId === 'ark' ? config.arkApiKey : config.aiApiKey)
+            ? 'server'
+            : 'none'
+        : 'none'
     return {
       ok: true,
       enabled: true,
@@ -174,11 +229,13 @@ export function registerAiRoutes(app: FastifyInstance): void {
       requestedProvider: requestedRaw || undefined,
       label: provider.label,
       model: provider.model,
+      models,
+      keySource,
       capabilities: provider.capabilities,
       features: aiFeatures(provider),
       online: probe ? probe.online : null,
       detail: probe?.detail ?? '',
-      notice: notice || undefined,
+      notice: [notice, modelNotice].filter(Boolean).join('；') || undefined,
       providers,
       limits: { rateLimitPerHour: config.aiRateLimit, maxCount: 4, maxPrompt: 1000 },
       usage: aiUsage(payload.uid)
@@ -191,7 +248,7 @@ export function registerAiRoutes(app: FastifyInstance): void {
     const body = parseZod(aiGenerateSchema, request.body ?? {}, reply)
     if (!body) return
 
-    const provider = resolveRequestedProvider(body.provider, reply)
+    const provider = resolveRequestedProvider(body.provider, body.model, payload.uid, reply)
     if (!provider) return
     if (!provider.capabilities.generate) {
       return sendError(reply, 501, 'AI_GENERATE_UNSUPPORTED', '当前 AI 服务不支持文生图')
@@ -211,7 +268,8 @@ export function registerAiRoutes(app: FastifyInstance): void {
           count: body.count ?? 4,
           size: body.size,
           seed: body.seed,
-          aspect: body.aspect && body.aspect !== 'auto' ? body.aspect : undefined
+          aspect: body.aspect && body.aspect !== 'auto' ? body.aspect : undefined,
+          transparent: body.transparent === true ? true : undefined
         },
         controller.signal
       )
@@ -238,7 +296,7 @@ export function registerAiRoutes(app: FastifyInstance): void {
     const body = parseZod(aiEditSchema, request.body ?? {}, reply)
     if (!body) return
 
-    const provider = resolveRequestedProvider(body.provider, reply)
+    const provider = resolveRequestedProvider(body.provider, body.model, payload.uid, reply)
     if (!provider) return
     if (!provider.edit || !provider.capabilities.edit) {
       return sendError(
@@ -277,6 +335,7 @@ export function registerAiRoutes(app: FastifyInstance): void {
           size: body.size,
           seed: body.seed,
           aspect: body.aspect && body.aspect !== 'auto' ? body.aspect : undefined,
+          transparent: body.transparent === true ? true : undefined,
           images: images as Array<{ data: Buffer; mime: string }>
         },
         controller.signal

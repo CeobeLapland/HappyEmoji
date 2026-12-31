@@ -14,7 +14,8 @@ process.env.COMFYUI_CHECKPOINT = ''
 process.env.COMFYUI_WORKFLOW = ''
 process.env.COMFYUI_WORKFLOW_EDIT = ''
 process.env.ARK_API_KEY = ''
-process.env.ARK_MODEL = ''
+process.env.ARK_MODEL = 'doubao-seedream-5-0-flash-260915'
+process.env.ARK_MODEL_OPTIONS = 'doubao-seedream-5-0-pro-260628,doubao-seedream-5-5-261028'
 process.env.ARK_MODEL_EDIT = ''
 process.env.ARK_SIZE = ''
 
@@ -24,6 +25,9 @@ const { ComfyUiProvider, applyWorkflow, applyEditWorkflow } = await import('../d
 const { OpenAiCompatProvider } = await import('../dist/ai/openai.js')
 const { SiliconFlowProvider } = await import('../dist/ai/siliconflow.js')
 const { ArkProvider } = await import('../dist/ai/ark.js')
+const { aiModelOptions, getAiProvider, isAiProviderConfigured, listAiProviders } = await import(
+  '../dist/ai/index.js'
+)
 const { AiError } = await import('../dist/ai/types.js')
 
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
@@ -918,6 +922,7 @@ test('火山方舟 Provider：文生请求体（b64_json / 无水印 / 1K / 4.0 
     assert.equal(provider.features.supportsNegative, false)
     assert.equal(provider.features.editSlow, false)
     assert.equal(provider.features.supportsAspect, true)
+    assert.equal(provider.features.supportsTransparent, false)
 
     const result = await provider.generate({
       prompt: '一只橘猫举着大拇指',
@@ -950,6 +955,13 @@ test('火山方舟 Provider：文生请求体（b64_json / 无水印 / 1K / 4.0 
     await provider.generate({ prompt: '竖版表情', negative: '', count: 1, aspect: '3:4' })
     assert.equal(calls.length, 1)
     assert.equal(calls[0].body.size, '1152x1536')
+
+    // Seedream 4.0 不支持透明直出：transparent 会被忽略（不传 background / output_format）
+    calls.length = 0
+    await provider.generate({ prompt: '透明图', negative: '', count: 1, transparent: true })
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].body.background, undefined)
+    assert.equal(calls[0].body.output_format, undefined)
   } finally {
     await closeServer(server)
   }
@@ -1013,6 +1025,36 @@ test('火山方舟 Provider：参考图改图（单图 string / 多图数组）�
     assert.equal(sameModel.capabilities.edit, true)
     assert.equal(sameModel.model, 'doubao-seedream-5-5-261028')
     assert.equal(sameModel.features.maxRefImages, 10)
+    assert.equal(sameModel.features.supportsTransparent, true)
+
+    // Seedream 5.5：透明直出 → background=transparent + output_format=png（文生 / 改图都带）
+    calls.length = 0
+    await sameModel.generate({ prompt: '透明贴纸', negative: '', count: 1, transparent: true })
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].body.background, 'transparent')
+    assert.equal(calls[0].body.output_format, 'png')
+
+    calls.length = 0
+    await sameModel.edit({
+      prompt: '保持透明背景',
+      negative: '',
+      count: 1,
+      transparent: true,
+      images: [{ data: png, mime: 'image/png' }]
+    })
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].body.background, 'transparent')
+    assert.equal(calls[0].body.output_format, 'png')
+
+    // Seedream 5.0-pro / flash 不支持透明直出（只支持输入单张透明 PNG 的图生图）
+    const flash = new ArkProvider({
+      baseUrl: url,
+      apiKey: 'k',
+      model: 'doubao-seedream-5-0-flash-260915',
+      timeoutMs: 30000
+    })
+    assert.equal(flash.features.supportsAspect, true)
+    assert.equal(flash.features.supportsTransparent, false)
 
     // SeedEdit：只能编辑、1 张参考图、adaptive 尺寸、带 seed（按张递增）
     const seedEdit = new ArkProvider({
@@ -1025,6 +1067,7 @@ test('火山方舟 Provider：参考图改图（单图 string / 多图数组）�
     assert.equal(seedEdit.capabilities.edit, true)
     assert.equal(seedEdit.features.maxRefImages, 1)
     assert.equal(seedEdit.features.supportsAspect, false)
+    assert.equal(seedEdit.features.supportsTransparent, false)
     calls.length = 0
     const edited = await seedEdit.edit({
       prompt: '改表情',
@@ -1176,6 +1219,44 @@ test('火山方舟 Provider：错误信息、url 下载嗅探、未配置与取�
     slow.server.closeAllConnections?.()
     await closeServer(slow.server)
   }
+})
+
+test('服务商模型列表：方舟默认模型排最前 + ARK_MODEL_OPTIONS 去重，可按模型覆盖创建 Provider', async () => {
+  // 默认模型（ARK_MODEL）在最前，其余按 ARK_MODEL_OPTIONS 顺序去重
+  assert.deepEqual(aiModelOptions('ark'), [
+    'doubao-seedream-5-0-flash-260915',
+    'doubao-seedream-5-0-pro-260628',
+    'doubao-seedream-5-5-261028'
+  ])
+  assert.deepEqual(aiModelOptions('siliconflow'), [])
+  assert.deepEqual(aiModelOptions('mock'), [])
+
+  const defaultProvider = getAiProvider('ark')
+  assert.equal(defaultProvider.model, 'doubao-seedream-5-0-flash-260915')
+  assert.equal(defaultProvider.features.supportsTransparent, false)
+
+  // 模型覆盖：文生与改图都切换到所选模型（选 5.5 后透明直出能力出现）
+  const upgraded = getAiProvider('ark', 'doubao-seedream-5-5-261028')
+  assert.equal(upgraded.model, 'doubao-seedream-5-5-261028')
+  assert.equal(upgraded.capabilities.edit, true)
+  assert.equal(upgraded.features.maxRefImages, 10)
+  assert.equal(upgraded.features.supportsAspect, true)
+  assert.equal(upgraded.features.supportsTransparent, true)
+
+  // 用户自带 Key：服务端没配 ARK_API_KEY 时 ark 未配置，带上用户 Key 后视为可用（probe 不再提示未配置）
+  assert.equal(isAiProviderConfigured('ark'), false)
+  assert.equal(isAiProviderConfigured('ark', new Set(['ark'])), true)
+  assert.equal(isAiProviderConfigured('siliconflow'), false)
+  assert.equal(isAiProviderConfigured('siliconflow', new Set(['siliconflow'])), false) // 还缺 AI_MODEL
+  assert.equal(listAiProviders().find((item) => item.id === 'ark').configured, false)
+  assert.equal(
+    listAiProviders(new Set(['ark'])).find((item) => item.id === 'ark').configured,
+    true
+  )
+  const withoutKey = await getAiProvider('ark').probe()
+  assert.equal(withoutKey.online, false)
+  const withUserKey = await getAiProvider('ark', undefined, { apiKey: 'user-ark-key' }).probe()
+  assert.equal(withUserKey.online, true)
 })
 
 after(() => {

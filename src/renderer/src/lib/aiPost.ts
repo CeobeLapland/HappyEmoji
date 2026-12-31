@@ -241,10 +241,20 @@ export async function processAiImage(
   let backgroundRemoved = false
   if (options.removeBackground) {
     const image = ctx.getImageData(0, 0, canvas.width, canvas.height)
-    const removed = removeBorderBackground(image.data, canvas.width, canvas.height, BG_TOLERANCE)
-    if (removed > 0) {
+    // 透明直出的图（四角已透明）跳过洪泛去底，直接按透明底做裁边 / 居中 / 描边
+    const corners = [
+      0,
+      canvas.width - 1,
+      (canvas.height - 1) * canvas.width,
+      canvas.width * canvas.height - 1
+    ]
+    const alreadyTransparent = corners.every((index) => image.data[index * 4 + 3] < 16)
+    const removed = alreadyTransparent
+      ? 0
+      : removeBorderBackground(image.data, canvas.width, canvas.height, BG_TOLERANCE)
+    if (alreadyTransparent || removed > 0) {
       backgroundRemoved = true
-      ctx.putImageData(image, 0, 0)
+      if (!alreadyTransparent) ctx.putImageData(image, 0, 0)
       const alpha = new Uint8Array(canvas.width * canvas.height)
       for (let index = 0; index < alpha.length; index += 1) {
         alpha[index] = image.data[index * 4 + 3]

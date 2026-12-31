@@ -71,3 +71,50 @@ export function saveAiProviderPreference(providerId: string): string {
   }
   return value
 }
+
+// 每个服务商的模型偏好（本机）：{ [providerId]: modelId }
+const AI_MODEL_PREF_KEY = 'happyemoji:ai-model-prefs'
+
+function readModelPrefs(): Record<string, string> {
+  try {
+    if (typeof window === 'undefined') return {}
+    const raw = window.localStorage.getItem(AI_MODEL_PREF_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    const result: Record<string, string> = {}
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof value === 'string' && value.trim()) result[key] = value.trim()
+    }
+    return result
+  } catch {
+    return {}
+  }
+}
+
+export function readAiModelPreference(providerId: string): string {
+  const id = providerId.trim().toLowerCase()
+  if (!id) return ''
+  return readModelPrefs()[id] ?? ''
+}
+
+export function saveAiModelPreference(providerId: string, modelId: string): string {
+  const id = providerId.trim().toLowerCase()
+  const model = modelId.trim()
+  if (!id) return ''
+  const prefs = readModelPrefs()
+  if (model) prefs[id] = model
+  else delete prefs[id]
+  try {
+    if (typeof window !== 'undefined') {
+      if (Object.keys(prefs).length > 0) {
+        window.localStorage.setItem(AI_MODEL_PREF_KEY, JSON.stringify(prefs))
+      } else {
+        window.localStorage.removeItem(AI_MODEL_PREF_KEY)
+      }
+    }
+  } catch {
+    // localStorage 不可用时忽略
+  }
+  return model
+}

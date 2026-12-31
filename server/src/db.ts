@@ -510,6 +510,16 @@ db.exec(`
     prefs TEXT NOT NULL DEFAULT '{}',
     updated_at INTEGER NOT NULL
   );
+  -- 用户自带 AI API Key（AES-256-GCM 密文，按用户 + 服务商各一份；只存尾号提示用于回显）
+  CREATE TABLE IF NOT EXISTS user_ai_keys (
+    user_id TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    key_cipher TEXT NOT NULL,
+    key_hint TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, provider)
+  );
 `)
 
 const followColumns = db.prepare('PRAGMA table_info(user_follows)').all() as { name: string }[]

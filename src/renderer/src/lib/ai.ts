@@ -6,6 +6,7 @@ export type AiFeatures = {
   supportsNegative: boolean
   editSlow: boolean
   supportsAspect?: boolean
+  supportsTransparent?: boolean
 }
 
 export type AiUsage = {
@@ -27,6 +28,10 @@ export type AiStatus = {
   requestedProvider?: string
   label: string
   model: string
+  // 当前服务商可选的模型列表（目前只有火山方舟返回；空 / 缺省 = 不可选）
+  models?: string[]
+  // 当前服务商的 Key 来源：user = 用户在设置里填的自有 Key；server = 服务端 .env；none = 不需要 / 未配置
+  keySource?: 'user' | 'server' | 'none'
   capabilities: { generate: boolean; edit: boolean }
   features?: AiFeatures
   online: boolean | null
@@ -47,6 +52,10 @@ export type AiGenerateParams = {
   provider?: string
   // 画面比例（'1:1' / '3:4' / '16:9' 等）；仅云端模型支持
   aspect?: string
+  // 透明背景直出（原生 RGBA）；仅支持的模型生效
+  transparent?: boolean
+  // 模型覆盖（需在当前服务商的 models 列表内）
+  model?: string
 }
 
 export type AiEditParams = AiGenerateParams & {
@@ -100,9 +109,18 @@ export async function blobToReferenceDataUrl(blob: Blob, maxSide = 1024): Promis
   }
 }
 
-export async function fetchAiStatus(session: CloudSession, provider?: string): Promise<AiStatus> {
-  const query = provider && provider.trim() ? `?provider=${encodeURIComponent(provider.trim())}` : ''
-  return requestJson<AiStatus>(session.server, `/api/ai/status${query}`, { token: session.token })
+export async function fetchAiStatus(
+  session: CloudSession,
+  provider?: string,
+  model?: string
+): Promise<AiStatus> {
+  const params = new URLSearchParams()
+  if (provider && provider.trim()) params.set('provider', provider.trim())
+  if (model && model.trim()) params.set('model', model.trim())
+  const query = params.toString()
+  return requestJson<AiStatus>(session.server, `/api/ai/status${query ? `?${query}` : ''}`, {
+    token: session.token
+  })
 }
 
 async function postAiRequest(
@@ -173,4 +191,47 @@ export async function editAiImages(
   signal?: AbortSignal
 ): Promise<AiGenerateResponse> {
   return postAiRequest(session, '/api/ai/edit', params, signal)
+}
+
+// 用户自带 AI API Key（只返回尾号提示，明文只在保存时发给服务端一次）
+export type AiUserKeyInfo = {
+  provider: string
+  hint: string
+  updatedAt: number
+}
+
+export async function fetchAiKeys(session: CloudSession): Promise<AiUserKeyInfo[]> {
+  const data = await requestJson<{ ok?: boolean; keys?: AiUserKeyInfo[] }>(
+    session.server,
+    '/api/ai/keys',
+    { token: session.token }
+  )
+  return Array.isArray(data.keys) ? data.keys : []
+}
+
+export async function saveAiKey(
+  session: CloudSession,
+  provider: string,
+  apiKey: string
+): Promise<AiUserKeyInfo> {
+  const data = await requestJson<{ ok?: boolean; key?: AiUserKeyInfo }>(
+    session.server,
+    `/api/ai/keys/${encodeURIComponent(provider)}`,
+    {
+      method: 'PUT',
+      token: session.token,
+      contentType: 'application/json',
+      body: JSON.stringify({ apiKey })
+    }
+  )
+  if (!data.key) throw new CloudError('保存失败，服务端没有返回结果')
+  return data.key
+}
+
+export async function deleteAiKey(session: CloudSession, provider: string): Promise<void> {
+  await requestJson<{ ok?: boolean }>(
+    session.server,
+    `/api/ai/keys/${encodeURIComponent(provider)}`,
+    { method: 'DELETE', token: session.token }
+  )
 }

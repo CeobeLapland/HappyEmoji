@@ -57,6 +57,11 @@ function isSeedEditModel(model: string): boolean {
   return /seededit/i.test(model)
 }
 
+// Seedream 5.5（支持文生 / 多参考图的透明 RGBA 输出）；5.0-pro / flash 只支持输入一张透明 PNG 的图生图
+function isSeedream55(model: string): boolean {
+  return /seedream[-_\s]?5[-_.\s]?5/i.test(model)
+}
+
 // 只有旧版 3.0 文生 / SeedEdit 3.0 支持 seed 参数；Seedream 4.0 / 5.x 不支持
 function supportsSeed(model: string): boolean {
   return /seedream[-_\s]?3|seededit/i.test(model)
@@ -144,7 +149,14 @@ export class ArkProvider implements AiProvider {
       // Seedream 生成通常十几秒内
       editSlow: false,
       // Seedream 4.0 / 5.x 支持按比例指定像素尺寸；SeedEdit 只能跟随原图
-      supportsAspect: Boolean(editModel || this.genModel) && !isSeedEditModel(editModel || this.genModel)
+      supportsAspect: Boolean(editModel || this.genModel) && !isSeedEditModel(editModel || this.genModel),
+      // 只有文生和改图都用 Seedream 5.5 才开放透明背景直出（5.0 系列要求输入带透明通道的单张 PNG，暂不开放）
+      supportsTransparent: Boolean(
+        this.genModel &&
+          editModel &&
+          isSeedream55(this.genModel) &&
+          isSeedream55(editModel)
+      )
     }
   }
 
@@ -297,6 +309,10 @@ export class ArkProvider implements AiProvider {
           response_format: 'b64_json',
           // 关闭右下角「AI 生成」水印（后续要进图库做贴纸）
           watermark: false,
+          // 透明直出必须配 png（5.x 默认 jpeg，配 transparent 会 400）
+          ...(request.transparent && isSeedream55(model)
+            ? { background: 'transparent', output_format: 'png' }
+            : {}),
           ...(supportsSeed(model) ? { seed: seed + index } : {})
         },
         timeoutMs,
@@ -337,6 +353,9 @@ export class ArkProvider implements AiProvider {
           size,
           response_format: 'b64_json',
           watermark: false,
+          ...(request.transparent && isSeedream55(model)
+            ? { background: 'transparent', output_format: 'png' }
+            : {}),
           ...(supportsSeed(model) && request.seed !== undefined ? { seed: seed + index } : {})
         },
         timeoutMs,
