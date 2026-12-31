@@ -46,3 +46,28 @@ export function saveAiLimits(patch: Partial<AiLimits>): AiLimits {
   }
   return next
 }
+
+// AI 服务商偏好（本机）：空字符串 = 跟随服务端默认 AI_PROVIDER；否则是 provider id（如 siliconflow / ark / comfyui）
+const AI_PROVIDER_KEY = 'happyemoji:ai-provider'
+
+export function readAiProviderPreference(): string {
+  try {
+    if (typeof window === 'undefined') return ''
+    return (window.localStorage.getItem(AI_PROVIDER_KEY) ?? '').trim().toLowerCase()
+  } catch {
+    return ''
+  }
+}
+
+export function saveAiProviderPreference(providerId: string): string {
+  const value = providerId.trim().toLowerCase()
+  try {
+    if (typeof window !== 'undefined') {
+      if (value) window.localStorage.setItem(AI_PROVIDER_KEY, value)
+      else window.localStorage.removeItem(AI_PROVIDER_KEY)
+    }
+  } catch {
+    // localStorage 不可用时忽略
+  }
+  return value
+}

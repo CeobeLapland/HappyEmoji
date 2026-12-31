@@ -1,14 +1,81 @@
 import { config } from '../config.js'
+import { ArkProvider } from './ark.js'
 import { ComfyUiProvider } from './comfyui.js'
 import { MockProvider } from './mock.js'
 import { OpenAiCompatProvider } from './openai.js'
 import { SiliconFlowProvider } from './siliconflow.js'
 import type { AiProvider } from './types.js'
 
-export function getAiProvider(): AiProvider {
-  const name = config.aiProvider
+export type AiProviderOption = {
+  id: string
+  label: string
+  configured: boolean
+  default: boolean
+}
+
+const PROVIDER_LABELS: Record<string, string> = {
+  siliconflow: '硅基流动',
+  ark: '火山方舟',
+  comfyui: '本地 ComfyUI',
+  openai: 'OpenAI 兼容',
+  mock: '演示模式（Mock）'
+}
+
+// 给用户选择时的排列顺序：常用云端在前
+const PROVIDER_ORDER = ['siliconflow', 'ark', 'comfyui', 'openai', 'mock']
+
+// 规范化 provider 名称（小写、别名归一）；空字符串表示「没指定」
+export function normalizeProviderId(value: string | undefined | null): string {
+  const name = (value ?? '').trim().toLowerCase()
+  if (!name) return ''
+  if (name === 'openai-compatible') return 'openai'
+  return name
+}
+
+function defaultProviderId(): string {
+  const name = normalizeProviderId(config.aiProvider)
+  return PROVIDER_ORDER.includes(name) ? name : 'mock'
+}
+
+export function aiProviderLabel(id: string): string {
+  return PROVIDER_LABELS[id] ?? id
+}
+
+// 服务端是否具备该 provider 的最低配置（Key / 模型）；comfyui 是本机服务，不要求配置
+export function isAiProviderConfigured(name: string): boolean {
+  const id = normalizeProviderId(name)
+  if (id === 'mock' || id === 'comfyui') return true
+  if (id === 'siliconflow') return Boolean(config.aiApiKey && config.aiModel)
+  if (id === 'ark') return Boolean(config.arkApiKey && (config.arkModel || config.arkModelEdit))
+  if (id === 'openai') {
+    // OpenAI 兼容与硅基流动共用 AI_* 字段：只有默认就是 openai 时才按已配置列出来
+    return defaultProviderId() === 'openai' && Boolean(config.aiApiKey && config.aiModel)
+  }
+  return false
+}
+
+export function createAiProvider(name: string): AiProvider {
   if (name === 'comfyui') return new ComfyUiProvider()
   if (name === 'siliconflow') return new SiliconFlowProvider()
-  if (name === 'openai' || name === 'openai-compatible') return new OpenAiCompatProvider()
+  if (name === 'ark') return new ArkProvider()
+  if (name === 'openai') return new OpenAiCompatProvider()
   return new MockProvider()
+}
+
+// 不传 name 时用服务端默认 AI_PROVIDER；未知名称回退到 mock（与旧行为一致）
+export function getAiProvider(name?: string): AiProvider {
+  const target = normalizeProviderId(name) || defaultProviderId()
+  if (!PROVIDER_ORDER.includes(target)) return new MockProvider()
+  return createAiProvider(target)
+}
+
+// 供客户端展示的 provider 列表（含是否已配置、哪个是服务端默认）
+export function listAiProviders(): AiProviderOption[] {
+  const def = defaultProviderId()
+  return PROVIDER_ORDER.map((id) => ({
+    id,
+    label: aiProviderLabel(id),
+    configured: isAiProviderConfigured(id),
+    default: id === def
+  }))
 }

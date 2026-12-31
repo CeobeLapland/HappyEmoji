@@ -5,6 +5,7 @@ export type AiFeatures = {
   supportsSize: boolean
   supportsNegative: boolean
   editSlow: boolean
+  supportsAspect?: boolean
 }
 
 export type AiUsage = {
@@ -13,15 +14,25 @@ export type AiUsage = {
   resetAt: number
 }
 
+export type AiProviderOption = {
+  id: string
+  label: string
+  configured: boolean
+  default: boolean
+}
+
 export type AiStatus = {
   enabled: boolean
   provider: string
+  requestedProvider?: string
   label: string
   model: string
   capabilities: { generate: boolean; edit: boolean }
   features?: AiFeatures
   online: boolean | null
   detail: string
+  notice?: string
+  providers?: AiProviderOption[]
   limits: { rateLimitPerHour: number; maxCount: number; maxPrompt: number }
   usage?: AiUsage
 }
@@ -32,6 +43,10 @@ export type AiGenerateParams = {
   count?: number
   size?: number
   seed?: number
+  // 本次使用的 AI 服务商（服务端 provider id）；不传则用服务端默认
+  provider?: string
+  // 画面比例（'1:1' / '3:4' / '16:9' 等）；仅云端模型支持
+  aspect?: string
 }
 
 export type AiEditParams = AiGenerateParams & {
@@ -85,8 +100,9 @@ export async function blobToReferenceDataUrl(blob: Blob, maxSide = 1024): Promis
   }
 }
 
-export async function fetchAiStatus(session: CloudSession): Promise<AiStatus> {
-  return requestJson<AiStatus>(session.server, '/api/ai/status', { token: session.token })
+export async function fetchAiStatus(session: CloudSession, provider?: string): Promise<AiStatus> {
+  const query = provider && provider.trim() ? `?provider=${encodeURIComponent(provider.trim())}` : ''
+  return requestJson<AiStatus>(session.server, `/api/ai/status${query}`, { token: session.token })
 }
 
 async function postAiRequest(

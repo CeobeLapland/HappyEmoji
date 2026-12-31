@@ -12,6 +12,16 @@ export type AiDraftResultMeta = {
   durationMs: number
 }
 
+export type AiBatchRow = { label: string; prompt: string }
+
+export type AiBatchDraft = {
+  mode: 'edit' | 't2i'
+  base: string
+  rows: AiBatchRow[]
+  autoSave: boolean
+  collectionName: string
+}
+
 export type AiDraftMeta = {
   v: 1
   updatedAt: number
@@ -25,14 +35,21 @@ export type AiDraftMeta = {
   negative: string
   removeBackground: boolean
   outline: 'none' | 'white' | 'black'
-  outputSize: 240 | 512
+  // 旧草稿字段（正方形边长），只用于兼容读取
+  outputSize?: 240 | 512
+  outputSpec?: 'original' | 'square512' | 'square240' | 'custom'
+  customWidth?: number
+  customHeight?: number
+  aspectChoice?: string
   resultMeta: AiDraftResultMeta | null
   savedIds: Record<number, string>
   hasResult: boolean
   saveCollectionId?: string
   namePrefix?: string
   extraTags?: string
-  tab?: 'generate' | 'cards' | 'history'
+  editPlayId?: string
+  batch?: AiBatchDraft
+  tab?: 'generate' | 'cards' | 'history' | 'batch'
 }
 
 export type AiDraftBlobs = {
@@ -57,6 +74,8 @@ export type AiHistoryMeta = {
   count: number
   // 每张图一张小缩略图（data URL），与图片顺序一一对应
   thumbs: string[]
+  // 已入库的图：索引（对应 thumbs / 原图顺序）-> 图库 asset id；历史页可直接保存并回写这里
+  savedIds?: Record<number, string>
 }
 
 function historyLimit(): number {
@@ -153,8 +172,21 @@ function normalizeHistoryMeta(raw: unknown): AiHistoryMeta | null {
     count: Number(item.count) || (Array.isArray(item.thumbs) ? item.thumbs.length : 0),
     thumbs: Array.isArray(item.thumbs)
       ? item.thumbs.filter((value): value is string => typeof value === 'string' && value.startsWith('data:image/'))
-      : []
+      : [],
+    savedIds: normalizeSavedIds(item.savedIds)
   }
+}
+
+function normalizeSavedIds(raw: unknown): Record<number, string> | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  const next: Record<number, string> = {}
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    const index = Number(key)
+    if (Number.isInteger(index) && index >= 0 && typeof value === 'string' && value) {
+      next[index] = value
+    }
+  }
+  return Object.keys(next).length > 0 ? next : undefined
 }
 
 // 读取历史列表（新的在前）。兼容旧格式（history 里存的是整组含 blobs）：自动迁成 list + 单独原图 key
@@ -245,16 +277,25 @@ export async function addAiHistory(meta: AiHistoryMeta, blobs: Blob[]): Promise<
 // 更新一组历史（删掉其中几张后更新计数 / 缩略图，可选同时写回剩余原图）
 export async function updateAiHistory(
   id: string,
-  patch: { count: number; thumbs: string[] },
+  patch: { count?: number; thumbs?: string[]; savedIds?: Record<number, string> },
   blobs?: Blob[]
 ): Promise<AiHistoryMeta[]> {
   try {
     const db = await database()
     if (blobs) await db.put(STORE, { blobs }, `${HISTORY_BLOB_PREFIX}${id}`)
     const current = await readAiHistoryList()
-    const next = current.map((item) =>
-      item.id === id ? { ...item, count: patch.count, thumbs: patch.thumbs } : item
-    )
+    const next = current.map((item) => {
+      if (item.id !== id) return item
+      const updated: AiHistoryMeta = { ...item }
+      if (patch.count !== undefined) updated.count = patch.count
+      if (patch.thumbs !== undefined) updated.thumbs = patch.thumbs
+      if (patch.savedIds !== undefined) {
+        const normalized = normalizeSavedIds(patch.savedIds)
+        if (normalized) updated.savedIds = normalized
+        else delete updated.savedIds
+      }
+      return updated
+    })
     await db.put(STORE, next, HISTORY_KEY)
     return next
   } catch {

@@ -4,6 +4,8 @@ export type AiGenerateRequest = {
   count: number
   size?: number
   seed?: number
+  // 画面比例（'1:1' / '3:4' / '16:9' 等）；仅云端模型支持（见 features.supportsAspect）
+  aspect?: string
 }
 
 export type AiImage = {
@@ -28,6 +30,7 @@ export type AiEditRequest = {
   count: number
   size?: number
   seed?: number
+  aspect?: string
   images: AiReferenceImage[]
 }
 
@@ -46,6 +49,8 @@ export type AiFeatures = {
   supportsNegative: boolean
   // 改图单张很慢（分钟级），界面提示少张并弱化批量
   editSlow: boolean
+  // 是否支持按画面比例生成（如 3:4、16:9）；缺省 false
+  supportsAspect?: boolean
 }
 
 export type AiProbe = {

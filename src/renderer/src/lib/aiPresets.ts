@@ -30,12 +30,95 @@ export const AI_MOODS: { label: string; prompt: string }[] = [
   { label: '问号', prompt: '疑惑的表情，头上飘着问号' }
 ]
 
-// 参考图改图的常用指令（点击追加到指令后面）
-export const AI_EDIT_PRESETS: { label: string; prompt: string }[] = [
-  { label: '去掉背景', prompt: '去掉背景，只保留主体在纯白背景上，角色保持不变' },
-  { label: '粘土风', prompt: '改成手工粘土玩偶风格，保持角色设计、姿势和纯白背景' },
-  { label: '像素风', prompt: '改成像素画风格，像素清晰，保持角色设计和构图' },
-  { label: '高清重绘', prompt: '重绘得更干净：线条更清晰、细节更精细、形状更平滑，保持角色和构图' }
+// 改图玩法：选中后决定「参考图的角色标签 + 指令框提示 + 需要几张参考图」，并把玩法指令填进指令框
+// （只是预填指令的快捷方式，不锁死，用户仍可自由改写 / 混合）
+export type AiEditPlay = {
+  id: string
+  label: string
+  // 该玩法下图1 / 图2 / 图3… 的角色标签
+  refLabels: string[]
+  // 点击玩法时填入 / 追加的指令模板；空字符串表示只切标签和提示、不改指令
+  prompt: string
+  // 至少需要几张参考图
+  minRefs: number
+  // 该玩法下指令框的占位提示
+  placeholder: string
+}
+
+export const AI_EDIT_PLAYS: AiEditPlay[] = [
+  {
+    id: 'free',
+    label: '自由',
+    refLabels: ['底图 / 模板', '角色', '参考'],
+    prompt: '',
+    minRefs: 1,
+    placeholder:
+      '例如：把表情改成震惊，保持角色和画风不变；或「把图1的角色换成图2的角色，保留构图」'
+  },
+  {
+    id: 'expression',
+    label: '改表情',
+    refLabels: ['角色 / 底图', '参考', '参考'],
+    prompt: '',
+    minRefs: 1,
+    placeholder: '点下面的情绪快捷词（开心 / 无语 / 震惊…），或自己写：把表情改成…，保持角色和画风不变'
+  },
+  {
+    id: 'clay',
+    label: '粘土风',
+    refLabels: ['角色 / 底图', '参考', '参考'],
+    prompt: '改成手工粘土玩偶风格，保持角色设计、姿势和纯白背景',
+    minRefs: 1,
+    placeholder: '已填「粘土风」指令，可直接点开始改图；也可补充：保持表情、加小配件…'
+  },
+  {
+    id: 'pixel',
+    label: '像素风',
+    refLabels: ['角色 / 底图', '参考', '参考'],
+    prompt: '改成像素画风格，像素清晰，保持角色设计和构图',
+    minRefs: 1,
+    placeholder: '已填「像素风」指令，可直接点开始改图'
+  },
+  {
+    id: 'redraw',
+    label: '高清重绘',
+    refLabels: ['角色 / 底图', '参考', '参考'],
+    prompt: '重绘得更干净：线条更清晰、细节更精细、形状更平滑，保持角色和构图',
+    minRefs: 1,
+    placeholder: '已填「高清重绘」指令，可直接点开始改图'
+  },
+  {
+    id: 'change-bg',
+    label: '换背景',
+    refLabels: ['角色 / 底图', '参考', '参考'],
+    prompt: '把背景换成……，保持角色和姿势不变',
+    minRefs: 1,
+    placeholder: '把上面指令里的「……」改成你想要的背景，例如：海边日落 / 纯色浅蓝 / 便利店货架'
+  },
+  {
+    id: 'remove-bg',
+    label: '去背景',
+    refLabels: ['角色 / 底图', '参考', '参考'],
+    prompt: '去掉背景，只保留主体在纯白背景上，角色保持不变',
+    minRefs: 1,
+    placeholder: '已填「去背景」指令，可直接点开始改图'
+  },
+  {
+    id: 'replace-role',
+    label: '模板换角色 · 2图',
+    refLabels: ['模板（构图 / 文字）', '角色', '参考'],
+    prompt: '把图1里的角色换成图2的角色，保留图1的构图、文字位置和画风',
+    minRefs: 2,
+    placeholder: '图1 放模板、图2 放角色（可点角色卡选「作为图2」）；还可补充：保留文字位置 / 表情一起换…'
+  },
+  {
+    id: 'blend',
+    label: '双图融合 · 2图',
+    refLabels: ['主体', '参考 / 风格', '参考'],
+    prompt: '把图1和图2融合成一个角色：以图1为主体，结合图2的元素和风格，保持贴纸风格和纯白背景',
+    minRefs: 2,
+    placeholder: '图1 主体、图2 参考；可写清以谁为主、保留谁的配色 / 表情'
+  }
 ]
 
 // 文生空状态的示例（点一下填入描述和风格）

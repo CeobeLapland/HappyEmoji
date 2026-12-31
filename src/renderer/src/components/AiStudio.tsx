@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent 
 import {
   ArrowLeft,
   ArrowRight,
+  BookmarkCheck,
+  BookmarkPlus,
   Check,
   Columns2,
   Image as ImageIcon,
@@ -27,12 +29,13 @@ import {
 } from '../lib/ai'
 import {
   AI_DEFAULT_NEGATIVE,
-  AI_EDIT_PRESETS,
+  AI_EDIT_PLAYS,
   AI_EXAMPLES,
   AI_MOODS,
   AI_STYLES,
   aiStyleLabel,
-  composeAiPrompt
+  composeAiPrompt,
+  type AiEditPlay
 } from '../lib/aiPresets'
 import {
   addAiCard,
@@ -41,8 +44,24 @@ import {
   renameAiCard,
   type AiCharacterCard
 } from '../lib/aiCards'
-import { readAiLimits, type AiLimits } from '../lib/aiSettings'
-import { makeThumbDataUrl, processAiImage, type AiOutline } from '../lib/aiPost'
+import {
+  readAiLimits,
+  readAiProviderPreference,
+  saveAiProviderPreference,
+  type AiLimits
+} from '../lib/aiSettings'
+import {
+  readCustomPrompts,
+  removeCustomPrompt,
+  saveCustomPrompt,
+  type AiCustomPrompt
+} from '../lib/aiCustomPrompts'
+import {
+  makeThumbDataUrl,
+  processAiImage,
+  type AiOutline,
+  type AiOutputSpec
+} from '../lib/aiPost'
 import { useLibrary } from '../lib/library'
 import { getOriginal } from '../lib/db'
 import {
@@ -56,6 +75,7 @@ import {
   updateAiHistory,
   writeAiDraftBlobs,
   writeAiDraftMeta,
+  type AiBatchRow,
   type AiDraftBlobs,
   type AiDraftMeta,
   type AiHistoryMeta
@@ -89,6 +109,33 @@ type RefImage = { id: string; blob: Blob; url: string; name: string }
 
 const MAX_REF_IMAGES = 2
 const MAX_COMPARE = 4
+const BATCH_MAX = 20
+const BATCH_MOOD_LABELS = ['开心', '无语', '震惊', '生气', '委屈', '摸鱼中', '收到', '谢谢', '晚安']
+const AI_ASPECT_CHOICES = ['auto', '1:1', '3:4', '4:3', '2:3', '3:2', '9:16', '16:9']
+
+type BatchItemStatus = 'pending' | 'running' | 'done' | 'failed' | 'cancelled'
+
+type BatchItem = {
+  key: string
+  label: string
+  prompt: string
+  status: BatchItemStatus
+  error?: string
+  previewBlob?: Blob
+  previewUrl?: string
+  rawUrl?: string
+  backgroundRemoved?: boolean
+  savedId?: string
+}
+
+function batchStamp(): string {
+  const date = new Date()
+  const mm = `${date.getMonth() + 1}`.padStart(2, '0')
+  const dd = `${date.getDate()}`.padStart(2, '0')
+  const hh = `${date.getHours()}`.padStart(2, '0')
+  const mi = `${date.getMinutes()}`.padStart(2, '0')
+  return `${mm}${dd}_${hh}${mi}`
+}
 
 type CompareItem = { id: string; url: string; label: string; revoke?: boolean }
 
@@ -103,11 +150,6 @@ function parseTags(value: string): string[] {
   ).slice(0, 8)
 }
 
-function refRoleLabel(index: number): string {
-  if (index === 0) return '底图 / 模板'
-  if (index === 1) return '角色'
-  return '参考'
-}
 
 function aiFileName(prefix: string, text: string, label: string, index: number): string {
   const head = prefix.replace(/[\\/:*?"<>|\s]+/g, '').slice(0, 10) || 'AI'
@@ -123,17 +165,21 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
   const collections = useLibrary((state) => state.collections)
   const addAssetsToCollection = useLibrary((state) => state.addAssetsToCollection)
   const batchAddTag = useLibrary((state) => state.batchAddTag)
+  const createCollection = useLibrary((state) => state.createCollection)
   const session = useMemo(() => readCloudSession(), [])
 
   const [status, setStatus] = useState<AiStatus | null>(null)
   const [statusLoading, setStatusLoading] = useState(false)
   const [statusError, setStatusError] = useState('')
+  // 本机选择的 AI 服务商（空 = 跟随服务端默认 AI_PROVIDER）
+  const [providerPref, setProviderPref] = useState(() => readAiProviderPreference())
 
   // 按 provider 能力显隐参数（旧版服务端没有 features 时用默认值）
   const maxRefImages = status?.features?.maxRefImages ?? MAX_REF_IMAGES
   const supportsSize = status?.features?.supportsSize ?? true
   const supportsNegative = status?.features?.supportsNegative ?? true
   const editSlow = status?.features?.editSlow ?? false
+  const supportsAspect = status?.features?.supportsAspect ?? false
 
   const [mode, setMode] = useState<Mode>('t2i')
   const [prompt, setPrompt] = useState('')
@@ -146,7 +192,10 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
 
   const [removeBackground, setRemoveBackground] = useState(true)
   const [outline, setOutline] = useState<AiOutline>('white')
-  const [outputSize, setOutputSize] = useState<240 | 512>(512)
+  const [outputSpec, setOutputSpec] = useState<AiOutputSpec>('original')
+  const [customWidthInput, setCustomWidthInput] = useState('512')
+  const [customHeightInput, setCustomHeightInput] = useState('512')
+  const [aspectChoice, setAspectChoice] = useState('auto')
 
   const [refImages, setRefImages] = useState<RefImage[]>([])
   const [cards, setCards] = useState<AiCharacterCard[]>(() => readAiCards())
@@ -168,9 +217,21 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
   const [pickerOpen, setPickerOpen] = useState(false)
   const [draftReady, setDraftReady] = useState(false)
   const [extraTags, setExtraTags] = useState('')
+  const [editPlayId, setEditPlayId] = useState('free')
+  const editPlay = AI_EDIT_PLAYS.find((play) => play.id === editPlayId) ?? AI_EDIT_PLAYS[0]
   const [compareItems, setCompareItems] = useState<CompareItem[]>([])
   const [compareOpen, setCompareOpen] = useState(false)
-  const [tab, setTab] = useState<'generate' | 'cards' | 'history'>('generate')
+  const [tab, setTab] = useState<'generate' | 'cards' | 'history' | 'batch'>('generate')
+  const [batchMode, setBatchMode] = useState<'edit' | 't2i'>('edit')
+  const [batchBase, setBatchBase] = useState('')
+  const [batchRows, setBatchRows] = useState<AiBatchRow[]>([])
+  const [batchAutoSave, setBatchAutoSave] = useState(true)
+  const [batchCollectionName, setBatchCollectionName] = useState('')
+  const [batchRunning, setBatchRunning] = useState(false)
+  const [batchElapsed, setBatchElapsed] = useState(0)
+  const [batchItems, setBatchItems] = useState<BatchItem[]>([])
+  const [batchError, setBatchError] = useState('')
+  const [batchSaving, setBatchSaving] = useState(false)
   const [history, setHistory] = useState<AiHistoryMeta[]>([])
   const [regenIndex, setRegenIndex] = useState<number | null>(null)
   const [advancedOpen, setAdvancedOpen] = useState(false)
@@ -180,6 +241,12 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
   const [overIndex, setOverIndex] = useState<number | null>(null)
   const [saveCollectionId, setSaveCollectionId] = useState('')
   const [namePrefix, setNamePrefix] = useState('AI')
+  const [customPrompts, setCustomPrompts] = useState<AiCustomPrompt[]>(() => readCustomPrompts())
+  const [customManagerOpen, setCustomManagerOpen] = useState(false)
+  const [editingCustomId, setEditingCustomId] = useState<string | null>(null)
+  const [editCustomLabel, setEditCustomLabel] = useState('')
+  const [editCustomPrompt, setEditCustomPrompt] = useState('')
+  const [historySavingId, setHistorySavingId] = useState<string | null>(null)
 
   const abortRef = useRef<AbortController | null>(null)
   const processToken = useRef(0)
@@ -191,15 +258,19 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
   const draftMetaRef = useRef<AiDraftMeta | null>(null)
   const draftBlobsRef = useRef<AiDraftBlobs | null>(null)
   const compareRef = useRef<CompareItem[]>([])
+  const batchAbortRef = useRef<AbortController | null>(null)
+  const batchItemsRef = useRef<BatchItem[]>([])
+  const batchCollectionRef = useRef<string | null>(null)
 
-  async function loadStatus(silent = false): Promise<void> {
+  async function loadStatus(silent = false, providerOverride?: string): Promise<void> {
     if (!session) return
     if (!silent) {
       setStatusLoading(true)
       setStatusError('')
     }
     try {
-      setStatus(await fetchAiStatus(session))
+      const requested = providerOverride ?? providerPref
+      setStatus(await fetchAiStatus(session, requested || undefined))
     } catch (loadError) {
       if (!silent) {
         setStatusError(loadError instanceof Error ? loadError.message : '读取 AI 服务状态失败')
@@ -207,6 +278,18 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
     } finally {
       if (!silent) setStatusLoading(false)
     }
+  }
+
+  function handleProviderChange(nextValue: string): void {
+    if (busy || batchRunning) return
+    const next = saveAiProviderPreference(nextValue)
+    setProviderPref(next)
+    const label = next
+      ? status?.providers?.find((item) => item.id === next)?.label ?? next
+      : '跟随服务端默认'
+    setStatusError('')
+    notify(`AI 服务商：${label}`)
+    void loadStatus(false, next)
   }
 
   useEffect(() => {
@@ -225,7 +308,9 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
         if (!draft) return
         const { meta: saved, blobs } = draft
         setMode(saved.mode === 'edit' ? 'edit' : 't2i')
-        if (saved.tab === 'cards' || saved.tab === 'history') setTab(saved.tab)
+        if (saved.tab === 'cards' || saved.tab === 'history' || saved.tab === 'batch') {
+          setTab(saved.tab)
+        }
         setPrompt(typeof saved.prompt === 'string' ? saved.prompt : '')
         setStyleId(typeof saved.styleId === 'string' && saved.styleId ? saved.styleId : 'auto')
         setCount([1, 2, 4].includes(saved.count) ? saved.count : 4)
@@ -235,12 +320,64 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
         setNegative(typeof saved.negative === 'string' ? saved.negative : '')
         setRemoveBackground(saved.removeBackground !== false)
         setOutline(saved.outline === 'none' || saved.outline === 'black' ? saved.outline : 'white')
-        setOutputSize(saved.outputSize === 240 ? 240 : 512)
+        setOutputSpec(
+          saved.outputSpec === 'square512' ||
+            saved.outputSpec === 'square240' ||
+            saved.outputSpec === 'custom'
+            ? saved.outputSpec
+            : saved.outputSize
+              ? saved.outputSize === 240
+                ? 'square240'
+                : 'square512'
+              : 'original'
+        )
+        setCustomWidthInput(
+          typeof saved.customWidth === 'number' && Number.isFinite(saved.customWidth)
+            ? String(saved.customWidth)
+            : '512'
+        )
+        setCustomHeightInput(
+          typeof saved.customHeight === 'number' && Number.isFinite(saved.customHeight)
+            ? String(saved.customHeight)
+            : '512'
+        )
+        if (typeof saved.aspectChoice === 'string' && AI_ASPECT_CHOICES.includes(saved.aspectChoice)) {
+          setAspectChoice(saved.aspectChoice)
+        }
         setSaveCollectionId(typeof saved.saveCollectionId === 'string' ? saved.saveCollectionId : '')
         setNamePrefix(
           typeof saved.namePrefix === 'string' && saved.namePrefix ? saved.namePrefix : 'AI'
         )
         setExtraTags(typeof saved.extraTags === 'string' ? saved.extraTags : '')
+        if (
+          typeof saved.editPlayId === 'string' &&
+          AI_EDIT_PLAYS.some((play) => play.id === saved.editPlayId)
+        ) {
+          setEditPlayId(saved.editPlayId)
+        }
+        const savedBatch = saved.batch
+        if (savedBatch && typeof savedBatch === 'object') {
+          if (savedBatch.mode === 't2i' || savedBatch.mode === 'edit') setBatchMode(savedBatch.mode)
+          if (typeof savedBatch.base === 'string') setBatchBase(savedBatch.base)
+          if (Array.isArray(savedBatch.rows)) {
+            setBatchRows(
+              savedBatch.rows
+                .filter(
+                  (row): row is AiBatchRow =>
+                    Boolean(row) && typeof (row as AiBatchRow).prompt === 'string'
+                )
+                .map((row) => ({
+                  label: typeof row.label === 'string' ? row.label.slice(0, 16) : '',
+                  prompt: typeof row.prompt === 'string' ? row.prompt.slice(0, 300) : ''
+                }))
+                .slice(0, BATCH_MAX)
+            )
+          }
+          if (typeof savedBatch.autoSave === 'boolean') setBatchAutoSave(savedBatch.autoSave)
+          if (typeof savedBatch.collectionName === 'string') {
+            setBatchCollectionName(savedBatch.collectionName.slice(0, 24))
+          }
+        }
         if (typeof saved.negative === 'string' && saved.negative.trim()) setAdvancedOpen(true)
         if (typeof saved.seedInput === 'string' && saved.seedInput.trim()) setAdvancedOpen(true)
         const restoredRefs: RefImage[] = blobs.refs
@@ -284,13 +421,24 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
       negative,
       removeBackground,
       outline,
-      outputSize,
+      outputSpec,
+      customWidth: Number(customWidthInput) || 512,
+      customHeight: Number(customHeightInput) || 512,
+      aspectChoice,
       resultMeta: meta,
       savedIds,
       hasResult: rawBlobs.length > 0,
       saveCollectionId,
       namePrefix: namePrefix.trim() || 'AI',
-      extraTags
+      extraTags,
+      editPlayId,
+      batch: {
+        mode: batchMode,
+        base: batchBase,
+        rows: batchRows,
+        autoSave: batchAutoSave,
+        collectionName: batchCollectionName
+      }
     }
     draftMetaRef.current = next
     const timer = window.setTimeout(() => {
@@ -310,13 +458,22 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
     negative,
     removeBackground,
     outline,
-    outputSize,
+    outputSpec,
+    customWidthInput,
+    customHeightInput,
+    aspectChoice,
     meta,
     savedIds,
     rawBlobs.length,
     saveCollectionId,
     namePrefix,
-    extraTags
+    extraTags,
+    editPlayId,
+    batchMode,
+    batchBase,
+    batchRows,
+    batchAutoSave,
+    batchCollectionName
   ])
 
   useEffect(() => {
@@ -343,7 +500,7 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
   // 剪贴板贴图当参考图（Ctrl+V / 截图直接粘）；非改图模式会自动切到改图
   useEffect(() => {
     function handlePaste(event: ClipboardEvent): void {
-      if (busy) return
+      if (busy || batchRunning) return
       const itemFiles = Array.from(event.clipboardData?.items ?? [])
         .filter((item) => item.kind === 'file' && item.type.startsWith('image/'))
         .map((item) => item.getAsFile())
@@ -360,17 +517,22 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
         setError('当前 AI 服务不支持参考图编辑，无法添加参考图')
         return
       }
-      if (mode !== 'edit') {
+      if (tab === 'batch') {
+        setBatchMode('edit')
         setMode('edit')
-        clearResults()
+      } else {
+        if (mode !== 'edit') {
+          setMode('edit')
+          clearResults()
+        }
+        setTab('generate')
       }
-      setTab('generate')
       addRefFiles(files)
     }
     window.addEventListener('paste', handlePaste)
     return () => window.removeEventListener('paste', handlePaste)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [busy, mode, refImages, maxRefImages, status])
+  }, [busy, batchRunning, mode, refImages, maxRefImages, status, tab])
 
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent): void {
@@ -405,16 +567,28 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
   }, [busy])
 
   useEffect(() => {
+    if (!batchRunning) return
+    setBatchElapsed(0)
+    const timer = window.setInterval(() => setBatchElapsed((value) => value + 1), 1000)
+    return () => window.clearInterval(timer)
+  }, [batchRunning])
+
+  useEffect(() => {
     refImagesRef.current = refImages
   }, [refImages])
 
   useEffect(() => {
     return () => {
       abortRef.current?.abort()
+      batchAbortRef.current?.abort()
       for (const item of refImagesRef.current) URL.revokeObjectURL(item.url)
       for (const url of rawUrlsRef.current) URL.revokeObjectURL(url)
       for (const item of compareRef.current) {
         if (item.revoke) URL.revokeObjectURL(item.url)
+      }
+      for (const item of batchItemsRef.current) {
+        if (item.previewUrl) URL.revokeObjectURL(item.previewUrl)
+        if (item.rawUrl) URL.revokeObjectURL(item.rawUrl)
       }
     }
   }, [])
@@ -423,7 +597,11 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
     compareRef.current = compareItems
   }, [compareItems])
 
-  // 原始图或后处理选项变化时重新生成预览（去白底 / 描边 / 输出尺寸）
+  useEffect(() => {
+    batchItemsRef.current = batchItems
+  }, [batchItems])
+
+  // 原始图或后处理选项变化时重新生成预览（去白底 / 描边 / 输出规格）
   useEffect(() => {
     if (rawBlobs.length === 0) {
       setPreviews([])
@@ -439,7 +617,13 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
       try {
         const results: Array<{ blob: Blob; backgroundRemoved: boolean }> = []
         for (const blob of rawBlobs) {
-          const processed = await processAiImage(blob, { removeBackground, outline, outputSize })
+          const processed = await processAiImage(blob, {
+            removeBackground,
+            outline,
+            outputSpec,
+            customWidth: Number(customWidthInput) || 512,
+            customHeight: Number(customHeightInput) || 512
+          })
           if (cancelled) break
           results.push(processed)
         }
@@ -462,7 +646,7 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
       cancelled = true
       for (const url of createdUrls) URL.revokeObjectURL(url)
     }
-  }, [rawBlobs, removeBackground, outline, outputSize])
+  }, [rawBlobs, removeBackground, outline, outputSpec, customWidthInput, customHeightInput])
 
   function replaceRawUrls(urls: string[]): void {
     for (const url of rawUrlsRef.current) URL.revokeObjectURL(url)
@@ -574,9 +758,17 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
     })
   }
 
-  function applyEditPreset(presetPrompt: string): void {
+  function selectEditPlay(play: AiEditPlay): void {
+    if (busy) return
+    setEditPlayId(play.id)
+    if (!play.prompt) return
     setPrompt((previous) => {
-      const next = previous.trim() ? `${previous.trim()}；${presetPrompt}` : presetPrompt
+      const current = previous.trim()
+      if (current.includes(play.prompt)) return previous
+      const templates = AI_EDIT_PLAYS.map((item) => item.prompt).filter(Boolean)
+      // 当前指令正好是另一个玩法的模板时直接替换，避免叠两套模板
+      if (templates.includes(current)) return play.prompt
+      const next = current ? `${current}；${play.prompt}` : play.prompt
       return next.slice(0, status?.limits.maxPrompt ?? 1000)
     })
   }
@@ -621,7 +813,7 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
     if (all.length === 0) return
     // 先 preventDefault：Electron 里文件拖到窗口上不拦会直接导航到该文件
     event.preventDefault()
-    if (busy) return
+    if (busy || batchRunning) return
     const files = all.filter((file) => file.type.startsWith('image/'))
     if (files.length === 0) {
       setError('只支持拖入图片文件（PNG / JPG / WebP）')
@@ -631,11 +823,16 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
       setError('当前 AI 服务不支持参考图编辑，无法添加参考图')
       return
     }
-    if (mode !== 'edit') {
+    if (tab === 'batch') {
+      setBatchMode('edit')
       setMode('edit')
-      clearResults()
+    } else {
+      if (mode !== 'edit') {
+        setMode('edit')
+        clearResults()
+      }
+      setTab('generate')
     }
-    setTab('generate')
     addRefFiles(files)
   }
 
@@ -686,10 +883,21 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
     setNegative('')
     setRemoveBackground(true)
     setOutline('white')
-    setOutputSize(512)
+    setOutputSpec('original')
+    setCustomWidthInput('512')
+    setCustomHeightInput('512')
+    setAspectChoice('auto')
     setSaveCollectionId('')
     setNamePrefix('AI')
     setExtraTags('')
+    setEditPlayId('free')
+    resetBatchResults()
+    setBatchMode('edit')
+    setBatchBase('')
+    setBatchRows([])
+    setBatchAutoSave(true)
+    setBatchCollectionName('')
+    setBatchError('')
     setAdvancedOpen(false)
     setCardNameDraft(null)
     setCardMenuId(null)
@@ -770,6 +978,37 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
     }
   }
 
+  // 把角色卡放进图2（保留现有图1，用于模板换角色 / 双图融合）
+  function applyCardAsSecond(card: AiCharacterCard): void {
+    if (busy) return
+    if (refImages.length === 0) {
+      setCardMenuId(null)
+      setError('先把图1（模板 / 主体）放好，再用角色卡填图2')
+      return
+    }
+    try {
+      const blob = dataUrlToBlob(card.image)
+      const existing = refImages[0]
+      for (const item of refImages.slice(1)) URL.revokeObjectURL(item.url)
+      setMode('edit')
+      setTab('generate')
+      setRefImages([
+        existing,
+        {
+          id: crypto.randomUUID(),
+          blob,
+          url: URL.createObjectURL(blob),
+          name: card.name
+        }
+      ])
+      setCardMenuId(null)
+      clearResults()
+      notify(`已把「${card.name}」放到图2（${editPlay.refLabels[1] ?? '角色'}）`)
+    } catch {
+      setError('角色卡图片读取失败，请删除后重新保存')
+    }
+  }
+
   async function handleSaveCard(): Promise<void> {
     const ref = refImages[0]
     if (!ref) return
@@ -790,7 +1029,7 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
   }
 
   async function handleGenerate(): Promise<void> {
-    if (!session || busy) return
+    if (!session || busy || batchRunning) return
     const text = prompt.trim()
     if (!text) {
       setError(mode === 'edit' ? '先写一句修改指令，比如「把表情改成震惊」' : '先写一句表情描述，比如「无语的猫猫」')
@@ -834,6 +1073,8 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
                 count: targetCount,
                 size: sizeChoice === 'auto' ? undefined : Number(sizeChoice),
                 seed: seedValue,
+                provider: status?.provider,
+                aspect: aspectChoice === 'auto' ? undefined : aspectChoice,
                 images: await Promise.all(
                   refImages.map((item) => blobToReferenceDataUrl(item.blob))
                 )
@@ -847,7 +1088,9 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
                 negative: negative.trim() || AI_DEFAULT_NEGATIVE,
                 count,
                 size: sizeChoice === 'auto' ? undefined : Number(sizeChoice),
-                seed: seedValue
+                seed: seedValue,
+                provider: status?.provider,
+                aspect: aspectChoice === 'auto' ? undefined : aspectChoice
               },
               controller.signal
             )
@@ -918,6 +1161,437 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
     }
   }
 
+  function batchRowForMood(mood: { label: string; prompt: string }): AiBatchRow {
+    return {
+      label: mood.label,
+      prompt:
+        batchMode === 'edit'
+          ? `把表情改成：${mood.prompt}，保持角色设计、姿势和画风不变`
+          : mood.prompt
+    }
+  }
+
+  function toggleBatchMood(mood: { label: string; prompt: string }): void {
+    if (batchRunning) return
+    setBatchRows((previous) => {
+      if (previous.some((row) => row.label === mood.label)) {
+        return previous.filter((row) => row.label !== mood.label)
+      }
+      if (previous.length >= BATCH_MAX) {
+        notify(`批量条目最多 ${BATCH_MAX} 条，先删几条再加`)
+        return previous
+      }
+      return [...previous, batchRowForMood(mood)]
+    })
+  }
+
+  function applyBatchMoodPreset(): void {
+    if (batchRunning) return
+    setBatchRows(
+      AI_MOODS.filter((mood) => BATCH_MOOD_LABELS.includes(mood.label)).map((mood) =>
+        batchRowForMood(mood)
+      )
+    )
+  }
+
+  function updateBatchRow(index: number, patch: Partial<AiBatchRow>): void {
+    setBatchRows((previous) =>
+      previous.map((row, current) => (current === index ? { ...row, ...patch } : row))
+    )
+  }
+
+  function removeBatchRow(index: number): void {
+    if (batchRunning) return
+    setBatchRows((previous) => previous.filter((_, current) => current !== index))
+  }
+
+  function resetBatchResults(): void {
+    for (const item of batchItemsRef.current) {
+      if (item.previewUrl) URL.revokeObjectURL(item.previewUrl)
+      if (item.rawUrl) URL.revokeObjectURL(item.rawUrl)
+    }
+    batchItemsRef.current = []
+    batchCollectionRef.current = null
+    setBatchItems([])
+    setBatchError('')
+    setBatchSaving(false)
+  }
+
+  async function ensureBatchCollection(): Promise<string | null> {
+    if (batchCollectionRef.current) return batchCollectionRef.current
+    const name = batchCollectionName.trim() || `AI批量_${batchStamp()}`
+    try {
+      const id = await createCollection(name)
+      if (id) batchCollectionRef.current = id
+      return id
+    } catch {
+      return null
+    }
+  }
+
+  async function saveBatchEntry(index: number, label: string, blob: Blob, promptText: string): Promise<string | null> {
+    const collectionId = await ensureBatchCollection()
+    const id = await saveExport(
+      blob,
+      aiFileName(namePrefix.trim() || 'AI', label || promptText, '批量', index)
+    )
+    await addTag(id, 'AI')
+    for (const tag of parseTags(extraTags)) await addTag(id, tag)
+    if (collectionId) await addAssetsToCollection([id], collectionId)
+    return id
+  }
+
+  async function handleSaveOneBatch(index: number): Promise<void> {
+    if (batchSaving || batchRunning) return
+    const item = batchItems[index]
+    if (!item || item.status !== 'done' || !item.previewBlob || item.savedId) return
+    setBatchSaving(true)
+    setBatchError('')
+    try {
+      const id = await saveBatchEntry(index, item.label, item.previewBlob, item.prompt)
+      if (id) {
+        setBatchItems((previous) =>
+          previous.map((entry, current) => (current === index ? { ...entry, savedId: id } : entry))
+        )
+      }
+      notify('已存入图库并加入批量合集')
+    } catch (saveError) {
+      setBatchError(saveError instanceof Error ? saveError.message : '入库失败')
+    } finally {
+      setBatchSaving(false)
+    }
+  }
+
+  async function handleSaveAllBatch(): Promise<void> {
+    if (batchSaving || batchRunning) return
+    const entries = batchItems
+      .map((item, index) => ({ item, index }))
+      .filter(({ item }) => item.status === 'done' && !item.savedId && item.previewBlob)
+    if (entries.length === 0) return
+    setBatchSaving(true)
+    setBatchError('')
+    let saved = 0
+    try {
+      for (const { item, index } of entries) {
+        const id = await saveBatchEntry(index, item.label, item.previewBlob as Blob, item.prompt)
+        if (id) {
+          saved += 1
+          setBatchItems((previous) =>
+            previous.map((entry, current) =>
+              current === index ? { ...entry, savedId: id } : entry
+            )
+          )
+        }
+      }
+      notify(saved > 0 ? `已入库 ${saved} 张批量结果` : '这些结果已经入库过了')
+    } catch (saveError) {
+      setBatchError(saveError instanceof Error ? saveError.message : '入库失败')
+    } finally {
+      setBatchSaving(false)
+    }
+  }
+
+  async function handleRunBatch(): Promise<void> {
+    if (batchRunning || batchSaving || busy || !session || !status) return
+    const rows = batchRows
+      .map((row) => ({ label: row.label.trim(), prompt: row.prompt.trim() }))
+      .filter((row) => row.prompt)
+    if (rows.length === 0) {
+      setBatchError('至少添加一条有指令 / 变化词的条目（可以点「9 表情预设」）')
+      return
+    }
+    if (batchMode === 'edit') {
+      if (status.capabilities.edit === false) {
+        setBatchError('当前 AI 服务不支持参考图编辑')
+        return
+      }
+      if (refImages.length === 0) {
+        setBatchError('参考图改图批量需要先放参考图（拖入 / Ctrl+V / 从图库选）')
+        return
+      }
+    }
+    setBatchError('')
+    resetBatchResults()
+    const initial: BatchItem[] = rows.map((row, index) => ({
+      key: `${Date.now()}-${index}`,
+      label: row.label || `第 ${index + 1} 张`,
+      prompt: row.prompt,
+      status: 'pending'
+    }))
+    setBatchItems(initial)
+    setBatchRunning(true)
+    const controller = new AbortController()
+    batchAbortRef.current = controller
+    const startedAt = Date.now()
+    const doneEntries: Array<{ index: number; label: string; prompt: string; previewBlob: Blob; rawBlob: Blob }> = []
+    let lastMeta: BatchMeta | null = null
+    const updateItem = (index: number, patch: Partial<BatchItem>): void => {
+      setBatchItems((previous) =>
+        previous.map((item, current) => (current === index ? { ...item, ...patch } : item))
+      )
+    }
+    try {
+      let baseSeed: number | undefined
+      if (seedInput.trim()) {
+        const parsed = Number(seedInput.trim())
+        if (Number.isInteger(parsed) && parsed >= 0 && parsed <= 2147483647) baseSeed = parsed
+      }
+      const editRefs =
+        batchMode === 'edit'
+          ? await Promise.all(refImages.map((item) => blobToReferenceDataUrl(item.blob)))
+          : []
+      const common = batchBase.trim()
+      for (let index = 0; index < rows.length; index += 1) {
+        if (controller.signal.aborted) break
+        const row = rows[index]
+        updateItem(index, { status: 'running' })
+        try {
+          const result =
+            batchMode === 'edit'
+              ? await editAiImages(
+                  session,
+                  {
+                    prompt: common ? `${row.prompt}；${common}` : row.prompt,
+                    negative: negative.trim() || AI_DEFAULT_NEGATIVE,
+                    count: 1,
+                    size: sizeChoice === 'auto' ? undefined : Number(sizeChoice),
+                    seed: baseSeed === undefined ? undefined : baseSeed + index,
+                    provider: status.provider,
+                    aspect: aspectChoice === 'auto' ? undefined : aspectChoice,
+                    images: editRefs
+                  },
+                  controller.signal
+                )
+              : await generateAiImages(
+                  session,
+                  {
+                    prompt: composeAiPrompt(common ? `${common}，${row.prompt}` : row.prompt, styleId),
+                    negative: negative.trim() || AI_DEFAULT_NEGATIVE,
+                    count: 1,
+                    size: sizeChoice === 'auto' ? undefined : Number(sizeChoice),
+                    seed: baseSeed === undefined ? undefined : baseSeed + index,
+                    provider: status.provider,
+                    aspect: aspectChoice === 'auto' ? undefined : aspectChoice
+                  },
+                  controller.signal
+                )
+          const rawBlob = result.blobs[0]
+          if (!rawBlob) throw new Error('AI 没有返回图片')
+          const processed = await processAiImage(rawBlob, {
+            removeBackground,
+            outline,
+            outputSpec,
+            customWidth: Number(customWidthInput) || 512,
+            customHeight: Number(customHeightInput) || 512
+          })
+          const rawUrl = URL.createObjectURL(rawBlob)
+          const previewUrl = URL.createObjectURL(processed.blob)
+          lastMeta = {
+            model: result.model,
+            provider: result.provider,
+            seed: result.seed,
+            durationMs: result.durationMs
+          }
+          doneEntries.push({
+            index,
+            label: row.label || `第 ${index + 1} 张`,
+            prompt: row.prompt,
+            previewBlob: processed.blob,
+            rawBlob
+          })
+          updateItem(index, {
+            status: 'done',
+            previewBlob: processed.blob,
+            previewUrl,
+            rawUrl,
+            backgroundRemoved: processed.backgroundRemoved
+          })
+        } catch (itemError) {
+          if (controller.signal.aborted) {
+            updateItem(index, { status: 'cancelled' })
+            break
+          }
+          updateItem(index, {
+            status: 'failed',
+            error: itemError instanceof Error ? itemError.message : '生成失败'
+          })
+        }
+      }
+      void loadStatus(true)
+    } finally {
+      if (controller.signal.aborted) {
+        setBatchItems((previous) =>
+          previous.map((item) =>
+            item.status === 'pending' || item.status === 'running'
+              ? { ...item, status: 'cancelled' as BatchItemStatus }
+              : item
+          )
+        )
+      }
+      batchAbortRef.current = null
+      setBatchRunning(false)
+    }
+    const elapsed = Date.now() - startedAt
+    let archivedId: string | null = null
+    if (doneEntries.length > 0) {
+      const labelSummary = rows
+        .map((row) => row.label || '未命名')
+        .join('、')
+        .slice(0, 20)
+      archivedId = await archiveBatch(
+        doneEntries.map((entry) => entry.rawBlob),
+        lastMeta ?? {
+          model: status.model,
+          provider: status.provider,
+          seed: 0,
+          durationMs: elapsed
+        },
+        `批量生成 · ${labelSummary}（${doneEntries.length}/${rows.length} 张）`,
+        { mode: batchMode, styleId, negative }
+      )
+    }
+    if (batchAutoSave && doneEntries.length > 0) {
+      setBatchSaving(true)
+      let saved = 0
+      const savedByHistoryIndex: Record<number, string> = {}
+      try {
+        for (let entryIndex = 0; entryIndex < doneEntries.length; entryIndex += 1) {
+          const entry = doneEntries[entryIndex]
+          try {
+            const id = await saveBatchEntry(entry.index, entry.label, entry.previewBlob, entry.prompt)
+            if (id) {
+              saved += 1
+              savedByHistoryIndex[entryIndex] = id
+              setBatchItems((previous) =>
+                previous.map((item, current) =>
+                  current === entry.index ? { ...item, savedId: id } : item
+                )
+              )
+            }
+          } catch {
+            // 单张入库失败不影响其它
+          }
+        }
+        // 自动入库的结果同步回历史：历史页直接显示「已入库 / 保存剩余」
+        if (archivedId && Object.keys(savedByHistoryIndex).length > 0) {
+          setHistory(await updateAiHistory(archivedId, { savedIds: savedByHistoryIndex }))
+        }
+      } finally {
+        setBatchSaving(false)
+      }
+      notify(
+        saved > 0
+          ? `批量生成完成：${doneEntries.length} / ${rows.length} 张，已入库 ${saved} 张并建好合集`
+          : `批量生成完成：${doneEntries.length} / ${rows.length} 张（自动入库没有成功，可手动入库）`
+      )
+    } else if (doneEntries.length > 0) {
+      notify(`批量生成完成：${doneEntries.length} / ${rows.length} 张（未自动入库，可点「全部入库」）`)
+    } else if (!controller.signal.aborted) {
+      setBatchError('这一批没有成功的图片，看看卡片上的失败原因')
+    }
+  }
+
+  // 把批量条目里这一行收藏为自定义指令（「我的指令」）
+  function handleBookmarkRow(index: number): void {
+    const row = batchRows[index]
+    if (!row || !row.prompt.trim()) return
+    const prompt = row.prompt.trim()
+    const existed = customPrompts.some((item) => item.prompt === prompt)
+    const next = saveCustomPrompt({ label: row.label, prompt })
+    setCustomPrompts(next)
+    const saved = next.find((item) => item.prompt === prompt)
+    const label = saved?.label ?? prompt.slice(0, 12)
+    notify(
+      existed
+        ? `已更新指令「${label}」`
+        : `已收藏指令「${label}」，可在「我的指令」里一键添加`
+    )
+  }
+
+  function addCustomPromptRow(item: AiCustomPrompt): void {
+    if (batchRunning) return
+    if (batchRows.some((row) => row.prompt.trim() === item.prompt)) {
+      notify(`「${item.label}」已经在批量条目里了`)
+      return
+    }
+    if (batchRows.length >= BATCH_MAX) {
+      notify(`批量条目最多 ${BATCH_MAX} 条，先删几条再加`)
+      return
+    }
+    setBatchRows((previous) => [...previous, { label: item.label, prompt: item.prompt }])
+  }
+
+  function startEditCustom(item: AiCustomPrompt): void {
+    setEditingCustomId(item.id)
+    setEditCustomLabel(item.label)
+    setEditCustomPrompt(item.prompt)
+  }
+
+  function saveEditCustom(): void {
+    if (!editingCustomId) return
+    if (!editCustomPrompt.trim()) {
+      notify('指令内容不能为空')
+      return
+    }
+    setCustomPrompts(
+      saveCustomPrompt({ id: editingCustomId, label: editCustomLabel, prompt: editCustomPrompt })
+    )
+    setEditingCustomId(null)
+    notify('已更新自定义指令')
+  }
+
+  function handleDeleteCustom(item: AiCustomPrompt): void {
+    if (!window.confirm(`删除自定义指令「${item.label}」？批量条目里已添加的不受影响。`)) return
+    const next = removeCustomPrompt(item.id)
+    setCustomPrompts(next)
+    if (editingCustomId === item.id) setEditingCustomId(null)
+    if (next.length === 0) setCustomManagerOpen(false)
+    notify('已删除自定义指令')
+  }
+
+  // 「历史生成」里直接保存整组到图库（不用先载入）；已入库的索引跳过,结果写回历史 meta
+  async function handleSaveHistoryGroup(item: AiHistoryMeta): Promise<void> {
+    if (busy || historySavingId) return
+    setHistorySavingId(item.id)
+    try {
+      const blobs = await readAiHistoryBlobs(item.id)
+      if (blobs.length === 0) {
+        setError('这组历史的图片已不在本机（可能已被删除）')
+        setHistory(await readAiHistoryList())
+        return
+      }
+      const saved: Record<number, string> = { ...(item.savedIds ?? {}) }
+      let added = 0
+      for (let index = 0; index < blobs.length; index += 1) {
+        if (saved[index]) continue
+        const id = await saveExport(
+          blobs[index],
+          aiFileName(
+            namePrefix.trim() || 'AI',
+            item.prompt || '历史生成',
+            item.mode === 'edit' ? '改图' : aiStyleLabel(item.styleId),
+            index
+          )
+        )
+        if (id) {
+          await addTag(id, 'AI')
+          saved[index] = id
+          added += 1
+          setHistory(await updateAiHistory(item.id, { savedIds: saved }))
+        }
+      }
+      notify(
+        added > 0
+          ? `已把 ${added} 张历史图存入图库（自动打 AI 标签）`
+          : '这一组的图都已经入库过了'
+      )
+    } catch (saveError) {
+      setError(saveError instanceof Error ? saveError.message : '保存失败')
+    } finally {
+      setHistorySavingId(null)
+    }
+  }
+
   async function handleApplySaveOptions(): Promise<void> {
     if (busy || savingIndex !== null) return
     const ids = Object.values(savedIds).filter(Boolean)
@@ -976,23 +1650,30 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
   }
 
   // 每组生成结果归档到「历史生成」：先做小缩略图，再把原图 + 元信息写进本机 IndexedDB
-  async function archiveBatch(blobs: Blob[], resultMeta: BatchMeta, text: string): Promise<void> {
+  async function archiveBatch(
+    blobs: Blob[],
+    resultMeta: BatchMeta,
+    text: string,
+    options?: { mode?: 't2i' | 'edit'; styleId?: string; negative?: string }
+  ): Promise<string | null> {
     try {
       const thumbs = await Promise.all(blobs.map((blob) => makeThumbDataUrl(blob, 160)))
       const item: AiHistoryMeta = {
         id: crypto.randomUUID(),
         createdAt: Date.now(),
-        mode,
+        mode: options?.mode ?? mode,
         prompt: text,
-        styleId,
-        negative,
+        styleId: options?.styleId ?? styleId,
+        negative: options?.negative ?? negative,
         meta: resultMeta,
         count: blobs.length,
         thumbs
       }
       setHistory(await addAiHistory(item, blobs))
+      return item.id
     } catch {
       // 历史归档失败不影响当前结果
+      return null
     }
   }
 
@@ -1007,7 +1688,7 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
     setError('')
     setShowRaw(false)
     setZoom(null)
-    setSavedIds({})
+    setSavedIds(item.savedIds ? { ...item.savedIds } : {})
     setMeta(item.meta ?? null)
     setMode(item.mode === 'edit' ? 'edit' : 't2i')
     setTab('generate')
@@ -1033,8 +1714,18 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
       return
     }
     const nextThumbs = item.thumbs.filter((_, current) => current !== index)
+    const nextSaved: Record<number, string> = {}
+    for (const [key, value] of Object.entries(item.savedIds ?? {})) {
+      const current = Number(key)
+      if (current < index) nextSaved[current] = value
+      else if (current > index) nextSaved[current - 1] = value
+    }
     setHistory(
-      await updateAiHistory(item.id, { count: nextBlobs.length, thumbs: nextThumbs }, nextBlobs)
+      await updateAiHistory(
+        item.id,
+        { count: nextBlobs.length, thumbs: nextThumbs, savedIds: nextSaved },
+        nextBlobs
+      )
     )
   }
 
@@ -1068,13 +1759,17 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
               negative: negative.trim() || AI_DEFAULT_NEGATIVE,
               count: 1,
               size: sizeChoice === 'auto' ? undefined : Number(sizeChoice),
+              provider: status.provider,
+              aspect: aspectChoice === 'auto' ? undefined : aspectChoice,
               images: await Promise.all(refImages.map((item) => blobToReferenceDataUrl(item.blob)))
             })
           : await generateAiImages(session, {
               prompt: composeAiPrompt(text, styleId),
               negative: negative.trim() || AI_DEFAULT_NEGATIVE,
               count: 1,
-              size: sizeChoice === 'auto' ? undefined : Number(sizeChoice)
+              size: sizeChoice === 'auto' ? undefined : Number(sizeChoice),
+              provider: status.provider,
+              aspect: aspectChoice === 'auto' ? undefined : aspectChoice
             })
       const fresh = result.blobs[0]
       if (!fresh) throw new Error('AI 没有返回图片')
@@ -1145,6 +1840,7 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
       status &&
       prompt.trim() &&
       !busy &&
+      !batchRunning &&
       regenIndex === null &&
       status.online !== false &&
       (mode === 't2i' || refImages.length > 0)
@@ -1152,9 +1848,26 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
   const currentCount = mode === 'edit' ? editCount : count
   const maxPrompt = status?.limits.maxPrompt ?? 1000
   const hasDraftContent = Boolean(
-    prompt.trim() || negative.trim() || seedInput.trim() || refImages.length > 0 || rawBlobs.length > 0
+    prompt.trim() ||
+      negative.trim() ||
+      seedInput.trim() ||
+      refImages.length > 0 ||
+      rawBlobs.length > 0 ||
+      batchRows.length > 0 ||
+      batchBase.trim()
   )
   const savedCount = Object.keys(savedIds).length
+  const validBatchRows = batchRows.filter((row) => row.prompt.trim())
+  const canRunBatch = Boolean(
+    session &&
+      status &&
+      !batchRunning &&
+      !batchSaving &&
+      !busy &&
+      status.online !== false &&
+      validBatchRows.length > 0 &&
+      (batchMode === 't2i' || (refImages.length > 0 && status.capabilities.edit !== false))
+  )
 
   return (
     <div
@@ -1230,10 +1943,44 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
                 <span>正在检测 AI 服务…</span>
               ) : status ? (
                 <>
-                  <span className={`ai-badge ${status.provider === 'mock' ? 'mock' : ''}`}>
-                    {status.label}
-                  </span>
+                  {status.providers && status.providers.length > 0 ? (
+                    <select
+                      className={`ai-provider-select ${status.provider === 'mock' ? 'mock' : ''}`}
+                      value={providerPref}
+                      disabled={busy || batchRunning}
+                      aria-label="AI 服务商"
+                      title="选择 AI 服务商（保存为这台设备的偏好；标「未配置」的需要先在服务端 .env 配置对应 Key / 模型）"
+                      onChange={(event) => handleProviderChange(event.target.value)}
+                    >
+                      <option value="">
+                        跟随服务端默认
+                        {status.providers.find((item) => item.default)
+                          ? `（${status.providers.find((item) => item.default)?.label}）`
+                          : ''}
+                      </option>
+                      {status.providers.map((item) => (
+                        <option key={item.id} value={item.id} disabled={!item.configured}>
+                          {item.label}
+                          {item.configured ? '' : '（未配置）'}
+                          {item.default ? ' · 默认' : ''}
+                        </option>
+                      ))}
+                      {providerPref &&
+                        !status.providers.some((item) => item.id === providerPref) && (
+                          <option value={providerPref}>{providerPref}（服务端未提供）</option>
+                        )}
+                    </select>
+                  ) : (
+                    <span className={`ai-badge ${status.provider === 'mock' ? 'mock' : ''}`}>
+                      {status.label}
+                    </span>
+                  )}
                   <span className="ai-model">{status.model}</span>
+                  {status.notice && (
+                    <span className="ai-notice" title={status.notice}>
+                      {status.notice}
+                    </span>
+                  )}
                   {status.online === true && <span className="ai-online">已连接</span>}
                   {status.online === false && (
                     <span className="ai-offline">
@@ -1267,7 +2014,7 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
               <button
                 className={tab === 'generate' && mode === 't2i' ? 'active' : ''}
                 type="button"
-                disabled={busy}
+                disabled={busy || batchRunning}
                 onClick={() => {
                   setTab('generate')
                   switchMode('t2i')
@@ -1278,7 +2025,7 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
               <button
                 className={tab === 'generate' && mode === 'edit' ? 'active' : ''}
                 type="button"
-                disabled={busy || status?.capabilities.edit === false}
+                disabled={busy || batchRunning || status?.capabilities.edit === false}
                 title={
                   status?.capabilities.edit === false
                     ? status.provider === 'comfyui'
@@ -1294,9 +2041,18 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
                 参考图改图
               </button>
               <button
+                className={tab === 'batch' ? 'active' : ''}
+                type="button"
+                disabled={busy || batchRunning}
+                title="批量生成：固定参考图 / 描述，按多个情绪或指令各生成一张，可自动入库并建合集"
+                onClick={() => setTab('batch')}
+              >
+                批量生成
+              </button>
+              <button
                 className={tab === 'cards' ? 'active' : ''}
                 type="button"
-                disabled={busy}
+                disabled={busy || batchRunning}
                 title="管理角色卡：改名、删除、一键带进参考图改图"
                 onClick={() => setTab('cards')}
               >
@@ -1305,7 +2061,7 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
               <button
                 className={tab === 'history' ? 'active' : ''}
                 type="button"
-                disabled={busy}
+                disabled={busy || batchRunning}
                 title="所有生成过的图片存档（本机，可手动删）"
                 onClick={() => setTab('history')}
               >
@@ -1344,9 +2100,550 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
                 onDelete={(item) => void handleDeleteHistoryItem(item)}
                 onDeleteImage={(item, index) => void handleDeleteHistoryImage(item, index)}
                 onCompare={(item, index) => void toggleCompareHistory(item, index)}
+                onSave={(item) => void handleSaveHistoryGroup(item)}
+                savingId={historySavingId}
                 onClear={() => void handleClearHistory()}
                 onZoom={openZoom}
               />
+            )}
+
+            {tab === 'batch' && (
+              <>
+                <section className="settings-section">
+                  <h5>批量生成</h5>
+                  <div className="ai-moods">
+                    <span>来源：</span>
+                    <button
+                      className={`new-canvas-chip ${batchMode === 'edit' ? 'active' : ''}`}
+                      type="button"
+                      disabled={batchRunning}
+                      title="固定参考图，每条指令各生成一张（角色表情包套图）"
+                      onClick={() => setBatchMode('edit')}
+                    >
+                      参考图改图
+                    </button>
+                    <button
+                      className={`new-canvas-chip ${batchMode === 't2i' ? 'active' : ''}`}
+                      type="button"
+                      disabled={batchRunning}
+                      title="固定描述与风格，每条变化词各生成一张"
+                      onClick={() => setBatchMode('t2i')}
+                    >
+                      文生表情
+                    </button>
+                  </div>
+                  {batchMode === 'edit' && (
+                    <div className="ai-batch-refs">
+                      {refImages.length === 0 ? (
+                        <div className="ai-batch-ref-empty">
+                          <span>还没有参考图：直接拖图片进来 / Ctrl+V 粘贴，或</span>
+                          <div className="ai-ref-actions">
+                            <button
+                              className="filter-btn"
+                              type="button"
+                              disabled={batchRunning}
+                              onClick={() => refInputRef.current?.click()}
+                            >
+                              <Upload size={12} />
+                              添加参考图
+                            </button>
+                            <button
+                              className="filter-btn"
+                              type="button"
+                              disabled={batchRunning || assets.length === 0}
+                              onClick={() => setPickerOpen(true)}
+                            >
+                              <ImageIcon size={12} />
+                              从图库选
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <>
+                          <div className="ai-batch-ref-thumbs">
+                            {refImages.map((item, index) => (
+                              <span
+                                className="ai-batch-ref-thumb"
+                                key={item.id}
+                                title={`图${index + 1} · ${item.name}`}
+                              >
+                                <img src={item.url} alt={item.name} draggable={false} />
+                                <button
+                                  type="button"
+                                  disabled={batchRunning}
+                                  title="移除参考图"
+                                  onClick={() => removeRef(item.id)}
+                                >
+                                  ×
+                                </button>
+                              </span>
+                            ))}
+                          </div>
+                          <div className="ai-batch-ref-actions">
+                            <span>
+                              已放 {refImages.length} 张（和「参考图改图」共用参考图，替换 / 排序 / 角色卡在那里操作）
+                            </span>
+                            <button
+                              className="filter-btn"
+                              type="button"
+                              disabled={batchRunning || refImages.length >= maxRefImages}
+                              onClick={() => refInputRef.current?.click()}
+                            >
+                              <Upload size={12} />
+                              添加
+                            </button>
+                            <button
+                              className="filter-btn"
+                              type="button"
+                              disabled={
+                                batchRunning ||
+                                refImages.length >= maxRefImages ||
+                                assets.length === 0
+                              }
+                              onClick={() => setPickerOpen(true)}
+                            >
+                              <ImageIcon size={12} />
+                              从图库选
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  )}
+                  <textarea
+                    className="ai-prompt"
+                    rows={2}
+                    maxLength={maxPrompt}
+                    value={batchBase}
+                    disabled={batchRunning}
+                    onChange={(event) => setBatchBase(event.target.value)}
+                    placeholder={
+                      batchMode === 'edit'
+                        ? '共同要求（可选，追加到每条指令后面）：例如 保持贴纸风格、纯白背景、不要文字'
+                        : '基础描述（可选，每条都会带上）：例如 一只橘猫 / 一个打工人'
+                    }
+                  />
+                </section>
+
+                <section className="settings-section">
+                  <div className="ai-result-head">
+                    <h5>
+                      批量条目（共 {validBatchRows.length} 张，最多 {BATCH_MAX} 条）
+                    </h5>
+                    <div className="ai-ref-actions">
+                      <button
+                        className="filter-btn"
+                        type="button"
+                        disabled={batchRunning}
+                        title="套用 9 个常用情绪：开心 / 无语 / 震惊 / 生气 / 委屈 / 摸鱼中 / 收到 / 谢谢 / 晚安"
+                        onClick={applyBatchMoodPreset}
+                      >
+                        9 表情预设
+                      </button>
+                      <button
+                        className="filter-btn"
+                        type="button"
+                        disabled={batchRunning || batchRows.length === 0}
+                        onClick={() => setBatchRows([])}
+                      >
+                        清空条目
+                      </button>
+                    </div>
+                  </div>
+                  <div className="ai-moods ai-plays">
+                    <span>点情绪添加：</span>
+                    {AI_MOODS.map((mood) => {
+                      const exists = batchRows.some((row) => row.label === mood.label)
+                      return (
+                        <button
+                          key={mood.label}
+                          className={`new-canvas-chip ${exists ? 'active' : ''}`}
+                          type="button"
+                          disabled={batchRunning}
+                          title={
+                            exists
+                              ? `移除「${mood.label}」条目`
+                              : batchMode === 'edit'
+                                ? `添加一条「${mood.label}」`
+                                : `添加变化词「${mood.prompt}」`
+                          }
+                          onClick={() => toggleBatchMood(mood)}
+                        >
+                          {mood.label}
+                        </button>
+                      )
+                    })}
+                  </div>
+                  <div className="ai-moods ai-custom-row">
+                    <span>我的指令：</span>
+                    {customPrompts.length === 0 ? (
+                      <span className="ai-custom-empty">
+                        暂无，想复用某条就在下面点它右侧的书签图标收藏
+                      </span>
+                    ) : (
+                      <>
+                        {customPrompts.map((item) => {
+                          const inRows = batchRows.some((row) => row.prompt.trim() === item.prompt)
+                          return (
+                            <button
+                              key={item.id}
+                              className={`new-canvas-chip ${inRows ? 'active' : ''}`}
+                              type="button"
+                              disabled={batchRunning}
+                              title={
+                                inRows
+                                  ? `已在批量条目里：${item.prompt}`
+                                  : `点一下加进批量条目：${item.prompt}`
+                              }
+                              onClick={() => addCustomPromptRow(item)}
+                            >
+                              {item.label}
+                            </button>
+                          )
+                        })}
+                        <button
+                          className="filter-btn ai-custom-manage-btn"
+                          type="button"
+                          title="管理自定义指令：改名称 / 改指令 / 删除"
+                          onClick={() => {
+                            setCustomManagerOpen((open) => !open)
+                            setEditingCustomId(null)
+                          }}
+                        >
+                          {customManagerOpen ? '收起管理' : `管理（${customPrompts.length}）`}
+                        </button>
+                      </>
+                    )}
+                  </div>
+                  {customManagerOpen && customPrompts.length > 0 && (
+                    <div className="ai-custom-manager">
+                      {customPrompts.map((item) =>
+                        editingCustomId === item.id ? (
+                          <div className="ai-batch-row" key={item.id}>
+                            <input
+                              className="ai-batch-label"
+                              value={editCustomLabel}
+                              maxLength={16}
+                              placeholder="名称"
+                              autoFocus
+                              disabled={batchRunning}
+                              onChange={(event) => setEditCustomLabel(event.target.value)}
+                              onKeyDown={(event) => {
+                                if (event.key === 'Enter') saveEditCustom()
+                                if (event.key === 'Escape') {
+                                  event.stopPropagation()
+                                  setEditingCustomId(null)
+                                }
+                              }}
+                            />
+                            <input
+                              className="ai-batch-prompt"
+                              value={editCustomPrompt}
+                              maxLength={300}
+                              placeholder="指令内容"
+                              disabled={batchRunning}
+                              onChange={(event) => setEditCustomPrompt(event.target.value)}
+                              onKeyDown={(event) => {
+                                if (event.key === 'Enter') saveEditCustom()
+                                if (event.key === 'Escape') {
+                                  event.stopPropagation()
+                                  setEditingCustomId(null)
+                                }
+                              }}
+                            />
+                            <button
+                              className="filter-btn ai-custom-item-btn"
+                              type="button"
+                              disabled={batchRunning}
+                              onClick={saveEditCustom}
+                            >
+                              保存
+                            </button>
+                            <button
+                              className="filter-btn ai-custom-item-btn"
+                              type="button"
+                              disabled={batchRunning}
+                              onClick={() => setEditingCustomId(null)}
+                            >
+                              取消
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="ai-custom-item" key={item.id}>
+                            <span className="ai-custom-item-label" title={item.label}>
+                              {item.label}
+                            </span>
+                            <span className="ai-custom-item-prompt" title={item.prompt}>
+                              {item.prompt}
+                            </span>
+                            <button
+                              className="filter-btn ai-custom-item-btn"
+                              type="button"
+                              disabled={batchRunning || batchRows.length >= BATCH_MAX}
+                              title="加进批量条目"
+                              onClick={() => addCustomPromptRow(item)}
+                            >
+                              ＋添加
+                            </button>
+                            <button
+                              className="filter-btn ai-custom-item-btn"
+                              type="button"
+                              disabled={batchRunning}
+                              title="编辑名称 / 指令"
+                              onClick={() => startEditCustom(item)}
+                            >
+                              <Pencil size={11} />
+                            </button>
+                            <button
+                              className="filter-btn ai-custom-item-btn ai-custom-danger"
+                              type="button"
+                              disabled={batchRunning}
+                              title="删除这条自定义指令"
+                              onClick={() => handleDeleteCustom(item)}
+                            >
+                              <Trash2 size={11} />
+                            </button>
+                          </div>
+                        )
+                      )}
+                      <p className="ai-ref-hint">
+                        这些指令只存在本机；在批量条目右侧点书签图标可继续收藏。删除指令不会影响已经加进批量条目的条目。
+                      </p>
+                    </div>
+                  )}
+                  {batchRows.length > 0 && (
+                    <div className="ai-batch-rows">
+                      {batchRows.map((row, index) => {
+                        const trimmedPrompt = row.prompt.trim()
+                        const bookmarked =
+                          Boolean(trimmedPrompt) &&
+                          customPrompts.some((item) => item.prompt === trimmedPrompt)
+                        return (
+                        <div className="ai-batch-row" key={index}>
+                          <span className="ai-batch-row-index">{index + 1}</span>
+                          <input
+                            className="ai-batch-label"
+                            value={row.label}
+                            maxLength={16}
+                            placeholder="名称"
+                            disabled={batchRunning}
+                            onChange={(event) =>
+                              updateBatchRow(index, { label: event.target.value })
+                            }
+                          />
+                          <input
+                            className="ai-batch-prompt"
+                            value={row.prompt}
+                            maxLength={300}
+                            placeholder={
+                              batchMode === 'edit'
+                                ? '这条的改图指令，例如：把表情改成：开心地笑，保持角色设计、姿势和画风不变'
+                                : '这条的变化词，例如：开心地笑'
+                            }
+                            disabled={batchRunning}
+                            onChange={(event) =>
+                              updateBatchRow(index, { prompt: event.target.value })
+                            }
+                          />
+                          <button
+                            type="button"
+                            className={`ai-batch-bookmark ${bookmarked ? 'active' : ''}`}
+                            disabled={batchRunning || !trimmedPrompt}
+                            title={
+                              !trimmedPrompt
+                                ? '先写指令内容再收藏'
+                                : bookmarked
+                                  ? `已在「我的指令」里${row.label.trim() ? `（${row.label.trim()}）` : ''}；改了名称 / 指令后再点可更新`
+                                  : '收藏到「我的指令」，下次一键添加'
+                            }
+                            onClick={() => handleBookmarkRow(index)}
+                          >
+                            {bookmarked ? <BookmarkCheck size={13} /> : <BookmarkPlus size={13} />}
+                          </button>
+                          <button
+                            type="button"
+                            className="ai-batch-remove"
+                            disabled={batchRunning}
+                            title="删除这一条"
+                            onClick={() => removeBatchRow(index)}
+                          >
+                            <X size={12} />
+                          </button>
+                        </div>
+                        )
+                      })}
+                    </div>
+                  )}
+                  <button
+                    className="filter-btn ai-batch-add"
+                    type="button"
+                    disabled={batchRunning || batchRows.length >= BATCH_MAX}
+                    onClick={() =>
+                      setBatchRows((previous) => [...previous, { label: '', prompt: '' }])
+                    }
+                  >
+                    ＋ 添加一条自定义
+                  </button>
+                </section>
+
+                <section className="settings-section">
+                  <h5>批量选项</h5>
+                  <div className="ai-options-row">
+                    <label className="video-gif-check">
+                      <input
+                        type="checkbox"
+                        checked={batchAutoSave}
+                        disabled={batchRunning}
+                        onChange={(event) => setBatchAutoSave(event.target.checked)}
+                      />
+                      完成后自动入库并新建合集
+                    </label>
+                    <label className="batch-field">
+                      合集名称
+                      <input
+                        className="ai-tags-input"
+                        value={batchCollectionName}
+                        maxLength={24}
+                        placeholder={batchAutoSave ? '留空自动起名 AI批量_MMDD_HHmm' : '自动入库时使用'}
+                        disabled={batchRunning || !batchAutoSave}
+                        onChange={(event) => setBatchCollectionName(event.target.value)}
+                      />
+                    </label>
+                  </div>
+                  <p className="ai-ref-hint">
+                    后处理沿用「生成与后处理」里的 输出规格 / 画面比例 / 自动去白底 / 描边；每一条等于一次单独调用（按张计费，改图慢时一张约 1–3 分钟，逐张串行），可随时取消，已完成的会保留并归档到「历史生成」。
+                  </p>
+                </section>
+
+                <div className="ai-studio-actions">
+                  {batchRunning && (
+                    <button
+                      className="filter-btn"
+                      type="button"
+                      title="取消后停止后续条目；已发出的当前请求可能仍会计费"
+                      onClick={() => batchAbortRef.current?.abort()}
+                    >
+                      取消批量
+                    </button>
+                  )}
+                  <button
+                    className="primary"
+                    type="button"
+                    disabled={!canRunBatch}
+                    onClick={() => void handleRunBatch()}
+                  >
+                    {batchRunning ? (
+                      <>
+                        <Loader2 size={14} className="ai-spin" />
+                        生成中{' '}
+                        {batchItems.filter(
+                          (item) => item.status === 'done' || item.status === 'failed'
+                        ).length}
+                        /{batchItems.length} · 已用时 {batchElapsed} 秒
+                      </>
+                    ) : (
+                      <>
+                        <Wand2 size={14} />
+                        开始批量生成
+                        {validBatchRows.length > 0 ? `（${validBatchRows.length} 张）` : ''}
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                {batchError && <div className="ai-error">{batchError}</div>}
+
+                {batchItems.length > 0 && (
+                  <section className="settings-section">
+                    <div className="ai-result-head">
+                      <div className="ai-result-head-left">
+                        <h5>批量结果</h5>
+                        <span className="ai-meta">
+                          完成{' '}
+                          {batchItems.filter((item) => item.status === 'done').length} /{' '}
+                          {batchItems.length}
+                          {batchSaving ? ' · 入库中…' : ''}
+                        </span>
+                      </div>
+                      {!batchRunning &&
+                        batchItems.some((item) => item.status === 'done' && !item.savedId) && (
+                          <button
+                            className="filter-btn"
+                            type="button"
+                            disabled={batchSaving}
+                            onClick={() => void handleSaveAllBatch()}
+                          >
+                            <Save size={13} />
+                            {batchSaving ? '入库中…' : '全部入库'}
+                          </button>
+                        )}
+                    </div>
+                    <div className="ai-studio-grid">
+                      {batchItems.map((item, index) => (
+                        <div
+                          className={`ai-studio-card ${item.savedId ? 'saved' : ''}`}
+                          key={item.key}
+                        >
+                          {item.status === 'done' && item.previewUrl ? (
+                            <>
+                              <div className="ai-preview-wrap">
+                                <button
+                                  type="button"
+                                  className="ai-studio-preview ai-preview-zoom"
+                                  title="点击放大查看"
+                                  onClick={() =>
+                                    openZoom(item.previewUrl as string, item.label)
+                                  }
+                                >
+                                  <img src={item.previewUrl} alt={item.label} />
+                                </button>
+                              </div>
+                              {removeBackground && item.backgroundRemoved === false && (
+                                <span className="ai-bg-warn">未识别到纯色背景，去底未生效</span>
+                              )}
+                              <div className="ai-studio-card-actions">
+                                {item.savedId ? (
+                                  <span className="ai-saved">
+                                    <Check size={13} />
+                                    已入库
+                                  </span>
+                                ) : (
+                                  <button
+                                    className="filter-btn"
+                                    type="button"
+                                    disabled={batchSaving || batchRunning}
+                                    onClick={() => void handleSaveOneBatch(index)}
+                                  >
+                                    <Save size={13} />
+                                    入库
+                                  </button>
+                                )}
+                                <span className="ai-batch-item-label" title={item.label}>
+                                  {item.label}
+                                </span>
+                              </div>
+                            </>
+                          ) : item.status === 'failed' ? (
+                            <div className="ai-studio-card placeholder ai-batch-failed">
+                              <strong>{item.label}</strong>
+                              <span>失败：{item.error || '生成失败'}</span>
+                            </div>
+                          ) : item.status === 'cancelled' ? (
+                            <div className="ai-studio-card placeholder">
+                              <span>{item.label} · 已取消未生成</span>
+                            </div>
+                          ) : (
+                            <div className="ai-studio-card placeholder">
+                              <Loader2 size={18} className="ai-spin" />
+                              <span>{item.label}</span>
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                )}
+              </>
             )}
 
             {tab === 'generate' && (
@@ -1356,7 +2653,9 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
                 <div className="ai-result-head">
                   <h5>
                     参考图（最多 {maxRefImages} 张
-                    {maxRefImages >= 2 ? '：图1 底图/模板，图2 角色' : ''}）
+                    {maxRefImages >= 2
+                      ? `：图1 ${editPlay.refLabels[0] ?? '底图'}，图2 ${editPlay.refLabels[1] ?? '角色'}`
+                      : ''}）
                   </h5>
                   <div className="ai-ref-actions">
                     <button
@@ -1465,7 +2764,7 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
                         </div>
                         <div className="ai-ref-body">
                           <span className="ai-ref-label" title={`${item.name}（拖动卡片可调整顺序）`}>
-                            <strong>图{index + 1}</strong> · {refRoleLabel(index)}
+                            <strong>图{index + 1}</strong> · {editPlay.refLabels[index] ?? '参考'}
                           </span>
                           <span className="ai-ref-name" title={item.name}>
                             {item.name}
@@ -1565,6 +2864,11 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
                             <button type="button" onClick={() => applyCard(card, 'all')}>
                               参考图 + 指令 + 种子
                             </button>
+                            {refImages.length >= 1 && maxRefImages >= 2 && (
+                              <button type="button" onClick={() => applyCardAsSecond(card)}>
+                                作为图2（{editPlay.refLabels[1] ?? '角色'}）
+                              </button>
+                            )}
                           </div>
                         )}
                       </span>
@@ -1631,7 +2935,7 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
                 onChange={(event) => setPrompt(event.target.value)}
                 placeholder={
                   mode === 'edit'
-                    ? '例如：把表情改成震惊，保持角色和画风不变；或「把图1的角色换成图2的角色，保留构图」'
+                    ? editPlay.placeholder
                     : '例如：一只无语的猫猫，翻白眼；中文描述直接写，也可以点下面的情绪快捷词'
                 }
                 disabled={busy}
@@ -1672,21 +2976,50 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
                 ))}
               </div>
               {mode === 'edit' && (
-                <div className="ai-moods">
-                  <span>常用指令：</span>
-                  {AI_EDIT_PRESETS.map((preset) => (
-                    <button
-                      key={preset.label}
-                      className="new-canvas-chip"
-                      type="button"
-                      disabled={busy}
-                      title={preset.prompt}
-                      onClick={() => applyEditPreset(preset.prompt)}
-                    >
-                      {preset.label}
-                    </button>
-                  ))}
-                </div>
+                <>
+                  <div className="ai-moods ai-plays">
+                    <span>改图玩法：</span>
+                    {AI_EDIT_PLAYS.map((play) => (
+                      <button
+                        key={play.id}
+                        className={`new-canvas-chip ${editPlayId === play.id ? 'active' : ''}`}
+                        type="button"
+                        disabled={busy}
+                        title={`${play.label}${play.minRefs > 1 ? `（需要 ${play.minRefs} 张参考图）` : ''}：${play.placeholder}`}
+                        onClick={() => selectEditPlay(play)}
+                      >
+                        {play.label}
+                      </button>
+                    ))}
+                  </div>
+                  {editPlay.minRefs > refImages.length && (
+                    <div className="ai-play-hint">
+                      <span>
+                        「{editPlay.label.replace(' · 2图', '')}」需要至少 {editPlay.minRefs} 张参考图（
+                        {editPlay.refLabels
+                          .slice(0, editPlay.minRefs)
+                          .map((label, i) => `图${i + 1} ${label}`)
+                          .join('、')}
+                        ），现在有 {refImages.length} 张，再拖入 / 从图库选
+                        {cards.length > 0 && editPlay.minRefs > 1
+                          ? '；也可点角色卡 →「作为图2」'
+                          : ''}
+                        。
+                      </span>
+                      {refImages.length < maxRefImages && (
+                        <button
+                          className="filter-btn"
+                          type="button"
+                          disabled={busy}
+                          onClick={() => setPickerOpen(true)}
+                        >
+                          <ImageIcon size={12} />
+                          从图库选
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </>
               )}
               {mode === 't2i' && (
                 <div className="ai-style-row">
@@ -1730,17 +3063,73 @@ export default function AiStudio({ onClose, onOpenProfile, onOpenEditor, embedde
                     </option>
                   </select>
                 </label>
-                <label className="batch-field">
-                  输出
+                <label
+                  className="batch-field"
+                  title="输出规格：去底 / 描边后最终导出的图片尺寸。模型生成的图可能是任意比例，这里决定保存 / 入库的成品规格"
+                >
+                  输出规格
                   <select
-                    value={outputSize}
-                    onChange={(event) => setOutputSize(Number(event.target.value) as 240 | 512)}
+                    value={outputSpec}
+                    onChange={(event) => setOutputSpec(event.target.value as AiOutputSpec)}
                     disabled={busy}
                   >
-                    <option value={512}>512×512</option>
-                    <option value={240}>240 微信</option>
+                    <option value="original">原始比例 · 长边 512</option>
+                    <option value="square512">正方形 512×512</option>
+                    <option value="square240">正方形 240 微信</option>
+                    <option value="custom">自定义尺寸…</option>
                   </select>
                 </label>
+                {outputSpec === 'custom' && (
+                  <span
+                    className="ai-custom-size"
+                    title="自定义输出宽高（16–2048），主体按比例居中，不会拉伸"
+                  >
+                    宽
+                    <input
+                      type="number"
+                      min={16}
+                      max={2048}
+                      step={1}
+                      value={customWidthInput}
+                      disabled={busy}
+                      aria-label="输出宽度"
+                      onChange={(event) => setCustomWidthInput(event.target.value)}
+                    />
+                    × 高
+                    <input
+                      type="number"
+                      min={16}
+                      max={2048}
+                      step={1}
+                      value={customHeightInput}
+                      disabled={busy}
+                      aria-label="输出高度"
+                      onChange={(event) => setCustomHeightInput(event.target.value)}
+                    />
+                  </span>
+                )}
+                {supportsAspect && (
+                  <label
+                    className="batch-field"
+                    title="让模型按这个画面比例生成（3:4 竖版、16:9 横版等），配合输出规格「原始比例」就能保留形状；只有部分云端模型支持"
+                  >
+                    画面比例
+                    <select
+                      value={aspectChoice}
+                      onChange={(event) => setAspectChoice(event.target.value)}
+                      disabled={busy}
+                    >
+                      <option value="auto">自动</option>
+                      <option value="1:1">1:1 方</option>
+                      <option value="3:4">3:4 竖</option>
+                      <option value="4:3">4:3 横</option>
+                      <option value="2:3">2:3 竖</option>
+                      <option value="3:2">3:2 横</option>
+                      <option value="9:16">9:16 竖</option>
+                      <option value="16:9">16:9 横</option>
+                    </select>
+                  </label>
+                )}
                 <label className="video-gif-check">
                   <input
                     type="checkbox"

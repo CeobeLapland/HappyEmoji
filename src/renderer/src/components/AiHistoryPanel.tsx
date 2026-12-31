@@ -1,4 +1,4 @@
-import { Clock, Trash2 } from 'lucide-react'
+import { Check, Clock, Loader2, Save, Trash2 } from 'lucide-react'
 import type { AiHistoryMeta } from '../lib/aiDraft'
 
 type Props = {
@@ -9,6 +9,8 @@ type Props = {
   onDelete: (item: AiHistoryMeta) => void
   onDeleteImage: (item: AiHistoryMeta, index: number) => void
   onCompare: (item: AiHistoryMeta, index: number) => void
+  onSave: (item: AiHistoryMeta) => void
+  savingId: string | null
   onClear: () => void
   onZoom: (url: string, label: string) => void
 }
@@ -23,6 +25,64 @@ function formatTime(value: number): string {
   return `${month}-${day} ${hour}:${minute}`
 }
 
+function savedCountOf(item: AiHistoryMeta): number {
+  return item.thumbs.reduce(
+    (total, _, index) => total + (item.savedIds && item.savedIds[index] ? 1 : 0),
+    0
+  )
+}
+
+// 组头部的保存按钮：直接把这一组未入库的图存进图库（不用先载入）
+function SaveGroupButton({
+  item,
+  busy,
+  saving,
+  blocked,
+  onSave
+}: {
+  item: AiHistoryMeta
+  busy: boolean
+  saving: boolean
+  blocked: boolean
+  onSave: (item: AiHistoryMeta) => void
+}) {
+  const total = item.thumbs.length
+  if (total === 0) return null
+  const saved = savedCountOf(item)
+  const allSaved = saved >= total
+  const remaining = total - saved
+  return (
+    <button
+      className={`filter-btn ai-history-save-btn ${allSaved ? 'done' : ''}`}
+      type="button"
+      disabled={busy || blocked || allSaved}
+      title={
+        allSaved
+          ? '这一组的图都已经在图库里了'
+          : '把这一组直接存入图库（自动打 AI 标签；已入库的图会跳过，相同图片不会重复保存）'
+      }
+      onClick={() => onSave(item)}
+    >
+      {saving ? (
+        <>
+          <Loader2 size={12} className="ai-spin" />
+          保存中…
+        </>
+      ) : allSaved ? (
+        <>
+          <Check size={12} />
+          已入库
+        </>
+      ) : (
+        <>
+          <Save size={12} />
+          {saved > 0 ? `保存剩余 ${remaining}` : '保存'}
+        </>
+      )}
+    </button>
+  )
+}
+
 // 历史生成独立页签：每组一张卡（缩略图网格 + 元信息），可载入、删单张、删整组、清空全部
 export default function AiHistoryPanel({
   items,
@@ -32,6 +92,8 @@ export default function AiHistoryPanel({
   onDelete,
   onDeleteImage,
   onCompare,
+  onSave,
+  savingId,
   onClear,
   onZoom
 }: Props) {
@@ -40,14 +102,19 @@ export default function AiHistoryPanel({
       <div className="ai-result-head">
         <h5>历史生成（{items.length} 组）</h5>
         {items.length > 0 && (
-          <button className="filter-btn" type="button" disabled={busy} onClick={onClear}>
+          <button
+            className="filter-btn"
+            type="button"
+            disabled={busy || savingId !== null}
+            onClick={onClear}
+          >
             <Trash2 size={13} />
             清空全部
           </button>
         )}
       </div>
       <p className="ai-ref-hint">
-        每次生成成功的整组图都会在本机存一份历史（{maxItems > 0 ? `最多 ${maxItems} 组，超过自动丢最旧的` : '数量不限'}，可在「设置 → AI 工坊」调上限）。这里只管历史存档，删了不影响已入库到图库的图；「载入」把这一组放回生成页继续入库、重生成或继续改。
+        每次生成成功的整组图都会在本机存一份历史（{maxItems > 0 ? `最多 ${maxItems} 组，超过自动丢最旧的` : '数量不限'}，可在「设置 → AI 工坊」调上限）。这里只管历史存档，删了不影响已入库到图库的图；「保存」直接把整组存进图库（打 AI 标签，已入库的会跳过），「载入」把这一组放回生成页继续入库、重生成或继续改。
       </p>
       {items.length === 0 ? (
         <div className="ai-history-empty">
@@ -69,10 +136,17 @@ export default function AiHistoryPanel({
                   {item.meta?.model ? ` · ${item.meta.model}` : ''}
                 </span>
                 <div className="ai-history-group-actions">
+                  <SaveGroupButton
+                    item={item}
+                    busy={busy}
+                    saving={savingId === item.id}
+                    blocked={savingId !== null}
+                    onSave={onSave}
+                  />
                   <button
                     className="filter-btn"
                     type="button"
-                    disabled={busy}
+                    disabled={busy || savingId !== null}
                     title="把这一组放回生成页（不删除历史）"
                     onClick={() => onLoad(item)}
                   >
@@ -81,7 +155,7 @@ export default function AiHistoryPanel({
                   <button
                     className="filter-btn"
                     type="button"
-                    disabled={busy}
+                    disabled={busy || savingId !== null}
                     title="删除这组历史（不影响图库）"
                     onClick={() => onDelete(item)}
                   >
@@ -94,6 +168,11 @@ export default function AiHistoryPanel({
                 <div className="ai-history-thumbs">
                   {item.thumbs.map((thumb, index) => (
                     <div className="ai-history-thumb" key={`${item.id}-${index}`}>
+                      {item.savedIds && item.savedIds[index] && (
+                        <span className="ai-history-thumb-saved" title="已入库">
+                          <Check size={10} />
+                        </span>
+                      )}
                       <button
                         type="button"
                         className="ai-history-thumb-img"
@@ -119,7 +198,7 @@ export default function AiHistoryPanel({
                       <button
                         type="button"
                         className="ai-history-thumb-del"
-                        disabled={busy}
+                        disabled={busy || savingId !== null}
                         title="删除这一张"
                         onClick={() => onDeleteImage(item, index)}
                       >

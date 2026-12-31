@@ -12,6 +12,9 @@ process.env.STORAGE_QUOTA_BYTES = '1048576'
 process.env.MAX_BLOB_BYTES = '2097152'
 process.env.AI_PROVIDER = 'mock'
 process.env.AI_RATE_LIMIT = '6'
+process.env.ARK_API_KEY = ''
+process.env.ARK_MODEL = ''
+process.env.ARK_MODEL_EDIT = ''
 process.env.SCHEDULER_INTERVAL_MS = '200'
 
 const PNG_HEADER = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
@@ -834,11 +837,42 @@ test('AI 表情工坊接口（Mock Provider）', async () => {
     maxRefImages: 2,
     supportsSize: true,
     supportsNegative: true,
-    editSlow: false
+    editSlow: false,
+    supportsAspect: false
   })
   assert.equal(status.body.usage.used, 0)
   assert.equal(status.body.usage.remaining, 6)
   assert.ok(status.body.usage.resetAt > 0)
+
+  // 可选服务商列表：常用云端在前，mock 为默认；测试环境未配 ARK Key，所以 ark 未配置
+  assert.deepEqual(
+    status.body.providers.map((item) => item.id),
+    ['siliconflow', 'ark', 'comfyui', 'openai', 'mock']
+  )
+  const mockOption = status.body.providers.find((item) => item.id === 'mock')
+  assert.equal(mockOption.configured, true)
+  assert.equal(mockOption.default, true)
+  const arkOption = status.body.providers.find((item) => item.id === 'ark')
+  assert.equal(arkOption.label, '火山方舟')
+  assert.equal(arkOption.configured, false)
+  assert.equal(status.body.requestedProvider, undefined)
+  assert.equal(status.body.notice, undefined)
+
+  const explicitStatus = await api('/api/ai/status?provider=mock', { token: state.alice.token })
+  assert.equal(explicitStatus.status, 200)
+  assert.equal(explicitStatus.body.provider, 'mock')
+  assert.equal(explicitStatus.body.requestedProvider, 'mock')
+  assert.equal(explicitStatus.body.notice, undefined)
+
+  const unavailableStatus = await api('/api/ai/status?provider=ark', { token: state.alice.token })
+  assert.equal(unavailableStatus.status, 200)
+  assert.equal(unavailableStatus.body.provider, 'mock')
+  assert.equal(unavailableStatus.body.requestedProvider, 'ark')
+  assert.ok(unavailableStatus.body.notice.includes('火山方舟'))
+
+  const unknownStatus = await api('/api/ai/status?provider=whatever', { token: state.alice.token })
+  assert.equal(unknownStatus.body.provider, 'mock')
+  assert.ok(unknownStatus.body.notice.includes('未知'))
 
   const invalid = await api('/api/ai/generate', {
     method: 'POST',
@@ -855,10 +889,35 @@ test('AI 表情工坊接口（Mock Provider）', async () => {
   })
   assert.equal(tooMany.status, 400)
 
+  // 未知 / 未配置的服务商：不消耗额度
+  const unknownProvider = await api('/api/ai/generate', {
+    method: 'POST',
+    token: state.alice.token,
+    json: { prompt: '测试', provider: 'whatever' }
+  })
+  assert.equal(unknownProvider.status, 400)
+  assert.equal(unknownProvider.body.code, 'AI_PROVIDER_UNKNOWN')
+
+  const unconfiguredProvider = await api('/api/ai/generate', {
+    method: 'POST',
+    token: state.alice.token,
+    json: { prompt: '测试', provider: 'ark' }
+  })
+  assert.equal(unconfiguredProvider.status, 503)
+  assert.equal(unconfiguredProvider.body.code, 'AI_PROVIDER_NOT_CONFIGURED')
+
+  // 显式指定已配置的 mock 可以生成
   const generated = await api('/api/ai/generate', {
     method: 'POST',
     token: state.alice.token,
-    json: { prompt: 'speechless cat sticker', count: 2, size: 256, seed: 42 }
+    json: {
+      prompt: 'speechless cat sticker',
+      count: 2,
+      size: 256,
+      seed: 42,
+      provider: 'mock',
+      aspect: '3:4'
+    }
   })
   assert.equal(generated.status, 200)
   assert.equal(generated.body.provider, 'mock')
@@ -915,6 +974,14 @@ test('AI 表情工坊接口（Mock Provider）', async () => {
     json: { prompt: '改成震惊', images: ['data:text/html;base64,AAAA'] }
   })
   assert.equal(badImage.status, 400)
+
+  const editUnconfigured = await api('/api/ai/edit', {
+    method: 'POST',
+    token: state.bob.token,
+    json: { prompt: '改成震惊', images: [tinyPng], provider: 'ark' }
+  })
+  assert.equal(editUnconfigured.status, 503)
+  assert.equal(editUnconfigured.body.code, 'AI_PROVIDER_NOT_CONFIGURED')
 
   const edited = await api('/api/ai/edit', {
     method: 'POST',

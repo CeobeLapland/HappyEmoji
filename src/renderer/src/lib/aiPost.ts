@@ -2,10 +2,46 @@ import { alphaBounds, outlineCanvas } from './outline'
 
 export type AiOutline = 'none' | 'white' | 'black'
 
+// 输出规格：original = 保持生成图比例（长边 512）；square512 / square240 = 正方形；
+// custom = 自定义宽高（主体按比例居中，不拉伸）
+export type AiOutputSpec = 'original' | 'square512' | 'square240' | 'custom'
+
 export type AiPostOptions = {
   removeBackground: boolean
   outline: AiOutline
-  outputSize: 240 | 512
+  outputSpec?: AiOutputSpec
+  customWidth?: number
+  customHeight?: number
+}
+
+const OUTPUT_MIN_SIDE = 16
+const OUTPUT_MAX_SIDE = 2048
+
+function clampSide(value: number | undefined, fallback: number): number {
+  const num = Math.round(Number(value))
+  if (!Number.isFinite(num)) return fallback
+  return Math.min(OUTPUT_MAX_SIDE, Math.max(OUTPUT_MIN_SIDE, num))
+}
+
+// 按输出规格算最终像素尺寸
+export function resolveOutputDimensions(
+  sourceWidth: number,
+  sourceHeight: number,
+  outputSpec: AiOutputSpec | undefined,
+  customWidth?: number,
+  customHeight?: number
+): { width: number; height: number } {
+  if (outputSpec === 'square512') return { width: 512, height: 512 }
+  if (outputSpec === 'square240') return { width: 240, height: 240 }
+  if (outputSpec === 'custom') {
+    return { width: clampSide(customWidth, 512), height: clampSide(customHeight, 512) }
+  }
+  const longSide = Math.max(sourceWidth, sourceHeight, 1)
+  const scale = 512 / longSide
+  return {
+    width: Math.max(1, Math.round(sourceWidth * scale)),
+    height: Math.max(1, Math.round(sourceHeight * scale))
+  }
 }
 
 const BG_TOLERANCE = 32
@@ -182,7 +218,9 @@ export async function processAiImage(
   options: AiPostOptions
 ): Promise<AiProcessedImage> {
   const bitmap = await createImageBitmap(source)
-  const canvas = createCanvas(bitmap.width, bitmap.height)
+  const sourceWidth = bitmap.width
+  const sourceHeight = bitmap.height
+  const canvas = createCanvas(sourceWidth, sourceHeight)
   const ctx = canvas.getContext('2d')
   if (!ctx) {
     bitmap.close()
@@ -190,6 +228,14 @@ export async function processAiImage(
   }
   ctx.drawImage(bitmap, 0, 0)
   bitmap.close()
+
+  const output = resolveOutputDimensions(
+    sourceWidth,
+    sourceHeight,
+    options.outputSpec,
+    options.customWidth,
+    options.customHeight
+  )
 
   let work = canvas
   let backgroundRemoved = false
@@ -205,23 +251,35 @@ export async function processAiImage(
       }
       const bounds = alphaBounds(alpha, canvas.width, canvas.height, 8)
       if (bounds) {
-        const side = Math.max(bounds.w, bounds.h)
-        const padding = Math.round(side * CONTENT_PADDING)
-        const square = createCanvas(side + padding * 2, side + padding * 2)
-        const squareCtx = square.getContext('2d')
-        if (!squareCtx) throw new Error('无法创建画布')
-        squareCtx.drawImage(
+        // 按输出尺寸的比例做画布：去底后的主体居中放进去、四周留 6% 内边距。
+        // 这样「原始比例 / 自定义宽高」都能保留原比例（不再硬塞进正方形）
+        const targetRatio = output.width / output.height
+        const pad = Math.max(bounds.w, bounds.h) * CONTENT_PADDING
+        const availW = bounds.w + pad * 2
+        const availH = bounds.h + pad * 2
+        let frameW = Math.max(availW, availH * targetRatio)
+        let frameH = frameW / targetRatio
+        if (frameH < availH) {
+          frameH = availH
+          frameW = frameH * targetRatio
+        }
+        frameW = Math.max(1, Math.round(frameW))
+        frameH = Math.max(1, Math.round(frameH))
+        const framed = createCanvas(frameW, frameH)
+        const framedCtx = framed.getContext('2d')
+        if (!framedCtx) throw new Error('无法创建画布')
+        framedCtx.drawImage(
           canvas,
           bounds.x,
           bounds.y,
           bounds.w,
           bounds.h,
-          Math.round((square.width - bounds.w) / 2),
-          Math.round((square.height - bounds.h) / 2),
+          Math.round((frameW - bounds.w) / 2),
+          Math.round((frameH - bounds.h) / 2),
           bounds.w,
           bounds.h
         )
-        work = square
+        work = framed
       }
       if (options.outline !== 'none') {
         work = outlineCanvas(work, {
@@ -233,19 +291,19 @@ export async function processAiImage(
     }
   }
 
-  const output = createCanvas(options.outputSize, options.outputSize)
-  const outputCtx = output.getContext('2d')
-  if (!outputCtx) throw new Error('无法创建画布')
-  outputCtx.imageSmoothingQuality = 'high'
-  const scale = Math.min(options.outputSize / work.width, options.outputSize / work.height)
+  const result = createCanvas(output.width, output.height)
+  const resultCtx = result.getContext('2d')
+  if (!resultCtx) throw new Error('无法创建画布')
+  resultCtx.imageSmoothingQuality = 'high'
+  const scale = Math.min(output.width / work.width, output.height / work.height)
   const drawWidth = Math.max(1, Math.round(work.width * scale))
   const drawHeight = Math.max(1, Math.round(work.height * scale))
-  outputCtx.drawImage(
+  resultCtx.drawImage(
     work,
-    Math.round((options.outputSize - drawWidth) / 2),
-    Math.round((options.outputSize - drawHeight) / 2),
+    Math.round((output.width - drawWidth) / 2),
+    Math.round((output.height - drawHeight) / 2),
     drawWidth,
     drawHeight
   )
-  return { blob: await canvasToPngBlob(output), backgroundRemoved }
+  return { blob: await canvasToPngBlob(result), backgroundRemoved }
 }

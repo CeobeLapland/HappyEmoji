@@ -13,12 +13,17 @@ process.env.AI_MODEL = ''
 process.env.COMFYUI_CHECKPOINT = ''
 process.env.COMFYUI_WORKFLOW = ''
 process.env.COMFYUI_WORKFLOW_EDIT = ''
+process.env.ARK_API_KEY = ''
+process.env.ARK_MODEL = ''
+process.env.ARK_MODEL_EDIT = ''
+process.env.ARK_SIZE = ''
 
 const { encodePng } = await import('../dist/ai/png.js')
 const { MockProvider } = await import('../dist/ai/mock.js')
 const { ComfyUiProvider, applyWorkflow, applyEditWorkflow } = await import('../dist/ai/comfyui.js')
 const { OpenAiCompatProvider } = await import('../dist/ai/openai.js')
 const { SiliconFlowProvider } = await import('../dist/ai/siliconflow.js')
+const { ArkProvider } = await import('../dist/ai/ark.js')
 const { AiError } = await import('../dist/ai/types.js')
 
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
@@ -876,6 +881,300 @@ test('硅基流动 Provider：客户端取消信号中止上游请求，features
   } finally {
     server.closeAllConnections?.()
     await closeServer(server)
+  }
+})
+
+test('火山方舟 Provider：文生请求体（b64_json / 无水印 / 1K / 4.0 不传 seed）与并发多张', async () => {
+  const png = makePng()
+  const calls = []
+  const { server, url } = await startServer(async (request, response) => {
+    const raw = await readBody(request)
+    calls.push({
+      url: request.url,
+      method: request.method,
+      auth: request.headers.authorization ?? '',
+      body: raw ? JSON.parse(raw) : null
+    })
+    response.setHeader('Content-Type', 'application/json')
+    response.end(
+      JSON.stringify({
+        model: 'doubao-seedream-4-0-260415',
+        data: [{ b64_json: png.toString('base64'), output_format: 'png' }]
+      })
+    )
+  })
+  try {
+    const provider = new ArkProvider({
+      baseUrl: url,
+      apiKey: 'ark-key',
+      model: 'doubao-seedream-4-0-260415',
+      timeoutMs: 30000
+    })
+    assert.equal(provider.id, 'ark')
+    assert.equal(provider.capabilities.generate, true)
+    assert.equal(provider.capabilities.edit, true)
+    assert.equal(provider.features.maxRefImages, 14)
+    assert.equal(provider.features.supportsSize, false)
+    assert.equal(provider.features.supportsNegative, false)
+    assert.equal(provider.features.editSlow, false)
+    assert.equal(provider.features.supportsAspect, true)
+
+    const result = await provider.generate({
+      prompt: '一只橘猫举着大拇指',
+      negative: '模糊',
+      count: 2,
+      size: 512,
+      seed: 7
+    })
+    assert.equal(result.model, 'doubao-seedream-4-0-260415')
+    assert.equal(result.seed, 7)
+    assert.equal(result.images.length, 2)
+    assert.equal(result.images[0].mime, 'image/png')
+    assert.equal(calls.length, 2)
+    for (const call of calls) {
+      assert.equal(call.url, '/images/generations')
+      assert.equal(call.method, 'POST')
+      assert.equal(call.auth, 'Bearer ark-key')
+      assert.equal(call.body.model, 'doubao-seedream-4-0-260415')
+      assert.equal(call.body.prompt, '一只橘猫举着大拇指')
+      assert.equal(call.body.size, '1K')
+      assert.equal(call.body.response_format, 'b64_json')
+      assert.equal(call.body.watermark, false)
+      assert.equal(call.body.image, undefined)
+      assert.equal(call.body.seed, undefined)
+      assert.equal(call.body.negative_prompt, undefined)
+    }
+
+    // 指定画面比例：按比例换算成像素 size（3:4 → 1152x1536）
+    calls.length = 0
+    await provider.generate({ prompt: '竖版表情', negative: '', count: 1, aspect: '3:4' })
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].body.size, '1152x1536')
+  } finally {
+    await closeServer(server)
+  }
+})
+
+test('火山方舟 Provider：参考图改图（单图 string / 多图数组）、模型特征与 SeedEdit', async () => {
+  const png = makePng()
+  const calls = []
+  const { server, url } = await startServer(async (request, response) => {
+    const raw = await readBody(request)
+    calls.push({ body: raw ? JSON.parse(raw) : null })
+    response.setHeader('Content-Type', 'application/json')
+    response.end(JSON.stringify({ data: [{ b64_json: png.toString('base64'), output_format: 'png' }] }))
+  })
+  try {
+    // 文生 5.5 + 改图 4.0：参考图上限按改图模型（4.0 → 14 张）
+    const provider = new ArkProvider({
+      baseUrl: url,
+      apiKey: 'ark-key',
+      model: 'doubao-seedream-5-5-261028',
+      editModel: 'doubao-seedream-4-0-260415',
+      timeoutMs: 30000
+    })
+    assert.equal(provider.features.maxRefImages, 14)
+
+    const single = await provider.edit({
+      prompt: '把表情改成震惊',
+      negative: '',
+      count: 1,
+      images: [{ data: png, mime: 'image/png' }]
+    })
+    assert.equal(single.images.length, 1)
+    assert.equal(typeof calls[0].body.image, 'string')
+    assert.ok(calls[0].body.image.startsWith('data:image/png;base64,'))
+    assert.equal(calls[0].body.size, '1K')
+
+    const multi = await provider.edit({
+      prompt: '把图1的角色换成图2的角色',
+      negative: '',
+      count: 1,
+      aspect: '16:9',
+      images: [
+        { data: png, mime: 'image/png' },
+        { data: png, mime: 'image/jpeg' }
+      ]
+    })
+    assert.equal(multi.images.length, 1)
+    assert.ok(Array.isArray(calls[1].body.image))
+    assert.equal(calls[1].body.image.length, 2)
+    assert.ok(calls[1].body.image[1].startsWith('data:image/jpeg;base64,'))
+    assert.equal(calls[1].body.size, '2048x1152')
+
+    // 未配 ARK_MODEL_EDIT 时改图沿用 ARK_MODEL；5.x 参考图上限 10 张
+    const sameModel = new ArkProvider({
+      baseUrl: url,
+      apiKey: 'k',
+      model: 'doubao-seedream-5-5-261028',
+      timeoutMs: 30000
+    })
+    assert.equal(sameModel.capabilities.generate, true)
+    assert.equal(sameModel.capabilities.edit, true)
+    assert.equal(sameModel.model, 'doubao-seedream-5-5-261028')
+    assert.equal(sameModel.features.maxRefImages, 10)
+
+    // SeedEdit：只能编辑、1 张参考图、adaptive 尺寸、带 seed（按张递增）
+    const seedEdit = new ArkProvider({
+      baseUrl: url,
+      apiKey: 'k',
+      model: 'doubao-seededit-3-0-i2i-250628',
+      timeoutMs: 30000
+    })
+    assert.equal(seedEdit.capabilities.generate, false)
+    assert.equal(seedEdit.capabilities.edit, true)
+    assert.equal(seedEdit.features.maxRefImages, 1)
+    assert.equal(seedEdit.features.supportsAspect, false)
+    calls.length = 0
+    const edited = await seedEdit.edit({
+      prompt: '改表情',
+      negative: '',
+      count: 2,
+      seed: 100,
+      images: [{ data: png, mime: 'image/png' }]
+    })
+    assert.equal(edited.images.length, 2)
+    assert.equal(calls.length, 2)
+    const seeds = calls.map((call) => call.body.seed).sort((a, b) => a - b)
+    assert.deepEqual(seeds, [100, 101])
+    for (const call of calls) {
+      assert.equal(call.body.size, 'adaptive')
+      assert.equal(typeof call.body.image, 'string')
+    }
+    await assert.rejects(
+      () =>
+        seedEdit.edit({
+          prompt: 'x',
+          negative: '',
+          count: 1,
+          images: [
+            { data: png, mime: 'image/png' },
+            { data: png, mime: 'image/png' }
+          ]
+        }),
+      (error) => error instanceof AiError && error.code === 'AI_EDIT_TOO_MANY_IMAGES'
+    )
+    await assert.rejects(
+      () => seedEdit.generate({ prompt: 'x', negative: '', count: 1 }),
+      (error) => error instanceof AiError && error.code === 'AI_GENERATE_UNSUPPORTED'
+    )
+  } finally {
+    await closeServer(server)
+  }
+})
+
+test('火山方舟 Provider：错误信息、url 下载嗅探、未配置与取消信号', async () => {
+  // 上游错误：把 error.message 带出来
+  const failing = await startServer(async (request, response) => {
+    await readBody(request)
+    response.statusCode = 400
+    response.setHeader('Content-Type', 'application/json')
+    response.end(
+      JSON.stringify({ error: { code: 'InvalidParameter', message: 'The model does not exist' } })
+    )
+  })
+  try {
+    const provider = new ArkProvider({
+      baseUrl: failing.url,
+      apiKey: 'k',
+      model: 'doubao-seedream-4-0-260415',
+      timeoutMs: 5000
+    })
+    await assert.rejects(
+      () => provider.generate({ prompt: 'x', negative: '', count: 1 }),
+      (error) =>
+        error instanceof AiError &&
+        error.code === 'AI_PROVIDER_ERROR' &&
+        error.message.includes('火山方舟') &&
+        error.message.includes('The model does not exist')
+    )
+  } finally {
+    await closeServer(failing.server)
+  }
+
+  // response_format=url 时下载并按文件头嗅探 MIME（octet-stream 也能认成 PNG）
+  const png = makePng()
+  const urlServer = await startServer(async (request, response) => {
+    if (request.method === 'GET') {
+      response.setHeader('Content-Type', 'application/octet-stream')
+      response.end(png)
+      return
+    }
+    await readBody(request)
+    response.setHeader('Content-Type', 'application/json')
+    response.end(
+      JSON.stringify({
+        data: [
+          {
+            url: `http://127.0.0.1:${urlServer.server.address().port}/img`,
+            output_format: 'jpeg'
+          }
+        ]
+      })
+    )
+  })
+  try {
+    const provider = new ArkProvider({
+      baseUrl: urlServer.url,
+      apiKey: 'k',
+      model: 'doubao-seedream-4-0-260415',
+      timeoutMs: 5000
+    })
+    const result = await provider.generate({ prompt: 'x', negative: '', count: 1 })
+    assert.equal(result.images[0].mime, 'image/png')
+  } finally {
+    await closeServer(urlServer.server)
+  }
+
+  // 未配置 Key / 模型
+  const unconfigured = new ArkProvider({
+    baseUrl: 'http://127.0.0.1:1',
+    apiKey: '',
+    model: '',
+    timeoutMs: 1000
+  })
+  await assert.rejects(
+    () => unconfigured.generate({ prompt: 'x', negative: '', count: 1 }),
+    (error) => error instanceof AiError && error.code === 'AI_NOT_CONFIGURED'
+  )
+  await assert.rejects(
+    () =>
+      unconfigured.edit({
+        prompt: 'x',
+        negative: '',
+        count: 1,
+        images: [{ data: makePng(), mime: 'image/png' }]
+      }),
+    (error) => error instanceof AiError && error.code === 'AI_NOT_CONFIGURED'
+  )
+
+  // 客户端取消信号中止上游请求
+  let abortedOnServer = false
+  const slow = await startServer((request, response) => {
+    response.on('close', () => {
+      if (!response.writableEnded) abortedOnServer = true
+    })
+  })
+  try {
+    const provider = new ArkProvider({
+      baseUrl: slow.url,
+      apiKey: 'k',
+      model: 'doubao-seedream-4-0-260415',
+      timeoutMs: 60000
+    })
+    const controller = new AbortController()
+    setTimeout(() => controller.abort(), 80)
+    await assert.rejects(
+      () => provider.generate({ prompt: '慢图', negative: '', count: 1 }, controller.signal),
+      (error) => error instanceof AiError && error.code === 'AI_CANCELLED'
+    )
+    for (let index = 0; index < 25 && !abortedOnServer; index += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+    assert.equal(abortedOnServer, true)
+  } finally {
+    slow.server.closeAllConnections?.()
+    await closeServer(slow.server)
   }
 })
 

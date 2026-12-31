@@ -55,7 +55,7 @@ export const config = {
     .split(',')
     .map((value) => value.trim().toLowerCase())
     .filter(Boolean),
-  // AI 表情工坊：可插拔 Provider（mock / comfyui / openai），Key 只放服务端
+  // AI 表情工坊：可插拔 Provider（mock / comfyui / siliconflow / ark / openai），Key 只放服务端
   aiProvider: (process.env.AI_PROVIDER ?? 'mock').trim().toLowerCase() || 'mock',
   aiApiKey: (process.env.AI_API_KEY ?? '').trim(),
   aiBaseUrl: (process.env.AI_BASE_URL ?? '').trim().replace(/\/+$/, ''),
@@ -66,6 +66,17 @@ export const config = {
   aiTimeoutMs: numberFromEnv('AI_TIMEOUT_MS', 180000),
   // 定时发布调度轮询间隔（毫秒，测试可调小）
   schedulerIntervalMs: numberFromEnv('SCHEDULER_INTERVAL_MS', 30000),
+  // 火山方舟（Ark）图像生成：Seedream 系列文生图与参考图改图共用 /images/generations
+  arkBaseUrl: (process.env.ARK_BASE_URL ?? 'https://ark.cn-beijing.volces.com/api/v3')
+    .trim()
+    .replace(/\/+$/, ''),
+  arkApiKey: (process.env.ARK_API_KEY ?? '').trim(),
+  // Seedream 模型 ID 或推理接入点 ID（如 doubao-seedream-4-0-260415 / ep-xxx）
+  arkModel: (process.env.ARK_MODEL ?? '').trim(),
+  // 改图模型，留空则与 ARK_MODEL 相同（Seedream 4.0/5.x 文生 / 改图同一个模型）
+  arkModelEdit: (process.env.ARK_MODEL_EDIT ?? '').trim(),
+  // Seedream 尺寸档位（4.0 支持 1K/2K/4K，5.x 支持 1K/1.5K/2K），留空用 1K
+  arkSize: (process.env.ARK_SIZE ?? '').trim(),
   comfyUiBaseUrl: (process.env.COMFYUI_BASE_URL ?? 'http://127.0.0.1:8188')
     .trim()
     .replace(/\/+$/, ''),
